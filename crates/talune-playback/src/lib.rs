@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use talune_api::decryption;
 use talune_api::V1Client;
+#[cfg(any(windows, target_os = "macos"))]
 use tokio::task::JoinHandle;
 
 pub mod cache;
@@ -216,6 +217,7 @@ pub fn decode(path: &PathBuf) -> Result<Decoded> {
     })
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 fn spawn_track(client: V1Client, track_id: i64, quality: String) -> JoinHandle<Result<Decoded>> {
     tokio::spawn(async move {
         let path = prepare(&client, track_id, &quality).await?;

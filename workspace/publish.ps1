@@ -30,8 +30,8 @@ foreach ($repo in $repos) {
         continue
     }
 
-    $remote = git -C $repo.Path remote get-url origin 2>$null
-    if (-not $remote) {
+    $remotes = git -C $repo.Path remote
+    if (-not ($remotes -contains "origin")) {
         $ghArgs = @("repo", "create", "$Owner/$($repo.Name)", "--$Visibility", "--source", $repo.Path, "--remote", "origin", "--push", "--description", $repo.Description)
         if ($DryRun) {
             Write-Host "gh $($ghArgs -join ' ')"

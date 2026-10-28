@@ -1,5 +1,7 @@
 # Talune Core
 
+> Repositório privado: https://github.com/Velora-Audio/talune-core
+
 Núcleo portátil do Talune: autenticação, catálogo, biblioteca, fila,
 resolução de playback e decoding. Não contém UI, janela, dispositivo de áudio
 ou ciclo de vida de aplicativo.
