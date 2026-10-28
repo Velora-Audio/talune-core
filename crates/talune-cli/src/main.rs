@@ -863,7 +863,7 @@ async fn main() -> Result<()> {
             }
             #[cfg(not(windows))]
             {
-                let _ = (ids, quality, device);
+                let _ = (ids, quality, device, autoplay, events, exclusive);
                 return Err(anyhow!(
                     "controller de player implementado apenas no Windows"
                 ));
