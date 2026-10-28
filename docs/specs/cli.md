@@ -277,8 +277,8 @@ decrypt ok: FLAC
 ### `play <id> --quality LOSSLESS [--seconds <n>] [--start <s>] [--device <id-ou-nome>] [--exclusive]`
 
 Envia `play` para `taluned-win`. `--start`, `--device` e `--exclusive` são
-repassados; `--seconds` vai como `max_seconds`, mas o engine atual ignora. O
-device abre no processo do engine, não no CLI.
+repassados; `--seconds` vai como `max_seconds` e o engine encerra a reprodução
+após N segundos. O device abre no processo do engine, não no CLI.
 
 Build **release** obrigatório para o engine: debug não decodifica rápido o
 suficiente.
@@ -287,7 +287,7 @@ suficiente.
 
 Retoma a última fila persistida (`queue_state`). Usa qualidade, dispositivo e
 ordem salvos; `--quality` e `--device` sobrescrevem. `--seconds` vai como
-`max_seconds`, mas o engine atual ignora.
+`max_seconds` e o engine encerra a reprodução após N segundos.
 
 ```
 $ talune resume
@@ -297,8 +297,8 @@ resume: 2 faixas a partir do índice 0
 ### `queue <id>... --quality LOSSLESS [--seconds <n>] [--start <s>] [--device <id-ou-nome>] [--shuffle] [--seed <n>] [--dry-run]`
 
 Toca a fila na ordem; prefetch da faixa seguinte em background; reabre o
-dispositivo só quando o formato muda. `--seconds` vai como `max_seconds`, mas o
-engine atual ignora; `--start` vale só para a primeira faixa.
+dispositivo só quando o formato muda. `--seconds` vai como `max_seconds` e o
+engine encerra após N segundos; `--start` vale só para a primeira faixa.
 
 Com `--shuffle`, a ordem é gerada por seed de 32 bits e Fisher-Yates. A faixa
 atual vira pivot e continua primeiro. O seed é impresso e pode ser repetido
@@ -311,7 +311,7 @@ $ cargo run --release -p talune-cli -- queue 123456 123457 123458 --shuffle --se
 shuffle: seed=42
 ```
 
-`--seconds` vai como `max_seconds` e o engine atual ignora.
+`--seconds` vai como `max_seconds` e o engine encerra após N segundos.
 
 ### `shuffle <escopo> [id] [--seed <n>] [--dry-run] [--quality LOSSLESS] [--seconds <n>] [--device <id-ou-nome>]`
 
@@ -329,7 +329,7 @@ Escopos:
 
 Sem filtros locais, a biblioteca é a lista de favoritos da conta. O mesmo
 seed escolhe o mesmo álbum/artista e a mesma ordem. `--seconds` vai como
-`max_seconds` e o engine atual ignora.
+`max_seconds` e o engine encerra após N segundos.
 
 Filtros: `--downloaded`, `--label "<selo>"`, `--filter-quality LOW|HIGH|LOSSLESS`.
 Exigem `talune library sync` antes.

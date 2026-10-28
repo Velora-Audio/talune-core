@@ -12,8 +12,8 @@ Data: 2026-10-28. Fase: core portátil; engine Windows e CoreAudio fora do core;
 - Regressão de decode medida: FLAC 16/24 com hash PCM estável; AAC-LC com
   diferença máxima de 1 LSB.
 - WASAPI shared/exclusive, seleção de dispositivo, retry e bit-perfect.
-- Fila e cache LRU no core; prefetch, repeat, shuffle e histórico pertencem ao
-  `taluned-win` (histórico ainda não gravado).
+- Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
+  `taluned-win`.
 - Biblioteca SQLite com favoritos, downloads, labels e fila.
 - Busca multi-entidade, sugestões e correção.
 - Rádio, mixes, autoplay e letras.
@@ -38,8 +38,6 @@ Data: 2026-10-28. Fase: core portátil; engine Windows e CoreAudio fora do core;
 - Validar CoreAudio em macOS real.
 - Fixtures de conformidade no CI.
 - Decisão sobre HE-AAC (`LOW`).
-- Gravar histórico no `taluned-win` (`Library::record_play` sem chamador).
-- Aplicar `max_seconds` no `taluned-win`; o CLI já repassa `--seconds`.
 - Cache com expiração por idade e criptografia.
 - Gapless sem sleep de drain.
 - Volume de hardware e release device explícito.

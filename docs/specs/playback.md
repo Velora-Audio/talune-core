@@ -102,8 +102,8 @@ O core planeja a fila em `queue.rs`; o engine Windows executa em
   direto, sem reabrir o dispositivo.
 - Se o formato muda, o output atual faz drain e abre novo.
 - Shuffle, repeat e histórico pertencem ao controller do engine; a
-  persistência da fila fica em `talune-library`. O histórico ainda não é
-  gravado pelo engine.
+  persistência da fila fica em `talune-library`. O engine grava o histórico a
+  cada `track.ended`.
 - `--shuffle` usa seed de 32 bits, Fisher-Yates e pivot na faixa atual; o
   mesmo seed reproduz a ordem.
 

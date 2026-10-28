@@ -16,9 +16,8 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   `talune-windows/engine` como `talune-windows-engine` e `taluned-win`.
 - CoreAudio movido para `talune-apple/native`.
 - CLI de playback envia comandos para `taluned-win`; o player interativo saiu
-  do core. `--seconds` vai como `max_seconds` e o engine atual ainda ignora.
-- Histórico de reprodução passa a pertencer ao `taluned-win`; a gravação ainda
-  não foi implementada lá.
+  do core. `--seconds` vai como `max_seconds` e o engine encerra após N segundos.
+- Histórico de reprodução é gravado pelo `taluned-win` a cada `track.ended`.
 
 ### Removed
 

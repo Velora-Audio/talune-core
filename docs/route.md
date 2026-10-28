@@ -30,7 +30,7 @@ o código vence: corrija o documento antes de continuar.
 | Busca multi-entidade + topResult/autocomplete | `search.rs` | feito |
 | Shuffle com seed/pivot e escopos | `queue.rs` + CLI | feito |
 | `resume` | CLI + library | feito |
-| Histórico de reprodução | `talune-windows/engine` | pendente (`record_play` sem chamador) |
+| Histórico de reprodução | `talune-windows/engine` | feito |
 | Letras (texto e sincronizada) | `v1.rs` + CLI | feito |
 | Cache de faixa LRU | `cache.rs` | feito |
 | Prefetch da próxima faixa | `talune-windows/engine` | feito |
@@ -59,8 +59,6 @@ Não afirmar que existe:
 - Atmos, DRM, Widevine, PlayReady ou FairPlay.
 - HE-AAC/SBR (`LOW`) no núcleo.
 - Playlist local própria.
-- Gravação de histórico no `taluned-win`.
-- Corte por `max_seconds` no `taluned-win`.
 
 ## 4. Migração
 

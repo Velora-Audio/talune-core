@@ -26,7 +26,7 @@ ubuntu + windows.
 - Parser BTS: vazio, múltiplas URLs, `keyId`, `encryptionType`.
 - Máquina de estados do player (quando a trait existir).
 - Fila: prefetch e reabertura por formato no engine; corte por `max_seconds`
-  ainda pendente no `taluned-win`.
+  no `play`.
 - Redaction: nenhum formatter imprime token/URL assinada.
 
 ## 3. Integração
@@ -113,7 +113,7 @@ Comandos:
 .\target\release\talune.exe play 11343638 --seconds 10 --device "<DAC>"
 ```
 
-Hoje o engine ignora `--seconds`; o CLI envia `max_seconds` no `play`.
+O CLI envia `max_seconds` no `play`; o engine encerra após N segundos.
 
 O Realtek onboard recusa 24/96 exclusivo com `UnsupportedFormat`; use um DAC
 para o teste hi-res.
