@@ -97,7 +97,8 @@ impl Auth {
                 .context("accept callback")?;
 
             let mut buf = vec![0u8; 8192];
-            let n = match tokio::time::timeout(remaining, socket.read(&mut buf)).await {
+            let read_timeout = remaining.min(Duration::from_secs(5));
+            let n = match tokio::time::timeout(read_timeout, socket.read(&mut buf)).await {
                 Ok(Ok(n)) => n,
                 _ => continue,
             };
