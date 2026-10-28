@@ -432,7 +432,6 @@ async fn main() -> Result<()> {
                 shuffle: true,
                 scope: format!("shuffle:{scope}"),
                 quality: quality.clone(),
-                device: device.clone(),
             })?;
             let _ = seconds;
             daemon_play(&order, &quality, device, false, 0.0).await?;
@@ -527,7 +526,6 @@ async fn main() -> Result<()> {
                 shuffle: false,
                 scope: "mix".to_string(),
                 quality: quality.clone(),
-                device: device.clone(),
             })?;
             let _ = seconds;
             daemon_play(&tracks, &quality, device, false, 0.0).await?;
@@ -564,7 +562,6 @@ async fn main() -> Result<()> {
                 shuffle: false,
                 scope: "radio".to_string(),
                 quality: quality.clone(),
-                device: device.clone(),
             })?;
             let _ = seconds;
             daemon_play(&tracks, &quality, device, false, 0.0).await?;
@@ -661,7 +658,6 @@ async fn main() -> Result<()> {
                 shuffle: false,
                 scope: "play".to_string(),
                 quality: quality.clone(),
-                device: device.clone(),
             })?;
             let _ = seconds;
             daemon_play(&[id], &quality, device, exclusive, start).await?;
@@ -689,7 +685,6 @@ async fn main() -> Result<()> {
                     state.quality.clone()
                 }
             });
-            let device = device.or(state.device.clone());
             println!("resume: {} faixas a partir do índice {start}", tracks.len());
             let _ = seconds;
             daemon_play(&tracks, &quality, device, false, 0.0).await?;
@@ -742,7 +737,6 @@ async fn main() -> Result<()> {
                 shuffle,
                 scope: "queue".to_string(),
                 quality: quality.clone(),
-                device: device.clone(),
             })?;
             let _ = seconds;
             daemon_play(&tracks, &quality, device, false, start).await?;

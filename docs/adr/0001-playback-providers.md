@@ -10,7 +10,7 @@ O TIDAL tem três caminhos distintos:
 
 1. SDK oficial Android/iOS: playback completo com login de usuário, DRM, Atmos,
    offline. Licença Apache-2.0. Não existe SDK desktop.
-2. API v1 legada: usada por clientes como o UAPP. Entrega manifest BTS + FLAC,
+2. API v1 legada: usada por clientes de terceiros. Entrega manifest BTS + FLAC,
    sem CDM no caminho de áudio. Não documentada.
 3. Desktop oficial: cliente desktop com player nativo e Widevine.
 

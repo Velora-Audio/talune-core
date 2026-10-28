@@ -1,4 +1,4 @@
-﻿use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use std::fs;
 use std::path::PathBuf;
 use talune_api::decryption;
@@ -17,11 +17,34 @@ pub struct Decoded {
 }
 
 pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<PathBuf> {
-    if let Some(path) = cache::find(track_id, quality)? {
+    prepare_inner(client, track_id, quality, false).await
+}
+
+pub async fn prepare_legacy(client: &V1Client, track_id: i64, quality: &str) -> Result<PathBuf> {
+    prepare_inner(client, track_id, quality, true).await
+}
+
+async fn prepare_inner(
+    client: &V1Client,
+    track_id: i64,
+    quality: &str,
+    allow_legacy: bool,
+) -> Result<PathBuf> {
+    let info = client.playback_info(track_id, quality).await?;
+
+    if info
+        .asset_presentation
+        .as_deref()
+        .is_some_and(|value| value.eq_ignore_ascii_case("PREVIEW"))
+    {
+        return Err(anyhow!("preview de 30 s não é faixa completa"));
+    }
+
+    let actual_quality = info.audio_quality.as_deref().unwrap_or(quality);
+    if let Some(path) = cache::find(track_id, actual_quality)? {
         return Ok(path);
     }
 
-    let info = client.playback_info(track_id, quality).await?;
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .connect_timeout(std::time::Duration::from_secs(10))
@@ -29,7 +52,7 @@ pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<
         .unwrap_or_else(|_| reqwest::Client::new());
 
     let (plain, extension) = if info.is_dash() {
-        let xml = String::from_utf8(info.manifest_bytes()?).context("MPD nÃ£o Ã© UTF-8")?;
+        let xml = String::from_utf8(info.manifest_bytes()?).context("MPD não é UTF-8")?;
         let dash = dash::DashManifest::parse(&xml)?;
         let mut bytes = Vec::new();
         let urls = std::iter::once(dash.init_url.clone()).chain(dash.segment_urls());
@@ -53,12 +76,15 @@ pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<
             .get(&url)
             .send()
             .await
-            .context("baixar Ã¡udio")?
+            .context("baixar áudio")?
             .error_for_status()?
             .bytes()
             .await
-            .context("ler Ã¡udio")?;
+            .context("ler áudio")?;
         let plain = match bts.security_token() {
+            Some(_) if !allow_legacy => {
+                return Err(anyhow!("faixa criptografada; modo legado desligado"));
+            }
             Some(token) => {
                 let key = decryption::derive_old_aes_key(token)?;
                 decryption::decrypt_with_key(&key, &encrypted)
@@ -68,7 +94,7 @@ pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<
         (plain, "flac")
     };
 
-    cache::store(track_id, quality, extension, &plain)
+    cache::store(track_id, actual_quality, extension, &plain)
 }
 
 pub fn decode_cached(path: &PathBuf) -> Result<Decoded> {
@@ -112,12 +138,12 @@ pub fn decode(path: &PathBuf) -> Result<Decoded> {
                 .unwrap_or(false)
         })
         .cloned()
-        .ok_or_else(|| anyhow!("faixa de Ã¡udio nÃ£o encontrada"))?;
+        .ok_or_else(|| anyhow!("faixa de áudio não encontrada"))?;
     let params = track
         .codec_params
         .as_ref()
         .and_then(|params| params.audio())
-        .ok_or_else(|| anyhow!("parÃ¢metros de Ã¡udio ausentes"))?;
+        .ok_or_else(|| anyhow!("parâmetros de áudio ausentes"))?;
     let sample_rate = params
         .sample_rate
         .ok_or_else(|| anyhow!("sample rate ausente"))?;

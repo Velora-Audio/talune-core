@@ -43,12 +43,22 @@ impl Auth {
 
         let redirect = Url::parse(&self.config.redirect_uri).context("redirect URI inválido")?;
         let host = redirect.host_str().unwrap_or("127.0.0.1");
+        if redirect.scheme() != "http" || !matches!(host, "127.0.0.1" | "localhost" | "::1") {
+            return Err(anyhow!("redirect deve ser http em loopback"));
+        }
         let port = redirect.port_or_known_default().unwrap_or(8788);
         let address = format!("{host}:{port}");
-        let addr: SocketAddr = address
-            .parse()
-            .with_context(|| format!("endereço {address}"))?;
-        let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))
+        let addr: SocketAddr = tokio::net::lookup_host(address.as_str())
+            .await
+            .with_context(|| format!("resolver {address}"))?
+            .next()
+            .ok_or_else(|| anyhow!("endereço {address} sem resultado"))?;
+        let domain = if addr.is_ipv4() {
+            Domain::IPV4
+        } else {
+            Domain::IPV6
+        };
+        let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))
             .with_context(|| format!("socket {address}"))?;
         socket
             .bind(&addr.into())
@@ -96,11 +106,23 @@ impl Auth {
                 .context("accept callback")?;
 
             let mut buf = vec![0u8; 8192];
-            let n = socket.read(&mut buf).await.context("ler callback")?;
+            let n = match tokio::time::timeout(remaining, socket.read(&mut buf)).await {
+                Ok(Ok(n)) => n,
+                _ => continue,
+            };
             let request = String::from_utf8_lossy(&buf[..n]);
             let first = request.lines().next().unwrap_or_default();
             let target = first.split_whitespace().nth(1).unwrap_or("/");
-            let callback = Url::parse(&format!("http://localhost{target}"))?;
+            let callback = match Url::parse(&format!("http://localhost{target}")) {
+                Ok(callback) => callback,
+                Err(_) => {
+                    let response =
+                        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                    continue;
+                }
+            };
 
             if callback.path() != callback_path {
                 let response =
@@ -109,14 +131,6 @@ impl Auth {
                 let _ = socket.shutdown().await;
                 continue;
             }
-
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = socket.write_all(response.as_bytes()).await;
-            let _ = socket.shutdown().await;
 
             let mut code = None;
             let mut returned_state = None;
@@ -129,9 +143,39 @@ impl Auth {
                     _ => {}
                 }
             }
-            if error.is_some() || code.is_some() {
-                break (code, returned_state, error);
+            if returned_state.as_deref() != Some(state.as_str()) {
+                let response =
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+                continue;
             }
+            if code.is_none() && error.is_none() {
+                let response =
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+                continue;
+            }
+
+            let status = if error.is_some() {
+                "400 Bad Request"
+            } else {
+                "200 OK"
+            };
+            let response_body = if error.is_some() {
+                "Falha na autorização."
+            } else {
+                body
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.shutdown().await;
+            break (code, returned_state, error);
         };
         if let Some(err) = error {
             return Err(anyhow!("autorização recusada: {err}"));

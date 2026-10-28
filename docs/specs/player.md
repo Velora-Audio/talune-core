@@ -87,10 +87,8 @@ Campos: `status` (`Stopped`, `Playing`, `Paused`), `track_id`, `index`,
 
 ## 6. Teste manual
 
-```powershell
-.\target\release\talune.exe player 11343638 --quality HIGH --device "Alto-falantes (Realtek(R) Audio)"
-# p → Paused, r → Playing, s 60 → ~60s, n → próxima, q → sai
-```
+O player interativo agora pertence ao `taluned-win`. O CLI do core não abre
+device; use o engine Windows para testar comandos de transporte.
 
 Aceite: pausa mantém posição; resume continua; seek salta; bit-perfect
 permanece verdadeiro no mesmo formato.

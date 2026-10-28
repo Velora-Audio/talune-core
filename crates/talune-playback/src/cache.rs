@@ -93,9 +93,6 @@ pub fn store(track_id: i64, quality: &str, extension: &str, bytes: &[u8]) -> Res
             .unwrap_or(0)
     ));
     fs::write(&temporary, bytes).context("gravar cache temporário")?;
-    if path.exists() {
-        let _ = fs::remove_file(&path);
-    }
     fs::rename(&temporary, &path).with_context(|| format!("promover cache {}", path.display()))?;
     touch(&path);
     prune_to(max_bytes(), Some(&path))?;

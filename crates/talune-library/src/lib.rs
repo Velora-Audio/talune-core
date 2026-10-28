@@ -99,8 +99,6 @@ pub struct QueueState {
     pub scope: String,
     #[serde(default)]
     pub quality: String,
-    #[serde(default)]
-    pub device: Option<String>,
 }
 
 pub struct Library {
@@ -675,7 +673,6 @@ mod tests {
             shuffle: true,
             scope: "test".into(),
             quality: "LOSSLESS".into(),
-            device: None,
         };
         library.save_queue(&state).unwrap();
         let loaded = library.load_queue().unwrap().unwrap();

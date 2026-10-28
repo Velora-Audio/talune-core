@@ -11,8 +11,8 @@ Ouvintes de TIDAL em desktop não têm um cliente com:
 - controle claro de qualidade, fila e dispositivo;
 - UX polida no desktop.
 
-O app oficial prioriza conveniência, não controle de áudio. O UAPP prioriza
-áudio, não UX. O Talune ocupa o espaço entre os dois.
+O app oficial prioriza conveniência, não controle de áudio. O Talune ocupa o
+espaço entre controle de áudio e UX.
 
 ## 2. Visão
 

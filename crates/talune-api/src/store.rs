@@ -54,9 +54,6 @@ pub fn save_tokens(tokens: &StoredTokens) -> Result<()> {
     let raw = serde_json::to_string_pretty(tokens)?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, raw).context("gravar tokens temporário")?;
-    if path.exists() {
-        fs::remove_file(&path).context("remover tokens antigos")?;
-    }
     fs::rename(&tmp, &path).context("renomear tokens")?;
     Ok(())
 }

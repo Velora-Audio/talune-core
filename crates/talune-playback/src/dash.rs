@@ -87,5 +87,6 @@ fn attr(element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
         .attributes()
         .flatten()
         .find(|attribute| attribute.key.as_ref() == name)
-        .map(|attribute| String::from_utf8_lossy(&attribute.value).into_owned())
+        .and_then(|attribute| attribute.unescape_value().ok())
+        .map(|value| value.into_owned())
 }

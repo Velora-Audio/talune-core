@@ -32,6 +32,13 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 - FLAC 16/44.1 e 24/96 preservam o hash PCM após a migração.
 - AAC-LC preserva duração; diferença máxima de 1 LSB.
+- `PREVIEW` de 30 s é recusado antes do cache.
+- Qualidade devolvida pela API é usada na chave de cache.
+- DASH compara MIME exato e desfaz escape XML.
+- Cache e tokens não removem o destino antes do rename.
+- OAuth resolve host, aplica timeout no callback e valida `state` antes do 200.
+- `QueueState` não guarda mais nome de device.
+- `OLD_AES` exige opt-in (`prepare_legacy`/`TALUNE_LEGACY=1`).
 
 ## [0.1.0] - 2026-10-27
 

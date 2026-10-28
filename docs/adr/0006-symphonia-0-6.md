@@ -25,7 +25,7 @@ MPL-2.0, já usada na versão anterior.
    origem tem até 16 bits, 32 bits quando tem mais.
 6. Converter a saída do decoder para o store bits definido, sem resample ou
    DSP. S16, S32 e F32 são aceitos na entrada do contrato.
-7. Não usar FFmpeg, GStreamer, mpv ou qualquer runtime GPL/LGPL no binário.
+7. Não usar FFmpeg, GStreamer ou qualquer runtime GPL/LGPL no binário.
 
 ## Alternativas
 

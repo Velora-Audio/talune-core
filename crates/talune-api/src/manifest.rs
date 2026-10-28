@@ -35,7 +35,13 @@ impl PlaybackInfo {
     pub fn is_dash(&self) -> bool {
         self.manifest_mime_type
             .as_deref()
-            .map(|mime| mime.contains("dash"))
+            .map(|mime| {
+                mime.split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .eq_ignore_ascii_case("application/dash+xml")
+            })
             .unwrap_or(false)
     }
 }

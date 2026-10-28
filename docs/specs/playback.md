@@ -74,7 +74,9 @@ Campos consumidos (`BtsManifest` em `manifest.rs`):
 3. O payload usa AES-128-CTR (`Ctr64BE`) com IV = nonce + zeros.
 
 A master key é pública e não é segredo do usuário.
-O caminho é usado só quando `keyId` está presente no manifest.
+O caminho é usado só quando `keyId` está presente no manifest e o chamador
+passa `prepare_legacy` ou liga `TALUNE_LEGACY=1`. O padrão recusa a faixa
+criptografada.
 
 ## 6. Decode
 
