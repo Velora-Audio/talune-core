@@ -97,15 +97,14 @@ Mobile atualiza core junto com o app, por regra de loja.
 
 ## 7. Estado da migração
 
-Ainda vivem no core, em trânsito:
+Windows e CoreAudio já saíram do core:
 
-- `crates/taluned` (engine Windows);
-- `crates/talune-playback/src/win.rs`;
-- `crates/talune-playback/src/mac.rs`;
-- o loop de device em `player.rs`.
+- engine, WASAPI, controller e named pipe em `talune-windows/engine`;
+- CoreAudio em `talune-apple/native`;
+- core mantém decode, fila, cache, catálogo, biblioteca e auth.
 
-A saída está na [rota](../route.md). Até a migração, o core compila e testa como
-antes, mas a fronteira acima é a referência.
+Pendente: validar CoreAudio em macOS real, criar `talune-ffi` e separar o
+transporte Unix/macOS. A saída está na [rota](../route.md).
 
 ## 8. CI
 

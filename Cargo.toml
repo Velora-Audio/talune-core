@@ -5,7 +5,6 @@ members = [
     "crates/talune-cli",
     "crates/talune-library",
     "crates/talune-playback",
-    "crates/taluned",
 ]
 
 [workspace.package]

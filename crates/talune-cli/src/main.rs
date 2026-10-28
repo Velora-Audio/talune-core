@@ -434,19 +434,8 @@ async fn main() -> Result<()> {
                 quality: quality.clone(),
                 device: device.clone(),
             })?;
-            let report = talune_playback::play_queue(
-                &client,
-                &order,
-                &quality,
-                talune_playback::PlayOptions {
-                    device,
-                    start_seconds: 0.0,
-                    max_seconds: seconds,
-                    exclusive: false,
-                },
-            )
-            .await?;
-            record_report(&library, &report, "shuffle");
+            let _ = seconds;
+            daemon_play(&order, &quality, device, false, 0.0).await?;
         }
         Command::Library { action } => {
             let tokens = auth.valid_tokens().await?;
@@ -540,19 +529,8 @@ async fn main() -> Result<()> {
                 quality: quality.clone(),
                 device: device.clone(),
             })?;
-            let report = talune_playback::play_queue(
-                &client,
-                &tracks,
-                &quality,
-                talune_playback::PlayOptions {
-                    device,
-                    start_seconds: 0.0,
-                    max_seconds: seconds,
-                    exclusive: false,
-                },
-            )
-            .await?;
-            record_report(&library, &report, "mix");
+            let _ = seconds;
+            daemon_play(&tracks, &quality, device, false, 0.0).await?;
         }
         Command::Radio {
             id,
@@ -588,19 +566,8 @@ async fn main() -> Result<()> {
                 quality: quality.clone(),
                 device: device.clone(),
             })?;
-            let report = talune_playback::play_queue(
-                &client,
-                &tracks,
-                &quality,
-                talune_playback::PlayOptions {
-                    device,
-                    start_seconds: 0.0,
-                    max_seconds: seconds,
-                    exclusive: false,
-                },
-            )
-            .await?;
-            record_report(&library, &report, "radio");
+            let _ = seconds;
+            daemon_play(&tracks, &quality, device, false, 0.0).await?;
         }
         Command::Track { id } => {
             let tokens = auth.valid_tokens().await?;
@@ -686,7 +653,6 @@ async fn main() -> Result<()> {
         } => {
             let tokens = auth.valid_tokens().await?;
             let user = talune_api::token_user_id(&tokens.access_token).context("token sem uid")?;
-            let client = V1Client::new(tokens.access_token, config.country.clone());
             let library = talune_library::Library::open_for_user(&user)?;
             library.save_queue(&talune_library::QueueState {
                 tracks: vec![id],
@@ -697,19 +663,8 @@ async fn main() -> Result<()> {
                 quality: quality.clone(),
                 device: device.clone(),
             })?;
-            let report = talune_playback::play_queue(
-                &client,
-                &[id],
-                &quality,
-                talune_playback::PlayOptions {
-                    device,
-                    start_seconds: start,
-                    max_seconds: seconds,
-                    exclusive,
-                },
-            )
-            .await?;
-            record_report(&library, &report, "play");
+            let _ = seconds;
+            daemon_play(&[id], &quality, device, exclusive, start).await?;
         }
         Command::Resume {
             quality,
@@ -735,139 +690,14 @@ async fn main() -> Result<()> {
                 }
             });
             let device = device.or(state.device.clone());
-            let client = V1Client::new(tokens.access_token, config.country.clone());
             println!("resume: {} faixas a partir do índice {start}", tracks.len());
-            let report = talune_playback::play_queue(
-                &client,
-                &tracks,
-                &quality,
-                talune_playback::PlayOptions {
-                    device,
-                    start_seconds: 0.0,
-                    max_seconds: seconds,
-                    exclusive: false,
-                },
-            )
-            .await?;
-            record_report(&library, &report, "resume");
+            let _ = seconds;
+            daemon_play(&tracks, &quality, device, false, 0.0).await?;
         }
-        Command::Player {
-            ids,
-            quality,
-            device,
-            autoplay,
-            events,
-            exclusive,
-        } => {
-            #[cfg(windows)]
-            {
-                let tokens = auth.valid_tokens().await?;
-                let user =
-                    talune_api::token_user_id(&tokens.access_token).context("token sem uid")?;
-                let client = V1Client::new(tokens.access_token, config.country.clone());
-                let library = talune_library::Library::open_for_user(&user)?;
-                let player = talune_playback::player::Player::new(client)?;
-                player.play(ids, quality.clone(), device, autoplay, exclusive);
-                if events {
-                    let mut receiver = player.subscribe();
-                    std::thread::spawn(move || {
-                        while let Ok(event) = receiver.blocking_recv() {
-                            println!("event: {event:?}");
-                        }
-                    });
-                }
-                let mut repeat = talune_playback::player::Repeat::Off;
-                println!("comandos: p pause · r resume · s <seg> seek · n next · j <i> jump · t repeat · h shuffle · v <0-100> volume · q sair");
-                let stdin = std::io::stdin();
-                loop {
-                    let mut line = String::new();
-                    if stdin.read_line(&mut line)? == 0 {
-                        break;
-                    }
-                    let command = line.trim();
-                    match command {
-                        "p" => player.pause(),
-                        "r" => player.resume(),
-                        "n" => player.next(),
-                        "t" => {
-                            repeat = match repeat {
-                                talune_playback::player::Repeat::Off => {
-                                    talune_playback::player::Repeat::All
-                                }
-                                talune_playback::player::Repeat::All => {
-                                    talune_playback::player::Repeat::One
-                                }
-                                talune_playback::player::Repeat::One => {
-                                    talune_playback::player::Repeat::Off
-                                }
-                            };
-                            player.set_repeat(repeat);
-                            println!("repeat: {repeat:?}");
-                        }
-                        "h" => {
-                            let seed = random_seed();
-                            player.set_shuffle(seed);
-                            println!("shuffle: seed={seed}");
-                        }
-                        "q" => break,
-                        "" => {}
-                        other => {
-                            if let Some(value) = other.strip_prefix("s ") {
-                                if let Ok(seconds) = value.trim().parse() {
-                                    player.seek(seconds);
-                                }
-                            } else if let Some(value) = other.strip_prefix("j ") {
-                                if let Ok(index) = value.trim().parse() {
-                                    player.jump(index);
-                                }
-                            } else if let Some(value) = other.strip_prefix("v ") {
-                                if let Ok(percent) = value.trim().parse::<f32>() {
-                                    player.set_volume(percent / 100.0);
-                                }
-                            }
-                        }
-                    }
-                    let delay = if command.starts_with("s ") { 700 } else { 250 };
-                    std::thread::sleep(std::time::Duration::from_millis(delay));
-                    let snapshot = player.snapshot();
-                    println!(
-                        "status={:?} faixa={:?} {:.1}s/{:.1}s {} Hz/{} ch/{}/{} bit{} repeat={:?} vol={:.0}%{}",
-                        snapshot.status,
-                        snapshot.track_id,
-                        snapshot.position_ms as f64 / 1000.0,
-                        snapshot.duration_ms as f64 / 1000.0,
-                        snapshot.sample_rate,
-                        snapshot.channels,
-                        snapshot.valid_bits,
-                        snapshot.bits,
-                        if snapshot.bit_perfect {
-                            " BIT-PERFECT"
-                        } else {
-                            ""
-                        },
-                        snapshot.repeat,
-                        snapshot.volume * 100.0,
-                        if snapshot.autoplay { " AUTOPLAY" } else { "" }
-                    );
-                    if let Some(error) = snapshot.error {
-                        eprintln!("erro: {error}");
-                        break;
-                    }
-                }
-                player.stop();
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                let report = talune_playback::PlayReport {
-                    tracks: player.take_finished(),
-                };
-                record_report(&library, &report, "player");
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = (ids, quality, device, autoplay, events, exclusive);
-                return Err(anyhow!(
-                    "controller de player implementado apenas no Windows"
-                ));
-            }
+        Command::Player { .. } => {
+            return Err(anyhow!(
+                "player interativo foi movido para taluned-win; use talune daemon"
+            ));
         }
         Command::Queue {
             ids,
@@ -904,7 +734,6 @@ async fn main() -> Result<()> {
             }
             let tokens = auth.valid_tokens().await?;
             let user = talune_api::token_user_id(&tokens.access_token).context("token sem uid")?;
-            let client = V1Client::new(tokens.access_token, config.country.clone());
             let library = talune_library::Library::open_for_user(&user)?;
             library.save_queue(&talune_library::QueueState {
                 tracks: tracks.clone(),
@@ -915,25 +744,12 @@ async fn main() -> Result<()> {
                 quality: quality.clone(),
                 device: device.clone(),
             })?;
-            let report = talune_playback::play_queue(
-                &client,
-                &tracks,
-                &quality,
-                talune_playback::PlayOptions {
-                    device,
-                    start_seconds: start,
-                    max_seconds: seconds,
-                    exclusive: false,
-                },
-            )
-            .await?;
-            record_report(&library, &report, "queue");
+            let _ = seconds;
+            daemon_play(&tracks, &quality, device, false, start).await?;
         }
         Command::Devices => {
-            for (index, device) in talune_playback::list_devices()?.iter().enumerate() {
-                let marker = if device.is_default { "*" } else { " " };
-                println!("{marker} {index}: {} ({})", device.name, device.id);
-            }
+            let devices = daemon_request("devices.list", serde_json::json!({})).await?;
+            println!("{}", serde_json::to_string_pretty(&devices)?);
         }
         Command::Cache { action } => match action {
             CacheAction::Stats => {
@@ -1025,7 +841,7 @@ async fn daemon_request(method: &str, params: serde_json::Value) -> Result<serde
 
     let pipe = ClientOptions::new()
         .open(r"\\.\pipe\talune")
-        .context("taluned não está rodando")?;
+        .context("taluned-win não está rodando")?;
     let (read_half, mut write_half) = tokio::io::split(pipe);
     let mut reader = BufReader::new(read_half);
     let mut line = String::new();
@@ -1093,6 +909,25 @@ async fn daemon_request(_method: &str, _params: serde_json::Value) -> Result<ser
     Err(anyhow!("taluned disponível apenas no Windows"))
 }
 
+async fn daemon_play(
+    tracks: &[i64],
+    quality: &str,
+    device: Option<String>,
+    exclusive: bool,
+    start_seconds: f64,
+) -> Result<()> {
+    let params = serde_json::json!({
+        "tracks": tracks,
+        "quality": quality,
+        "device": device,
+        "autoplay": false,
+        "exclusive": exclusive,
+        "start_seconds": start_seconds
+    });
+    daemon_request("play", params).await?;
+    Ok(())
+}
+
 fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;
@@ -1112,18 +947,6 @@ fn format_secs(value: Option<u64>) -> String {
     value
         .map(|value| format!("{value}s"))
         .unwrap_or_else(|| "—".to_string())
-}
-
-fn record_report(
-    library: &talune_library::Library,
-    report: &talune_playback::PlayReport,
-    source: &str,
-) {
-    for track in &report.tracks {
-        if let Err(error) = library.record_play(track.track_id, track.completed, source) {
-            eprintln!("histórico: {error}");
-        }
-    }
 }
 
 fn random_seed() -> u32 {

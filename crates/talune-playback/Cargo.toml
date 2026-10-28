@@ -14,10 +14,3 @@ serde.workspace = true
 symphonia = { version = "0.6.1", default-features = false, features = ["flac", "aac", "isomp4", "opt-simd"] }
 talune-api = { path = "../talune-api" }
 tokio.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-wasapi = "0.26"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-coreaudio-rs = "0.14"
-objc2-audio-toolbox = "0.3"

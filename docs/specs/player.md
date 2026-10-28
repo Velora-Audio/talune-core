@@ -1,6 +1,6 @@
 # Player controller
 
-Implementado em `crates/talune-playback/src/player.rs` (Windows).
+Implementado em `talune-windows/engine/src/player.rs` (Windows).
 
 ## 1. Modelo
 
@@ -99,4 +99,4 @@ permanece verdadeiro no mesmo formato.
 
 1. Volume de hardware e release device explícito.
 2. Streaming por range e decode incremental.
-3. Testes de contrato do `taluned`.
+3. Testes de contrato do `taluned-win`.

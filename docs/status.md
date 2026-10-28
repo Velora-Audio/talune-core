@@ -1,6 +1,6 @@
 # Status
 
-Data: 2026-10-28. Fase: core portátil em migração; UI não iniciada.
+Data: 2026-10-28. Fase: core portátil; engine Windows e CoreAudio fora do core; UI não iniciada.
 
 ## Feito
 
@@ -17,7 +17,8 @@ Data: 2026-10-28. Fase: core portátil em migração; UI não iniciada.
 - Busca multi-entidade, sugestões e correção.
 - Rádio, mixes, autoplay e letras.
 - CLI `talune` como cliente de desenvolvimento.
-- Engine Windows `taluned` sobre named pipe.
+- Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
+- CoreAudio movido para `talune-apple/native`.
 - Contrato `talune-protocol` v0.1.
 
 ## Bloqueios
@@ -27,13 +28,13 @@ Data: 2026-10-28. Fase: core portátil em migração; UI não iniciada.
 - **Modo legado**: token expira em ~4 h e não tem refresh.
 - **Áudio**: download completo, decode em RAM, sem ring buffer.
 - **HE-AAC**: `LOW` não tem SBR no Symphonia; não prometer áudio correto.
-- **Plataforma**: sinks macOS e Linux não existem.
+- **Plataforma**: CoreAudio ainda não compila/validado em macOS; sinks Android/Linux não existem.
 - **UI**: nenhuma tela.
 
 ## Pendências
 
 - Core consumir `talune-protocol` e expor `talune-ffi`.
-- Mover engine e sinks para os repos de plataforma.
+- Validar CoreAudio em macOS real.
 - Fixtures de conformidade no CI.
 - Decisão sobre HE-AAC (`LOW`).
 - Cache com expiração por idade e criptografia.

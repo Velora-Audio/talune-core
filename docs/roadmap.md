@@ -24,7 +24,7 @@ removido e streaming por range.
 - `talune-protocol` v0.1 com schema e fixtures.
 - Core consumindo o contrato.
 - `talune-ffi` com bindings Swift e Kotlin.
-- Separação de engine e sinks.
+- Separação de engine e sinks: Windows e CoreAudio concluídos; FFI pendente.
 - Primeira UI Windows.
 
 Saída: app Windows usável no dia a dia, com core portátil e contrato estável.

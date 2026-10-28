@@ -38,7 +38,7 @@ o app oficial no uso diário, com biblioteca, busca, fila, letras, rádio, mixes
 | Shuffle com seed | feito |
 | Rádio, mixes, autoplay | feito |
 | Letras sincronizadas | feito |
-| Daemon `taluned` | Windows |
+| Daemon `taluned-win` | Windows |
 | UI | não existe |
 | macOS/CoreAudio | inicial, não compila |
 | Linux/ALSA/PipeWire | não existe |
@@ -48,15 +48,15 @@ o app oficial no uso diário, com biblioteca, busca, fila, letras, rádio, mixes
 
 ```
 crates/talune-api       OAuth, tokens, v1/v2, BTS, OLD_AES, sessão desktop
-crates/talune-playback  download, decode, DASH, fila, WASAPI/CoreAudio
+crates/talune-playback  download, decode, DASH, fila e cache
 crates/talune-library   SQLite: favoritos, downloads, labels, histórico, fila
 crates/talune-cli       binário talune e cliente do daemon
-crates/taluned          daemon de playback/catálogo/biblioteca
-apps/desktop            placeholder da UI
+talune-windows/engine   taluned-win, WASAPI e controller
+talune-apple/native     CoreAudio, em validação
 ```
 
-O motor não depende de UI. A UI fala com `taluned` por named pipe no Windows e,
-no futuro, Unix socket em macOS/Linux.
+O motor não depende de UI. A UI fala com `taluned-win` por named pipe no
+Windows. Apple usa UniFFI; Android usa `TalunePlaybackService`.
 
 ## 4. Fluxo de autenticação
 
@@ -65,7 +65,7 @@ no futuro, Unix socket em macOS/Linux.
 3. Para playback completo no legado, `sync-token` lê a sessão do desktop
    oficial no IndexedDB.
 4. O token legado é INTERNAL/PARTNER, expira em ~4 h e não tem refresh.
-5. `taluned` carrega o token uma vez; ainda não renova em runtime.
+5. `taluned-win` carrega o token uma vez; ainda não renova em runtime.
 
 ## 5. Fluxo de catálogo
 
@@ -133,9 +133,10 @@ playbackinfo
   (`TALUNE_AUDIO_CACHE_BYTES`) e invalidação em falha de decode.
 - Comandos `talune cache stats|path|prune|clear`.
 
-## 8. Daemon `taluned`
+## 8. Daemon `taluned-win`
 
-Transporte Windows: named pipe `\\.\pipe\talune`.
+Vive em `talune-windows/engine`. Transporte Windows: named pipe
+`\\.\pipe\talune`.
 
 - JSON Lines, uma mensagem por linha.
 - Limite de 8 MiB por frame.
@@ -168,12 +169,11 @@ talune sync-token
 talune search "bob dylan" --limit 3
 talune devices
 talune play 11343638 --quality HIGH --device "<id-ou-nome>" --exclusive
-talune player 11343638 --quality HIGH --device "<id-ou-nome>" --exclusive
 talune daemon status
 ```
 
-`talune player` aceita `p`, `r`, `s <seg>`, `n`, `j <i>`, `t`, `h`, `v <0-100>`
-e `q`.
+O CLI envia comandos de playback para `taluned-win`; o engine precisa estar
+rodando. O player interativo agora pertence ao engine Windows, não ao core.
 
 ## 10. Validação atual
 
@@ -191,8 +191,9 @@ Medido no Windows, Realtek:
 | Daemon play/pause/resume/stop | ok |
 | Daemon device.select/exclusive.set | ok |
 
-Testes automatizados: 12 de API, 3 de biblioteca, 7 de playback e 1 de decode.
-Ainda não há teste de contrato do daemon nem teste auditivo automatizado.
+Testes automatizados: 12 de API, 3 de biblioteca, 6 de playback e 1 de decode.
+O engine Windows tem mais 1 teste de formato. Ainda não há teste de contrato do
+daemon nem teste auditivo automatizado.
 
 ## 11. Limites conhecidos
 
@@ -210,7 +211,7 @@ Ainda não há teste de contrato do daemon nem teste auditivo automatizado.
 - Sem letras palavra/sílaba.
 - Sem realtime bus, alertas, media keys, tray ou single instance.
 - Cache de áudio plaintext (LRU por tamanho, sem idade).
-- `taluned` sem testes de contrato e sem refresh de token em runtime.
+- `taluned-win` sem testes de contrato e sem refresh de token em runtime.
 
 ## 12. Critérios para o MVP
 

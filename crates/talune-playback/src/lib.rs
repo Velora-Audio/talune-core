@@ -1,26 +1,12 @@
-use anyhow::{anyhow, Context, Result};
+﻿use anyhow::{anyhow, Context, Result};
 use std::fs;
 use std::path::PathBuf;
 use talune_api::decryption;
 use talune_api::V1Client;
-#[cfg(any(windows, target_os = "macos"))]
-use tokio::task::JoinHandle;
 
 pub mod cache;
 pub mod dash;
 pub mod queue;
-
-#[cfg(target_os = "macos")]
-pub mod mac;
-#[cfg(windows)]
-pub mod player;
-#[cfg(windows)]
-pub mod win;
-
-#[cfg(target_os = "macos")]
-use mac::Output as OutputImpl;
-#[cfg(windows)]
-use win::Output as OutputImpl;
 
 pub struct Decoded {
     pub sample_rate: u32,
@@ -28,43 +14,6 @@ pub struct Decoded {
     pub bits: u16,
     pub valid_bits: u16,
     pub pcm: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct DeviceInfo {
-    pub id: String,
-    pub name: String,
-    pub is_default: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct PlayedTrack {
-    pub track_id: i64,
-    pub seconds: f64,
-    pub completed: bool,
-}
-
-#[derive(Default)]
-pub struct PlayReport {
-    pub tracks: Vec<PlayedTrack>,
-}
-
-pub struct PlayOptions {
-    pub device: Option<String>,
-    pub start_seconds: f64,
-    pub max_seconds: Option<u64>,
-    pub exclusive: bool,
-}
-
-impl Default for PlayOptions {
-    fn default() -> Self {
-        Self {
-            device: None,
-            start_seconds: 0.0,
-            max_seconds: None,
-            exclusive: false,
-        }
-    }
 }
 
 pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<PathBuf> {
@@ -80,7 +29,7 @@ pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<
         .unwrap_or_else(|_| reqwest::Client::new());
 
     let (plain, extension) = if info.is_dash() {
-        let xml = String::from_utf8(info.manifest_bytes()?).context("MPD não é UTF-8")?;
+        let xml = String::from_utf8(info.manifest_bytes()?).context("MPD nÃ£o Ã© UTF-8")?;
         let dash = dash::DashManifest::parse(&xml)?;
         let mut bytes = Vec::new();
         let urls = std::iter::once(dash.init_url.clone()).chain(dash.segment_urls());
@@ -104,11 +53,11 @@ pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<
             .get(&url)
             .send()
             .await
-            .context("baixar áudio")?
+            .context("baixar Ã¡udio")?
             .error_for_status()?
             .bytes()
             .await
-            .context("ler áudio")?;
+            .context("ler Ã¡udio")?;
         let plain = match bts.security_token() {
             Some(token) => {
                 let key = decryption::derive_old_aes_key(token)?;
@@ -163,12 +112,12 @@ pub fn decode(path: &PathBuf) -> Result<Decoded> {
                 .unwrap_or(false)
         })
         .cloned()
-        .ok_or_else(|| anyhow!("faixa de áudio não encontrada"))?;
+        .ok_or_else(|| anyhow!("faixa de Ã¡udio nÃ£o encontrada"))?;
     let params = track
         .codec_params
         .as_ref()
         .and_then(|params| params.audio())
-        .ok_or_else(|| anyhow!("parâmetros de áudio ausentes"))?;
+        .ok_or_else(|| anyhow!("parÃ¢metros de Ã¡udio ausentes"))?;
     let sample_rate = params
         .sample_rate
         .ok_or_else(|| anyhow!("sample rate ausente"))?;
@@ -227,163 +176,4 @@ pub fn decode(path: &PathBuf) -> Result<Decoded> {
         valid_bits,
         pcm,
     })
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-fn spawn_track(client: V1Client, track_id: i64, quality: String) -> JoinHandle<Result<Decoded>> {
-    tokio::spawn(async move {
-        let path = prepare(&client, track_id, &quality).await?;
-        tokio::task::spawn_blocking(move || decode_cached(&path))
-            .await
-            .map_err(|error| anyhow!("decode task: {error}"))?
-    })
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-pub async fn play_queue(
-    client: &V1Client,
-    tracks: &[i64],
-    quality: &str,
-    options: PlayOptions,
-) -> Result<PlayReport> {
-    if tracks.is_empty() {
-        return Err(anyhow!("fila vazia"));
-    }
-
-    let mut report = PlayReport::default();
-
-    let mut pending = Some(spawn_track(client.clone(), tracks[0], quality.to_string()));
-    let mut output: Option<win::Output> = None;
-    let mut remaining = options.max_seconds;
-    let mut first = true;
-
-    for (index, track_id) in tracks.iter().enumerate() {
-        let decoded = pending
-            .take()
-            .ok_or_else(|| anyhow!("fila interna vazia"))?
-            .await
-            .map_err(|error| anyhow!("track task: {error}"))??;
-
-        if index + 1 < tracks.len() {
-            pending = Some(spawn_track(
-                client.clone(),
-                tracks[index + 1],
-                quality.to_string(),
-            ));
-        }
-
-        let format = (decoded.sample_rate, decoded.channels, decoded.bits);
-        let needs_open = output
-            .as_ref()
-            .map(|current| current.format() != format)
-            .unwrap_or(true);
-        if needs_open {
-            if let Some(mut current) = output.take() {
-                current.drain();
-            }
-            let opened = OutputImpl::open(&decoded, options.device.as_deref(), options.exclusive)?;
-            let bit_perfect = opened.is_exclusive()
-                && opened.format() == format
-                && opened.valid_bits() == decoded.valid_bits;
-            println!(
-                "device: {} · {} Hz · {} ch · {}/{} bit · {}",
-                opened.device_name(),
-                format.0,
-                format.1,
-                decoded.valid_bits,
-                format.2,
-                if bit_perfect {
-                    "BIT-PERFECT"
-                } else if opened.is_exclusive() {
-                    "FORMAT CONVERTED"
-                } else {
-                    "SHARED (NÃO BIT-PERFECT)"
-                }
-            );
-            output = Some(opened);
-        }
-
-        let start_frame = if first {
-            (options.start_seconds.max(0.0) * decoded.sample_rate as f64) as usize
-        } else {
-            0
-        };
-        let max_frames =
-            remaining.map(|seconds| (seconds as f64 * decoded.sample_rate as f64) as usize);
-        let total_frames =
-            decoded.pcm.len() / decoded.channels as usize / (decoded.bits as usize / 8);
-        let start = start_frame.min(total_frames);
-        let end = max_frames
-            .map(|frames| (start + frames).min(total_frames))
-            .unwrap_or(total_frames);
-        let frames = end.saturating_sub(start);
-
-        println!(
-            "track {track_id}: {:.1}s",
-            frames as f64 / decoded.sample_rate as f64
-        );
-        let written = output
-            .as_mut()
-            .ok_or_else(|| anyhow!("sem saída"))?
-            .write_all(&decoded.pcm, start_frame, Some(frames))?;
-        let played_frames = written.saturating_sub(start);
-        report.tracks.push(PlayedTrack {
-            track_id: *track_id,
-            seconds: played_frames as f64 / decoded.sample_rate as f64,
-            completed: written >= total_frames,
-        });
-
-        if let Some(limit) = remaining.as_mut() {
-            let consumed = played_frames as f64 / decoded.sample_rate as f64;
-            if consumed >= *limit as f64 {
-                break;
-            }
-            *limit -= consumed as u64;
-            if *limit == 0 {
-                break;
-            }
-        }
-        first = false;
-    }
-
-    if let Some(mut output) = output.take() {
-        output.drain();
-    }
-    Ok(report)
-}
-
-#[cfg(windows)]
-pub fn list_devices() -> Result<Vec<DeviceInfo>> {
-    win::list_devices()
-}
-
-#[cfg(target_os = "macos")]
-pub fn list_devices() -> Result<Vec<DeviceInfo>> {
-    Ok(mac::list_devices()?
-        .into_iter()
-        .map(|name| DeviceInfo {
-            id: name.clone(),
-            name,
-            is_default: false,
-        })
-        .collect())
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-pub async fn play_queue(
-    _client: &V1Client,
-    _tracks: &[i64],
-    _quality: &str,
-    _options: PlayOptions,
-) -> Result<PlayReport> {
-    Err(anyhow!(
-        "saída exclusiva implementada apenas no Windows e macOS"
-    ))
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-pub fn list_devices() -> Result<Vec<DeviceInfo>> {
-    Err(anyhow!(
-        "enumeração de dispositivos implementada apenas no Windows e macOS"
-    ))
 }

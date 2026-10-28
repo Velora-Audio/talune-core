@@ -1,7 +1,7 @@
 # Audio engine spec
 
-Última atualização: 2026-10-28. Código: `crates/talune-playback/src/lib.rs` e
-`win.rs` (crate `wasapi` 0.26).
+Última atualização: 2026-10-28. Código: `crates/talune-playback/src/lib.rs`,
+`talune-windows/engine/src/win.rs` e `talune-windows/engine/src/player.rs`.
 
 ## 1. Objetivo
 
@@ -17,11 +17,12 @@ O motor é síncrono e tem três peças:
 | --- | --- | --- |
 | `prepare` | playbackinfo + download + decifrar + cache FLAC | Windows/macOS/Linux |
 | `decode` | Symphonia 0.6.1 → PCM LE empacotado (S16/S32), ver [decoding](decoding.md) | todas as plataformas |
-| `Output` (Windows) | WASAPI exclusive, event-driven | só Windows |
-| `Output` (macOS) | CoreAudio com hog mode | código inicial, não validado |
-| `play_queue` | fila com prefetch e reabertura por formato | Windows; macOS não validado |
+| `Output` (Windows) | WASAPI exclusive, event-driven | `talune-windows/engine` |
+| `Output` (macOS) | CoreAudio com hog mode | `talune-apple/native`, não validado |
+| `play_queue` | fila com prefetch e reabertura por formato | `talune-windows/engine` |
 
-Fora de Windows e macOS, `play_queue` e `list_devices` retornam erro explícito.
+O core não exporta `play_queue` nem `list_devices`; esses símbolos pertencem ao
+engine de plataforma.
 
 ## 3. Pipeline atual
 
@@ -99,19 +100,19 @@ ou captura com loopback virtual.
   mesma lista.
 - Orçamento padrão: **8 GiB**, configurável em `TALUNE_AUDIO_CACHE_BYTES`
   (`4G`, `8G`, `512M` etc.).
-- `cache.stats`, `cache.prune` e `cache.clear` no CLI e no `taluned`.
+- `cache.stats`, `cache.prune` e `cache.clear` no CLI e no `taluned-win`.
 - Não há expiração por idade; a política é tamanho + recência.
 - Risco conhecido: plaintext em disco; o cache é local e não é sincronizado.
 
 ## 9. macOS - CoreAudio (código inicial, não validado)
 
-- Backend em `crates/talune-playback/src/mac.rs` com `coreaudio-rs` 0.14.
+- Backend em `talune-apple/native/src/coreaudio.rs` com `coreaudio-rs` 0.14.
 - Hog mode via `toggle_hog_mode`; sample rate físico via
   `set_device_sample_rate` e `set_device_physical_stream_format`.
 - Callback interleaved i16/i32 com fila compartilhada e `Condvar`.
-- `play_queue`/`list_devices` selecionados por `#[cfg(target_os = "macos")]`.
-- Status: não compila hoje e não foi testado. `lib.rs` e `mac.rs` têm
-  assinaturas incompatíveis. Precisa de um Mac para corrigir, compilar e validar.
+- `play_queue`/`list_devices` em `talune-apple-native`.
+- Status: não compila hoje e não foi testado. Precisa de um Mac para corrigir,
+  compilar e validar.
 - Critério de aceite: mesma linha `BIT-PERFECT` e faixa 44.1/16 saindo em
   44.1/16 com hog mode.
 
@@ -134,7 +135,7 @@ ou captura com loopback virtual.
 
 ## 12. Controller (Windows)
 
-`talune-playback::player` roda o áudio numa thread própria e expõe comandos:
+`talune-windows-engine::player` roda o áudio numa thread própria e expõe comandos:
 
 | Comando | Comportamento |
 | --- | --- |

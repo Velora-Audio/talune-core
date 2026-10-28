@@ -27,9 +27,8 @@ Repos irmãos:
 | --- | --- |
 | `crates/talune-api` | OAuth, tokens, v1/v2, manifests, sessão desktop |
 | `crates/talune-library` | SQLite: favoritos, downloads, labels, histórico, fila |
-| `crates/talune-playback` | download, cache, decode, fila e controller |
+| `crates/talune-playback` | download, cache, decode, DASH e fila |
 | `crates/talune-cli` | binário `talune`, cliente de desenvolvimento |
-| `crates/taluned` | engine Windows em migração para `talune-windows` |
 | `docs/specs` | specs vivas por domínio |
 | `docs/adr` | decisões estruturais |
 | `docs/specs/tidal` | operações da API TIDAL usadas pelo produto |
@@ -107,8 +106,8 @@ Pare e pergunte antes de:
   (`FULL_REQUIRES_HIGHER_ACCESS_TIER`); v1 exige `r_usr`, internal-only.
 - **Modo legado**: depende de sessão do desktop oficial; token expira em ~4 h.
 - **Áudio**: sem streaming por range e sem ring buffer.
-- **Plataforma**: WASAPI e CoreAudio ainda vivem em `talune-playback` durante a
-  migração.
+- **Plataforma**: WASAPI, controller e daemon vivem em `talune-windows/engine`.
+  CoreAudio vive em `talune-apple/native`, ainda não validado em macOS.
 
 ## 10. Shell
 

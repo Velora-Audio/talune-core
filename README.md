@@ -28,11 +28,11 @@ crates/talune-api        OAuth, v1/v2, manifests, sessão desktop
 crates/talune-library    SQLite: favoritos, downloads, labels, histórico, fila
 crates/talune-playback   download, cache, decode, fila e controller
 crates/talune-cli        binário talune, cliente de desenvolvimento
-crates/taluned           engine Windows em migração para talune-windows
 ```
 
-`talune-playback` ainda contém `win.rs` e `mac.rs`. A migração para os repos de
-plataforma está na rota. Até lá, trate esses arquivos como código em trânsito.
+O engine Windows (`taluned-win`, `win.rs`, `player.rs`) vive em
+`talune-windows/engine`. O CoreAudio vive em `talune-apple/native`. O core
+mantém apenas decode portátil, catálogo, biblioteca, fila e cache.
 
 ## Comandos
 

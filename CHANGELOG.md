@@ -12,6 +12,15 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 - Symphonia 0.5.5 para 0.6.1, com features mínimas (`flac`, `aac`, `isomp4`,
   `opt-simd`) e API de decode adaptada.
 - Decode mantém PCM little-endian e store 16/32 com valid bits separados.
+- Engine Windows, WASAPI, controller e daemon movidos para
+  `talune-windows/engine` como `talune-windows-engine` e `taluned-win`.
+- CoreAudio movido para `talune-apple/native`.
+- CLI de playback envia comandos para `taluned-win`; o player interativo saiu
+  do core.
+
+### Removed
+
+- `crates/taluned`, `talune-playback/src/player.rs`, `win.rs` e `mac.rs`.
 
 ### Added
 

@@ -180,11 +180,10 @@ Toca as faixas de `pages/mix`. `--dry-run` imprime os ids.
 
 Toca a rádio da faixa (`tracks/{id}/radio`). Mesmo seed de fila e histórico.
 
-### `player <id>... [--quality] [--device] [--autoplay] [--events] [--exclusive]`
+### `player <id>...`
 
-Comandos: `p`, `r`, `s <seg>`, `n`, `j <índice>`, `t` (repeat), `h`
-(shuffle), `v <0-100>` (volume), `q`. `--autoplay` emenda a rádio no fim da
-fila; `--events` imprime o stream de eventos; `--exclusive` opta por bit-perfect.
+O player interativo foi movido para `taluned-win`/`talune-windows/engine`.
+O CLI do core não abre device e retorna erro claro se esse comando for usado.
 
 ### `playback <id> --quality LOSSLESS`
 
@@ -277,21 +276,12 @@ decrypt ok: FLAC
 
 ### `play <id> --quality LOSSLESS [--seconds <n>] [--start <s>] [--device <id-ou-nome>] [--exclusive]`
 
-Toca uma faixa. `--seconds` limita a duração; `--start` começa em N segundos;
-`--device` escolhe a saída por ID estável ou nome. Sem `--exclusive`, usa WASAPI shared e marca
-`SHARED (NÃO BIT-PERFECT)`; com a flag, tenta exclusivo e faz fallback avisado.
+Envia `play` para `taluned-win`. `--start`, `--device` e `--exclusive` são
+repassados; `--seconds` ainda não é aplicado pelo engine. O device abre no
+processo do engine, não no CLI.
 
-```
-$ talune devices
-0: Alto-falantes (Realtek(R) Audio)
-1: iFi (by AMR) HD USB Audio Out
-
-$ cargo run --release -p talune-cli -- play 123456 --device "iFi (by AMR) HD USB Audio Out" --seconds 10
-device: iFi (by AMR) HD USB Audio Out · 44100 Hz · 2 ch · 16 bit · BIT-PERFECT
-track 123456: 10.0s
-```
-
-Build **release** obrigatório: debug não decodifica rápido o suficiente.
+Build **release** obrigatório para o engine: debug não decodifica rápido o
+suficiente.
 
 ### `resume [--quality LOSSLESS] [--seconds <n>] [--device <id-ou-nome>]`
 
@@ -397,7 +387,7 @@ padrão é 8 GiB; `TALUNE_AUDIO_CACHE_BYTES` aceita `512M`, `4G`, etc.
 
 ### `daemon <método> [--params <json>] [--params-file <arquivo>]`
 
-Cliente de referência do `taluned`. Conecta no named pipe `\\.\pipe\talune`,
+Cliente de referência do `taluned-win`. Conecta no named pipe `\\.\pipe\talune`,
 faz o handshake e imprime o resultado. O daemon precisa estar rodando.
 No PowerShell, use `--params-file` para evitar a remoção de aspas do JSON.
 

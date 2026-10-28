@@ -9,8 +9,8 @@ o código vence: corrija o documento antes de continuar.
 
 - Core portátil compilando no Windows.
 - Migração para multi-repo iniciada; nenhuma UI existe.
-- Áudio Windows validado pelo CLI, mas o engine e os sinks de plataforma ainda
-  vivem neste repositório.
+- Engine Windows, WASAPI, controller e daemon já vivem em `talune-windows`;
+  CoreAudio vive em `talune-apple`.
 - Contrato inicial criado em `talune-protocol`; o core ainda não o consome.
 
 ## 2. Implementado
@@ -22,10 +22,10 @@ o código vence: corrija o documento antes de continuar.
 | v1 catálogo/playbackinfo | `v1.rs` | feito |
 | v2 search/track/manifest | `v2.rs` | feito |
 | BTS + OLD_AES | `manifest.rs`, `decryption.rs` | feito |
-| DASH/AAC (`LOW`/`HIGH`) | `talune-playback/src/dash.rs` | feito |
+| DASH/AAC-LC (`HIGH`) | `talune-playback/src/dash.rs` | feito; `LOW` HE-AAC fora |
 | FLAC + AAC-LC (Symphonia 0.6.1) | `talune-playback/src/lib.rs` | feito |
-| WASAPI shared/exclusive + bit-perfect | `win.rs` | feito, em migração |
-| Controller (pause/resume/seek/next) | `player.rs` | Windows |
+| WASAPI shared/exclusive + bit-perfect | `talune-windows/engine/src/win.rs` | feito |
+| Controller (pause/resume/seek/next) | `talune-windows/engine/src/player.rs` | feito |
 | SQLite: favoritos/downloads/labels/histórico/fila | `talune-library` | feito |
 | Busca multi-entidade + topResult/autocomplete | `search.rs` | feito |
 | Shuffle com seed/pivot e escopos | `queue.rs` + CLI | feito |
@@ -33,10 +33,10 @@ o código vence: corrija o documento antes de continuar.
 | Letras (texto e sincronizada) | `v1.rs` + CLI | feito |
 | Cache de faixa LRU + prefetch | `cache.rs` + controller | feito |
 | Rádio, mixes e autoplay | `v1.rs` + controller | feito |
-| Eventos do motor (broadcast) | `player.rs` | feito |
-| Shared com fallback + valid bits + volume | `win.rs`, `player.rs` | feito |
-| DAC por ID, retry, polling, pausa libera | `win.rs`, `player.rs` | feito |
-| `taluned` named pipe + JSON Lines | `crates/taluned` | Windows, em migração |
+| Eventos do motor (broadcast) | `talune-windows/engine/src/player.rs` | feito |
+| Shared com fallback + valid bits + volume | `engine/src/win.rs`, `player.rs` | feito |
+| DAC por ID, retry, polling, pausa libera | `engine/src/win.rs`, `player.rs` | feito |
+| `taluned-win` named pipe + JSON Lines | `talune-windows/engine` | feito |
 | Contrato de mensagens | `talune-protocol` | v0.1 |
 
 ## 3. Não implementado
@@ -46,7 +46,7 @@ Não afirmar que existe:
 - UI Windows, macOS, Android, iOS ou TV.
 - Core consumindo `talune-protocol`.
 - Superfície FFI (`talune-ffi`).
-- Engine no repo Windows ou sinks nos repos de plataforma.
+- Sinks Apple/Android nos repos de plataforma.
 - Streaming por range e ring buffer.
 - Gapless sem sleep de drain.
 - macOS compilado ou testado.
@@ -58,28 +58,27 @@ Não afirmar que existe:
 - HE-AAC/SBR (`LOW`) no núcleo.
 - Playlist local própria.
 
-## 4. Migração pendente
+## 4. Migração
 
-| Item | Sai de | Entra em |
+Windows e CoreAudio já saíram do core:
+
+| Item | Saiu de | Entrou em |
 | --- | --- | --- |
-| `crates/taluned` | core | `talune-windows/engine` |
-| `talune-playback/src/win.rs` | core | `talune-windows/engine` |
-| `talune-playback/src/mac.rs` | core | `talune-apple/native` |
-| Loop de device em `player.rs` | core | engines Windows/Apple |
-| `protocol/spec` | core | já em `docs/specs/tidal` |
-| Tokens e referência visual | core | `talune-design` |
-| Contrato de mensagens | core | `talune-protocol` |
+| `taluned` | core | `talune-windows/engine` como `taluned-win` |
+| `win.rs` | core | `talune-windows/engine` |
+| `player.rs` | core | `talune-windows/engine` |
+| `mac.rs` | core | `talune-apple/native` |
 
-A migração não pode quebrar `cargo test` em `main`.
+Pendente: validar CoreAudio em macOS real, criar `talune-ffi` e mover o
+transporte Unix/macOS.
 
 ## 5. Próximos passos
 
 1. Fechar `talune-protocol` v0.1 com fixtures e schema.
 2. Criar `talune-ffi` e gerar bindings Swift e Kotlin.
-3. Mover `taluned`, WASAPI e o loop de device para `talune-windows`.
-4. Mover CoreAudio para `talune-apple`.
-5. Primeira tela Windows sobre o engine.
-6. Repos Apple e Android só quando houver fatia de UI.
+3. Validar `talune-apple-native` em macOS real.
+4. Primeira tela Windows sobre `taluned-win`.
+5. Repos Apple e Android só quando houver fatia de UI.
 
 ## 6. Comandos
 
@@ -98,7 +97,7 @@ cargo build --release -p talune-cli
 .\target\release\talune.exe search "bob dylan" --limit 3
 .\target\release\talune.exe suggest "bob"
 .\target\release\talune.exe shuffle albums --seed 7 --dry-run
-.\target\release\talune.exe player 11343638 --quality HIGH
+.\target\release\talune.exe daemon status
 ```
 
 ## 7. Invariantes
@@ -118,10 +117,9 @@ cargo build --release -p talune-cli
 
 ```
 crates/talune-api       auth, v1/v2, manifests, cripto, sessão desktop
-crates/talune-playback  decode, DASH, fila, WASAPI, controller
+crates/talune-playback  decode, DASH, fila e cache
 crates/talune-library   SQLite, sync, filtros, labels, histórico, fila
 crates/talune-cli       binário talune
-crates/taluned          engine Windows em migração
 docs/specs              specs vivas
 docs/specs/tidal        operações da API TIDAL
 docs/adr                decisões

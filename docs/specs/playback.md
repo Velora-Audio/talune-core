@@ -88,18 +88,18 @@ O caminho é usado só quando `keyId` está presente no manifest.
 
 ## 7. Fila
 
-Implementado em `play_queue`:
+O core planeja a fila em `queue.rs`; o engine Windows executa em
+`talune-windows/engine/src/player.rs`.
 
 - Prefetch: a faixa `i+1` é baixada/decodificada em background enquanto a
   faixa `i` toca.
 - Se o formato da próxima faixa é igual, o `Output` não é reaberto; escreve
   direto, sem reabrir o dispositivo.
-- Se o formato muda, o output atual faz drain (400 ms + stop) e abre novo.
-- Sem shuffle, repeat, histórico ou persistência. Fila apenas em sessão.
+- Se o formato muda, o output atual faz drain e abre novo.
+- Shuffle, repeat e histórico pertencem ao controller do engine; a
+  persistência da fila fica em `talune-library`.
 - `--shuffle` usa seed de 32 bits, Fisher-Yates e pivot na faixa atual; o
   mesmo seed reproduz a ordem.
-- `start_seconds` só se aplica à primeira faixa; `max_seconds` é orçamento
-  global da fila.
 
 ## 8. Erros
 
