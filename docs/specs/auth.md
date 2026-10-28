@@ -1,0 +1,160 @@
+# Auth spec
+
+Última atualização: 2026-10-25. Código: `crates/talune-api/src/auth.rs`,
+`config.rs`, `store.rs`, `desktop_session.rs`.
+
+## 1. Objetivo
+
+Obter e manter credenciais TIDAL para catálogo e playback, sem embutir segredos
+no app e sem logar tokens.
+
+## 2. Fluxos implementados
+
+### 2.1 Authorization Code + PKCE (app de desenvolvedor)
+
+Implementado em `Auth::login`:
+
+1. Gera `code_verifier` (64 chars alfanuméricos) e `code_challenge` S256.
+2. Sobe listener TCP em `127.0.0.1:8788` (porta do `redirect_uri`; sem
+   `SO_REUSEADDR`).
+3. Monta `https://login.tidal.com/authorize` com:
+
+   ```
+   response_type=code
+   client_id
+   redirect_uri
+   code_challenge_method=S256
+   code_challenge
+   state
+   scope=<TIDAL_SCOPES>
+   client_unique_key=<TIDAL_CLIENT_UNIQUE_KEY>   (se configurado)
+   ```
+
+4. Abre o navegador (`webbrowser`), aguarda callback por até 300 s.
+5. Callback só aceita o path do redirect; outras requisições recebem 404 e
+   continuam o loop.
+6. Valida `state`, extrai `code`.
+7. Troca em `https://auth.tidal.com/v1/oauth2/token` com Basic
+   `client_id:client_secret`, incluindo `client_unique_key` no form quando
+   configurado.
+8. Salva os tokens em `%APPDATA%\Talune\tokens.json` (escrita atômica via
+   `.tmp` + rename).
+
+**Requisitos do app de desenvolvedor:**
+
+- `client_unique_key` obrigatório; sem ele o authorize falha com 1002.
+- Scopes pedidos: `playback user.read collection.read playlists.read
+  search.read entitlements.read`.
+- Resultado: token com `at: THIRD_PARTY`. O v1 exige `r_usr`, que é
+  internal-only, então este token entrega apenas preview 30 s
+  (`FULL_REQUIRES_HIGHER_ACCESS_TIER` no v2).
+
+### 2.2 Sessão legado experimental (desktop oficial)
+
+Implementado em `desktop_session::find_desktop_token` (ADR 0002):
+
+1. Localiza `IndexedDB/...indexeddb.leveldb` do TIDAL desktop (Windows:
+   `%APPDATA%\TIDAL\IndexedDB`; macOS: `~/Library/Application Support/TIDAL/`).
+2. Lê `.log`/`.ldb` como texto e extrai JWTs por regex.
+3. Aceita apenas JWT não expirado com `at: INTERNAL` ou `PARTNER`.
+4. Guarda o token com `exp` mais distante; `client_id` vem do claim `cid` da
+   sessão (client interno do desktop; nunca citar o ID em docs ou logs).
+5. `sync-token` persiste esse token no mesmo `tokens.json`.
+
+Sem refresh token: quando expira (~4 h), rodar `sync-token` de novo.
+
+### 2.3 Refresh
+
+`Auth::refresh` usa `grant_type=refresh_token` no mesmo endpoint, com Basic e
+`client_unique_key` se configurado. Preserva o refresh antigo quando a resposta
+não traz um novo. Só existe para tokens do fluxo PKCE; o token legado não tem
+refresh token.
+
+### 2.4 Client credentials
+
+`Auth::client_credentials` existe, mas o token **não é persistido**: o fluxo
+`valid_tokens` só o usa em memória quando não há tokens salvos. Não serve para
+v1 playback (401/6004) nem para full playback.
+
+### 2.5 Device login
+
+Indisponível para apps externos. Não implementar.
+
+## 3. Tokens
+
+`StoredTokens` (`store.rs`):
+
+```json
+{
+  "access_token": "...",
+  "refresh_token": "null ou string",
+  "expires_at": 0,
+  "token_type": "Bearer",
+  "scope": "null ou string",
+  "client_id": "..."
+}
+```
+
+Regras:
+
+- `is_expired()`: faltam < 60 s.
+- `valid_tokens()`: token válido → usa; expirado com refresh → renova; expirado
+  sem refresh → erro `token expirado; faça login novamente`; sem tokens →
+  client credentials em memória.
+- Refresh token e access token nunca vão para logs.
+- `logout` remove o arquivo de tokens.
+
+## 4. Storage
+
+| Plataforma | Storage |
+| --- | --- |
+| Windows (hoje) | `%APPDATA%\Talune\tokens.json` |
+| Windows (planejado) | DPAPI/Credential Manager antes do MVP gráfico |
+| macOS/iOS | Keychain (planejado) |
+| Linux | Secret Service (planejado) |
+| Android | Keystore + EncryptedSharedPreferences (planejado) |
+
+## 5. Configuração
+
+`.env` local (nunca commitado). Variáveis lidas em `Config::from_env`:
+
+| Variável | Obrigatória | Uso |
+| --- | --- | --- |
+| `TIDAL_CLIENT_ID` | sim | app de desenvolvedor |
+| `TIDAL_CLIENT_SECRET` | sim | troca de código/refresh |
+| `TIDAL_REDIRECT_URI` | não | default `http://127.0.0.1:8788/callback` |
+| `TIDAL_SCOPES` | não | lista de scopes no authorize |
+| `TIDAL_COUNTRY` | não | default `BR` |
+| `TIDAL_CLIENT_UNIQUE_KEY` | sim para scopes | exigido pelo authorize |
+
+O redirect URI precisa estar registrado no TIDAL Developer.
+
+## 6. Erros
+
+| Erro | Situação | Ação |
+| --- | --- | --- |
+| `invalid_client` | id/secret errados | conferir `.env` |
+| `invalid_grant` | code/verifier inválido | refazer login |
+| `invalid_redirect_uri` | URL não registrada | registrar no dashboard |
+| 1002 no authorize | faltou `client_unique_key` ou scope não permitido | revisar `.env` |
+| 401/6004 | sem access tier para v1 | usar sessão legado ou aceitar preview |
+| `login expirou` | callback não chegou em 300 s | rodar de novo |
+| `state inválido` | mismatch de state | abortar |
+| `token expirado; faça login novamente` | token sem refresh | `login` ou `sync-token` |
+| `IndexedDB ... não encontrado` | desktop não instalado/logado | logar no desktop oficial |
+
+## 7. Segurança
+
+- Client secret só no CLI/dev; app distribuído não carrega secret.
+- Token importado só via stdin (`import-token`), nunca por argumento.
+- Rotacionar secret se exposto em chat, log ou commit.
+- PKCE obrigatório; sem implicit flow; sem device login.
+- Token legado expira em ~4 h; nunca redistribuir.
+
+## 8. Critérios de aceite
+
+- Login PKCE completo em < 60 s.
+- Refresh automático sem intervenção quando há refresh token.
+- Token expirado sem refresh gera erro claro, não crash.
+- `logout` remove tokens do disco.
+- Nenhum segredo em `git status`.

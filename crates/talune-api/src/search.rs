@@ -1,0 +1,479 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EntityKind {
+    Track,
+    Album,
+    Artist,
+    Playlist,
+}
+
+impl EntityKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Track => "track",
+            Self::Album => "album",
+            Self::Artist => "artist",
+            Self::Playlist => "playlist",
+        }
+    }
+
+    fn weight(self) -> f64 {
+        match self {
+            Self::Artist => 8.0,
+            Self::Album => 4.0,
+            Self::Track => 2.0,
+            Self::Playlist => 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchEntry {
+    pub kind: EntityKind,
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub popularity: f64,
+}
+
+impl SearchEntry {
+    pub fn score(&self, query: &str) -> f64 {
+        let query = normalize(query);
+        if query.is_empty() {
+            return 0.0;
+        }
+        let mut base = match_class(&query, &normalize(&self.title));
+        for part in self.subtitle.split('—') {
+            base = base.max(match_class(&query, &normalize(part)));
+        }
+        if base == 0.0 {
+            return 0.0;
+        }
+        base + self.popularity.clamp(0.0, 100.0) * 0.5 + self.kind.weight()
+    }
+}
+
+const EXACT: f64 = 100_000.0;
+const PREFIX: f64 = 10_000.0;
+const WORDS: f64 = 1_000.0;
+const SUBSTRING: f64 = 100.0;
+
+fn match_class(query: &str, name: &str) -> f64 {
+    if query.is_empty() || name.is_empty() {
+        return 0.0;
+    }
+    if name == query {
+        return EXACT;
+    }
+    if query.chars().count() >= 2 && name.starts_with(query) {
+        return PREFIX;
+    }
+    let name_tokens: Vec<&str> = name.split_whitespace().collect();
+    if query
+        .split_whitespace()
+        .all(|token| name_tokens.contains(&token))
+    {
+        return WORDS;
+    }
+    if name.contains(query) {
+        return SUBSTRING;
+    }
+    0.0
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SearchResults {
+    pub tracks: Vec<SearchEntry>,
+    pub albums: Vec<SearchEntry>,
+    pub artists: Vec<SearchEntry>,
+    pub playlists: Vec<SearchEntry>,
+    pub top: Option<SearchEntry>,
+    pub total_tracks: u64,
+    pub total_albums: u64,
+    pub total_artists: u64,
+    pub total_playlists: u64,
+}
+
+impl SearchResults {
+    pub fn correction(&self, query: &str) -> Option<String> {
+        let query = normalize(query);
+        if query.is_empty() {
+            return None;
+        }
+        let mut best: Option<(f64, String)> = None;
+        for entry in self
+            .tracks
+            .iter()
+            .chain(&self.albums)
+            .chain(&self.artists)
+            .chain(&self.playlists)
+        {
+            let candidate = if entry.kind == EntityKind::Artist {
+                entry.title.clone()
+            } else {
+                entry
+                    .subtitle
+                    .split(" — ")
+                    .next()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(&entry.title)
+                    .to_string()
+            };
+            let candidate_normalized = normalize(&candidate);
+            if candidate_normalized.is_empty() {
+                continue;
+            }
+            let distance = levenshtein(&query, &candidate_normalized) as f64;
+            let length = query
+                .chars()
+                .count()
+                .max(candidate_normalized.chars().count()) as f64;
+            let ratio = distance / length;
+            if ratio <= 0.35
+                && best
+                    .as_ref()
+                    .map(|(value, _)| ratio < *value)
+                    .unwrap_or(true)
+            {
+                best = Some((ratio, candidate));
+            }
+        }
+        best.map(|(_, value)| value)
+    }
+
+    pub fn from_value(query: &str, value: &Value) -> Self {
+        let tracks = section(value, "tracks", EntityKind::Track, track_entry);
+        let albums = section(value, "albums", EntityKind::Album, album_entry);
+        let artists = section(value, "artists", EntityKind::Artist, artist_entry);
+        let playlists = section(value, "playlists", EntityKind::Playlist, playlist_entry);
+        let top = pick_top(query, &tracks, &albums, &artists, &playlists);
+
+        Self {
+            total_tracks: total(value, "tracks"),
+            total_albums: total(value, "albums"),
+            total_artists: total(value, "artists"),
+            total_playlists: total(value, "playlists"),
+            tracks,
+            albums,
+            artists,
+            playlists,
+            top,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub kind: EntityKind,
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+}
+
+impl Suggestion {
+    pub fn from_value(value: &Value) -> Vec<Self> {
+        value
+            .get("items")
+            .and_then(|items| items.as_array())
+            .map(|items| items.iter().filter_map(parse_suggestion).collect())
+            .unwrap_or_default()
+    }
+}
+
+fn parse_suggestion(value: &Value) -> Option<Suggestion> {
+    let kind = match value.get("type")?.as_str()? {
+        "ARTIST" => EntityKind::Artist,
+        "ALBUM" => EntityKind::Album,
+        "TRACK" => EntityKind::Track,
+        "PLAYLIST" => EntityKind::Playlist,
+        _ => return None,
+    };
+    let item = value.get("item")?;
+    let title = item
+        .get("title")
+        .or_else(|| item.get("name"))?
+        .as_str()?
+        .to_string();
+    let id = item
+        .get("uuid")
+        .and_then(|uuid| uuid.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| id_of(item));
+    Some(Suggestion {
+        kind,
+        id,
+        title,
+        subtitle: artist_name(item),
+    })
+}
+
+fn pick_top(
+    query: &str,
+    tracks: &[SearchEntry],
+    albums: &[SearchEntry],
+    artists: &[SearchEntry],
+    playlists: &[SearchEntry],
+) -> Option<SearchEntry> {
+    tracks
+        .iter()
+        .chain(albums)
+        .chain(artists)
+        .chain(playlists)
+        .map(|entry| (entry.score(query), entry))
+        .filter(|(score, _)| *score >= 100.0)
+        .max_by(|(left, _), (right, _)| left.total_cmp(right))
+        .map(|(_, entry)| entry.clone())
+}
+
+fn section(
+    value: &Value,
+    name: &str,
+    kind: EntityKind,
+    build: fn(&Value, EntityKind) -> SearchEntry,
+) -> Vec<SearchEntry> {
+    value
+        .get(name)
+        .and_then(|section| section.get("items"))
+        .and_then(|items| items.as_array())
+        .map(|items| items.iter().map(|item| build(item, kind)).collect())
+        .unwrap_or_default()
+}
+
+fn total(value: &Value, name: &str) -> u64 {
+    value
+        .get(name)
+        .and_then(|section| section.get("totalNumberOfItems"))
+        .and_then(|total| total.as_u64())
+        .unwrap_or(0)
+}
+
+fn track_entry(item: &Value, kind: EntityKind) -> SearchEntry {
+    let artist = artist_name(item);
+    let album = item
+        .get("album")
+        .and_then(|album| album.get("title"))
+        .and_then(|title| title.as_str())
+        .unwrap_or("");
+    let subtitle = match (artist.is_empty(), album.is_empty()) {
+        (false, false) => format!("{artist} — {album}"),
+        (false, true) => artist,
+        (true, false) => album.to_string(),
+        (true, true) => String::new(),
+    };
+    SearchEntry {
+        kind,
+        id: id_of(item),
+        title: text(item, "title"),
+        subtitle,
+        popularity: popularity(item),
+    }
+}
+
+fn album_entry(item: &Value, kind: EntityKind) -> SearchEntry {
+    SearchEntry {
+        kind,
+        id: id_of(item),
+        title: text(item, "title"),
+        subtitle: artist_name(item),
+        popularity: popularity(item),
+    }
+}
+
+fn artist_name(item: &Value) -> String {
+    item.get("artist")
+        .and_then(|artist| artist.get("name"))
+        .and_then(|name| name.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            item.get("artists")
+                .and_then(|artists| artists.as_array())
+                .and_then(|artists| artists.first())
+                .and_then(|artist| artist.get("name"))
+                .and_then(|name| name.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
+fn artist_entry(item: &Value, kind: EntityKind) -> SearchEntry {
+    SearchEntry {
+        kind,
+        id: id_of(item),
+        title: text(item, "name"),
+        subtitle: "artist".to_string(),
+        popularity: popularity(item),
+    }
+}
+
+fn playlist_entry(item: &Value, kind: EntityKind) -> SearchEntry {
+    let id = item
+        .get("uuid")
+        .and_then(|uuid| uuid.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| id_of(item));
+    SearchEntry {
+        kind,
+        id,
+        title: text(item, "title"),
+        subtitle: String::new(),
+        popularity: popularity(item),
+    }
+}
+
+fn id_of(item: &Value) -> String {
+    item.get("id")
+        .map(|id| match id {
+            Value::String(value) => value.clone(),
+            other => other.to_string(),
+        })
+        .unwrap_or_default()
+}
+
+fn text(item: &Value, field: &str) -> String {
+    item.get(field)
+        .and_then(|value| value.as_str())
+        .unwrap_or("?")
+        .to_string()
+}
+
+fn popularity(item: &Value) -> f64 {
+    item.get("popularity")
+        .and_then(|value| value.as_f64())
+        .unwrap_or(0.0)
+}
+
+fn levenshtein(left: &str, right: &str) -> usize {
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    for (row, left_char) in left.iter().enumerate() {
+        let mut current = vec![row + 1; right.len() + 1];
+        for (column, right_char) in right.iter().enumerate() {
+            let cost = usize::from(left_char != right_char);
+            current[column + 1] = (previous[column + 1] + 1)
+                .min(current[column] + 1)
+                .min(previous[column] + cost);
+        }
+        previous = current;
+    }
+    previous[right.len()]
+}
+
+fn normalize(value: &str) -> String {
+    let folded: String = value
+        .nfkd()
+        .filter(|character| !is_combining_mark(*character))
+        .collect();
+    let mut cleaned = String::with_capacity(folded.len());
+    for character in folded.chars() {
+        if character.is_alphanumeric() {
+            cleaned.extend(character.to_lowercase());
+        } else if !cleaned.ends_with(' ') {
+            cleaned.push(' ');
+        }
+    }
+    let cleaned = cleaned.trim();
+    cleaned.strip_prefix("the ").unwrap_or(cleaned).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EntityKind, SearchResults};
+    use serde_json::json;
+
+    fn payload() -> serde_json::Value {
+        json!({
+            "tracks": {
+                "totalNumberOfItems": 2,
+                "items": [
+                    {"id": 11343638, "title": "Like a Rolling Stone", "popularity": 80,
+                     "artist": {"name": "Bob Dylan"}, "album": {"title": "Highway 61 Revisited"}},
+                    {"id": 16807176, "title": "Blowin' in the Wind", "popularity": 75,
+                     "artist": {"name": "Bob Dylan"}, "album": {"title": "The Freewheelin' Bob Dylan"}}
+                ]
+            },
+            "albums": {
+                "totalNumberOfItems": 1,
+                "items": [{"id": 14219094, "title": "Blood On The Tracks", "popularity": 70,
+                           "artist": {"name": "Bob Dylan"}}]
+            },
+            "artists": {
+                "totalNumberOfItems": 1,
+                "items": [{"id": 80, "name": "Bob Dylan", "popularity": 88}]
+            },
+            "playlists": {"totalNumberOfItems": 0, "items": []}
+        })
+    }
+
+    #[test]
+    fn artist_wins_for_exact_name() {
+        let results = SearchResults::from_value("bob dylan", &payload());
+        let top = results.top.unwrap();
+        assert_eq!(top.kind, EntityKind::Artist);
+        assert_eq!(top.id, "80");
+    }
+
+    #[test]
+    fn track_wins_for_song_query() {
+        let results = SearchResults::from_value("like a rolling stone", &payload());
+        let top = results.top.unwrap();
+        assert_eq!(top.kind, EntityKind::Track);
+        assert_eq!(top.id, "11343638");
+    }
+
+    #[test]
+    fn ignores_accents() {
+        let value = json!({
+            "artists": {"items": [{"id": 1, "name": "Björk", "popularity": 90}]}
+        });
+        let results = SearchResults::from_value("bjork", &value);
+        assert_eq!(results.top.unwrap().id, "1");
+    }
+
+    #[test]
+    fn no_top_for_unrelated_query() {
+        let results = SearchResults::from_value("zzzz", &payload());
+        assert!(results.top.is_none());
+    }
+
+    #[test]
+    fn corrects_typo_from_results() {
+        let results = SearchResults::from_value("bob dlyan", &payload());
+        assert_eq!(
+            results.correction("bob dlyan").as_deref(),
+            Some("Bob Dylan")
+        );
+    }
+
+    #[test]
+    fn exact_short_name_beats_popular_prefix() {
+        let value = json!({
+            "artists": {"items": [
+                {"id": 1, "name": "Earth, Wind & Fire", "popularity": 100},
+                {"id": 2, "name": "Ear", "popularity": 0}
+            ]}
+        });
+        let results = SearchResults::from_value("ear", &value);
+        assert_eq!(results.top.unwrap().id, "2");
+    }
+
+    #[test]
+    fn parses_autocomplete_items() {
+        let value = json!({
+            "items": [
+                {"type": "ARTIST", "item": {"id": 80, "name": "Bob Dylan"}},
+                {"type": "TRACK", "item": {"id": 11343638, "title": "Like a Rolling Stone",
+                                            "artist": {"name": "Bob Dylan"}}},
+                {"type": "UNKNOWN", "item": {"id": 1, "title": "x"}}
+            ]
+        });
+        let suggestions = super::Suggestion::from_value(&value);
+        assert_eq!(suggestions.len(), 2);
+        assert_eq!(suggestions[0].kind, EntityKind::Artist);
+        assert_eq!(suggestions[1].subtitle, "Bob Dylan");
+    }
+}

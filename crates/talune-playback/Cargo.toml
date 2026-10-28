@@ -1,0 +1,23 @@
+[package]
+name = "talune-playback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+reqwest.workspace = true
+rand.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+symphonia = { version = "0.5.4", features = ["flac", "aac", "isomp4"] }
+talune-api = { path = "../talune-api" }
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.26"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+coreaudio-rs = "0.14"
+objc2-audio-toolbox = "0.3"

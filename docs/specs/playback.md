@@ -1,0 +1,134 @@
+# Playback spec
+
+Última atualização: 2026-10-25. Código: `crates/talune-api/src/v1.rs`,
+`manifest.rs`, `decryption.rs`; `crates/talune-playback/src/lib.rs`.
+Detalhes de saída de áudio em [audio-engine](audio-engine.md).
+
+## 1. Objetivo
+
+Reproduzir faixas TIDAL com qualidade verificável e indicação honesta de
+bit-perfect, sem contornar DRM.
+
+## 2. Fluxo implementado (legado experimental, ADR 0002)
+
+```
+sessão do desktop oficial (sync-token / import-token)
+  → GET /v1/tracks/{id}/playbackinfopostpaywall
+  → playbackinfo
+  → manifest BTS (base64)
+  → download completo da primeira URL
+  → se keyId: deriva chave OLD_AES e decifra
+  → grava FLAC em cache
+  → decode Symphonia → PCM empacotado
+  → WASAPI exclusive
+```
+
+Parâmetros do playbackinfo:
+
+- `audioquality`: `LOW`, `HIGH`, `LOSSLESS`, `HI_RES_LOSSLESS`
+- `playbackmode=STREAM`
+- `assetpresentation=FULL`
+- `countryCode` do `.env`
+
+## 3. Regras de DRM
+
+O Talune **não contorna Widevine/FairPlay**.
+
+No modo legado experimental, o BTS pode vir com `encryptionType: OLD_AES` e
+`keyId`. Esse caminho é permitido apenas com sessão própria do usuário, como
+modo opt-in e sem redistribuição (ADR 0002).
+
+Se qualquer condição abaixo for verdadeira em um cenário não coberto pelo
+OLD_AES, o caminho recusa a faixa:
+
+- `licenseUrl` presente e não vazio;
+- `manifestMimeType` fora de `application/vnd.tidal.bts`;
+- DRM de vídeo (Widevine/FairPlay);
+- URL de áudio responde 403/DRM desconhecido.
+
+Comportamento: erro explícito, sem tentar CDM.
+
+## 4. Manifest BTS
+
+Campos consumidos (`BtsManifest` em `manifest.rs`):
+
+| Campo | Uso |
+| --- | --- |
+| `mimeType`, `codecs` | badge de qualidade (futuro) |
+| `urls` | primeira URL é a usada; podem haver múltiplas CDNs |
+| `encryptionKey` | marca `encrypted()` |
+| `encryptionType`, `keyId` | `security_token()` para derivar chave OLD_AES |
+
+- A URL é assinada; não logar query string (o CLI imprime só scheme/host/path).
+- Cache do áudio decifrado: `%LOCALAPPDATA%\Talune\<id>.flac`.
+- Testes unitários cobrem parse BTS com e sem `encryptionKey`
+  (`manifest_tests.rs`).
+
+## 5. Descriptografia OLD_AES
+
+`decryption.rs` (testado):
+
+1. `keyId` é base64: `[16 bytes IV][ciphertext]`.
+2. O IV decifra com AES-256-CBC usando a master key pública; o plaintext
+   entrega `key[16]` + `nonce[8]`.
+3. O payload usa AES-128-CTR (`Ctr64BE`) com IV = nonce + zeros.
+
+A master key é pública e não é segredo do usuário.
+O caminho é usado só quando `keyId` está presente no manifest.
+
+## 6. Decode
+
+- Symphonia 0.5 (feature `flac`), full decode em memória.
+- Saída: PCM little-endian empacotado, `S16`/`S32`.
+- Outros formatos de amostra: erro `formato de amostra não suportado`.
+- Cache do arquivo decodificado não existe: cada `prepare` baixa e decifra a
+  faixa inteira antes de tocar (ver limitações em [audio-engine](audio-engine.md)).
+
+## 7. Fila
+
+Implementado em `play_queue`:
+
+- Prefetch: a faixa `i+1` é baixada/decodificada em background enquanto a
+  faixa `i` toca.
+- Se o formato da próxima faixa é igual, o `Output` não é reaberto; escreve
+  direto, sem reabrir o dispositivo.
+- Se o formato muda, o output atual faz drain (400 ms + stop) e abre novo.
+- Sem shuffle, repeat, histórico ou persistência. Fila apenas em sessão.
+- `--shuffle` usa seed de 32 bits, Fisher-Yates e pivot na faixa atual; o
+  mesmo seed reproduz a ordem.
+- `start_seconds` só se aplica à primeira faixa; `max_seconds` é orçamento
+  global da fila.
+
+## 8. Erros
+
+| Situação | Comportamento atual |
+| --- | --- |
+| 401/403 na API | erro textual com status e body (verificar renovação antes) |
+| manifest sem URL | erro `manifest sem URL` |
+| `keyId` ausente + `encryptionKey` presente | baixa cifrado e falha no decode |
+| WASAPI recusa formato | erro `formato exclusivo` |
+| Dispositivo não encontrado | erro `dispositivo não encontrado: <nome>` |
+| Resposta curta no probe | erro `resposta curta` |
+| Token expirado sem refresh | `token expirado; faça login novamente` |
+
+## 9. Bit-perfect
+
+Definição do app: formato enviado ao dispositivo == formato decodificado, sem
+resample, sem DSP, sem mixagem do SO.
+
+Indicador atual: linha impressa pelo CLI no formato
+`device: <nome> · <Hz> · <ch> · <bit> · BIT-PERFECT | FORMAT CONVERTED`.
+O `Output` guarda o formato negociado pelo WASAPI e recusa abrir quando ele
+difere do formato decodificado; não há conversão (ver [audio-engine](audio-engine.md)).
+
+## 10. Critérios de aceite
+
+- `probe` retorna `fLaC` e `licenseUrl` vazio.
+- `decrypt-probe` confirma magic `fLaC` após decifrar.
+- Faixa 44.1/16 toca em 44.1/16 no WASAPI exclusive.
+- Fila com várias faixas do mesmo álbum não reabre o dispositivo entre faixas.
+- Nenhum log contém token ou URL assinada.
+
+## 11. Fora de escopo
+
+- Atmos, MQA, vídeo, Widevine/FairPlay, offline, letras sincronizadas.

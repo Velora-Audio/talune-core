@@ -1,0 +1,111 @@
+# AGENTS.md — Talune Core
+
+Instruções para agentes de IA e humanos neste repositório. Leia
+[docs/route.md](docs/route.md) antes de qualquer tarefa.
+
+## 1. Papel deste repo
+
+Este repositório contém o núcleo portátil do Talune. Ele não contém UI, não
+abre dispositivo de áudio e não empacota aplicativo.
+
+Regra de corte: se a mudança precisa de janela, device, driver, permissão de
+sistema ou ciclo de vida de app, ela pertence a outro repositório.
+
+Repos irmãos:
+
+| Repo | Conteúdo |
+| --- | --- |
+| `talune-protocol` | contrato versionado, schema e fixtures |
+| `talune-windows` | engine WASAPI e app WinUI 3 |
+| `talune-apple` | apps macOS e iOS |
+| `talune-android` | apps Android e Android TV |
+| `talune-design` | tokens, tipografia e assets |
+
+## 2. Mapa do repositório
+
+| Caminho | Conteúdo |
+| --- | --- |
+| `crates/talune-api` | OAuth, tokens, v1/v2, manifests, sessão desktop |
+| `crates/talune-library` | SQLite: favoritos, downloads, labels, histórico, fila |
+| `crates/talune-playback` | download, cache, decode, fila e controller |
+| `crates/talune-cli` | binário `talune`, cliente de desenvolvimento |
+| `crates/taluned` | engine Windows em migração para `talune-windows` |
+| `docs/specs` | specs vivas por domínio |
+| `docs/adr` | decisões estruturais |
+| `docs/specs/tidal` | operações da API TIDAL usadas pelo produto |
+| `workspace` | manifesto e bootstrap dos repos irmãos |
+
+## 3. Comandos
+
+Windows: toolchain `stable-x86_64-pc-windows-gnu` + MinGW nesta máquina.
+
+```powershell
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release -p talune-cli
+```
+
+Antes de finalizar, os três primeiros precisam estar verdes.
+
+## 4. Invariantes
+
+1. Nenhum segredo em commit, log, fixture ou doc. `.env` e `tokens.json` nunca
+   entram no Git. Nunca imprimir access token, refresh token, JWT, URL assinada
+   ou client secret.
+2. Nenhum bypass de Widevine, PlayReady ou FairPlay.
+3. `OLD_AES` só no modo legado experimental: opt-in, sessão própria, sem
+   redistribuição. Não espalhar o caminho por outros módulos.
+4. Nenhum comentário novo em código, salvo protocolo complexo e pedido
+   explícito. Código se explica por nomes.
+5. Spec antes de código. Mudança de comportamento atualiza a spec afetada,
+   `docs/status.md` e, quando aplicável, `talune-protocol`.
+6. Nenhum código GPL/AGPL no binário do produto.
+7. Mudanças pequenas, commits atômicos, Conventional Commits.
+8. O core não recebe tipo de UI, handle de janela ou nome de device.
+9. O core não devolve URL assinada. Devolve ticket opaco ao adapter.
+10. O core não grava token. Recebe um `SecretStore` da plataforma.
+
+## 5. Ordem de mudança entre repos
+
+1. `talune-protocol`: contrato e fixtures.
+2. `talune-core`: implementação e testes.
+3. Apps: regenerar bindings, consumir a nova versão e rodar conformidade.
+
+Nunca altere o contrato apenas dentro de um app. Nunca faça fork local de um
+tipo do protocolo.
+
+## 6. Skills
+
+Skills instaladas em `.agents/skills`. Mapa em [docs/skills.md](docs/skills.md).
+Invoque a skill relevante antes de tarefa grande: spec, implementação, review,
+debug ou release.
+
+## 7. Fluxo
+
+1. Ler `docs/route.md`, `docs/status.md` e a spec do domínio.
+2. Escrever ou ajustar a spec quando o comportamento muda.
+3. Implementar em fatia pequena com teste.
+4. Rodar fmt, clippy e test.
+5. Atualizar status e rota.
+
+## 8. Condições de parada
+
+Pare e pergunte antes de:
+
+- tocar em `.env`, `tokens.json`, `Cargo.toml`/lock ou histórico do Git;
+- introduzir constante de credencial no código;
+- implementar decryption fora de `talune-api/src/decryption.rs`;
+- mudar redirect URI, scopes ou fluxo `OLD_AES`;
+- usar `unwrap()`/`panic!` em caminho de produção;
+- mover código entre repos sem atualizar dependências e CI;
+- iniciar UI ou áudio de plataforma dentro deste repositório.
+
+## 9. Bloqueios conhecidos
+
+- **Access tier**: app de desenvolvedor recebe preview de 30 s
+  (`FULL_REQUIRES_HIGHER_ACCESS_TIER`); v1 exige `r_usr`, internal-only.
+- **Modo legado**: depende de sessão do desktop oficial; token expira em ~4 h.
+- **Áudio**: sem streaming por range e sem ring buffer.
+- **Plataforma**: WASAPI e CoreAudio ainda vivem em `talune-playback` durante a
+  migração.

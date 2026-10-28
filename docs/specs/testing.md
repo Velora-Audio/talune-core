@@ -1,0 +1,125 @@
+# Testing spec
+
+Última atualização: 2026-10-25.
+
+## 1. Estado atual
+
+Testes existentes (rodam via `cargo test`):
+
+| Teste | Arquivo | Cobre |
+| --- | --- | --- |
+| `decodes_bts_manifest` | `crates/talune-api/src/manifest_tests.rs` | BTS sem cripto: parse, `encrypted() == false`, urls |
+| `detects_encryption_key` | idem | BTS com `encryptionKey`: `encrypted() == true` |
+| `master_key_decodes` | `crates/talune-api/src/decryption.rs` | master key base64 → 32 bytes |
+| `derives_key_and_nonce_from_generated_token` | idem | keyId sintético → key + nonce corretos |
+| `ctr_round_trip` | idem | AES-128-CTR ida e volta |
+
+CI (`.github/workflows/ci.yml`): `cargo fmt --all --check`,
+`cargo clippy --all-targets -- -D warnings`, `cargo test`, matriz
+ubuntu + windows.
+
+## 2. Unitários obrigatórios (cobrir)
+
+- PKCE: challenge/verifier determinísticos.
+- Parser de `playbackinfo` (campos ausentes).
+- Parser BTS: vazio, múltiplas URLs, `keyId`, `encryptionType`.
+- Máquina de estados do player (quando a trait existir).
+- Fila: prefetch, corte por `max_seconds`, reabertura por formato.
+- Redaction: nenhum formatter imprime token/URL assinada.
+
+## 3. Integração
+
+- Mock server local para OAuth e v1.
+- Fixtures em `protocol/fixtures/` (hoje vazias).
+- Teste de contrato: request esperado vs fixture.
+- Token expirado → refresh → retry.
+- 401/6004 → erro claro.
+- `licenseUrl` presente → recusa.
+
+## 4. Áudio Windows (manual, device real)
+
+| Cenário | Esperado |
+| --- | --- |
+| Faixa 44.1/16 | saída 44.1/16, linha `BIT-PERFECT` |
+| Faixa 96/24 | saída 96/24, reabre dispositivo |
+| Fila mesmo formato | dispositivo não é reaberto entre faixas |
+| Fila formato diferente | drain + reabertura |
+| `--device` inválido | erro `dispositivo não encontrado: <nome>` |
+| DAC removido no meio | erro/pausa, sem crash |
+| Debug build | decode lento; **não** validar áudio em debug |
+
+Loopback virtual (VB-Cable/Equalizer APO) para medir formato efetivo.
+
+## 5. Matriz manual
+
+| Cenário | Windows | PipeWire | macOS |
+| --- | --- | --- | --- |
+| Login | x | — | — |
+| Busca | x | — | — |
+| FLAC 44.1 | x | — | — |
+| FLAC 96 | — | — | — |
+| Fila/troca de faixa | x | — | — |
+| DAC removido | — | — | — |
+| DRM | x (recusa) | — | — |
+
+`—` = plataforma não implementada. Completar colunas quando os backends
+entrarem.
+
+## 6. CI gates
+
+- `cargo fmt --all --check`
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo test` (ubuntu + windows)
+- pendências: secret scan, build GNU release, fixtures check
+
+## 7. Definição de pronto
+
+- Teste novo cobre o comportamento.
+- Fixture atualizada quando protocolo muda.
+- Nenhum `unwrap()` em caminho de produção sem justificativa.
+- Logs sem segredo.
+- Documento afetado atualizado.
+- `cargo fmt`, `clippy -D warnings` e `cargo test` verdes localmente.
+
+## 8. Faixas fixas de teste
+
+Toda validação de playback, busca e fila usa Bob Dylan. IDs reais da API v1:
+
+| ID | Faixa | Álbum |
+| --- | --- | --- |
+| `11343638` | Like a Rolling Stone | Highway 61 Revisited |
+| `16807176` | Blowin' in the Wind | The Freewheelin' Bob Dylan |
+| `14219098` | Tangled up in Blue | Blood On The Tracks |
+| `14234195` | Hurricane | Desire |
+| `14230281` | The Times They Are A-Changin' | The Times They Are A-Changin' |
+
+Expectativa para `11343638`:
+
+| Qualidade | Resultado |
+| --- | --- |
+| `LOW` | DASH HE-AAC 44.1 kHz, ~97 kbps |
+| `HIGH` | DASH AAC-LC 44.1 kHz, ~322 kbps |
+| `LOSSLESS` | BTS FLAC 16/44.1, `OLD_AES`, decifra para `fLaC` |
+| `HI_RES_LOSSLESS` | BTS FLAC 24/96, `OLD_AES` |
+
+Comandos:
+
+```powershell
+.\target\release\talune.exe search "bob dylan" --limit 5
+.\target\release\talune.exe playback 11343638 --quality LOSSLESS
+.\target\release\talune.exe decrypt-probe 11343638 --quality HI_RES_LOSSLESS
+.\target\release\talune.exe play 11343638 --seconds 10 --device "<DAC>"
+```
+
+O Realtek onboard recusa 24/96 exclusivo com `UnsupportedFormat`; use um DAC
+para o teste hi-res.
+
+## 9. Pendências
+
+- Mock server local.
+- Fixtures reais de playbackinfo/playback (redigidos).
+- Teste de fila com corte de `--seconds`.
+- Medir latência/buffer do WASAPI.
+- Teste de gapless com álbum contínuo real (release build).
+- Corrigir indicador para usar o formato negociado (ver
+  [audio-engine](audio-engine.md)).

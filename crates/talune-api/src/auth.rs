@@ -1,0 +1,254 @@
+use crate::config::Config;
+use crate::store::{load_tokens, now_secs, save_tokens, StoredTokens, TokenResponse};
+use anyhow::{anyhow, Context, Result};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use rand::distributions::Alphanumeric;
+use rand::Rng;
+use sha2::{Digest, Sha256};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::io::Write;
+use std::net::SocketAddr;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use url::Url;
+
+const AUTH_URL: &str = "https://login.tidal.com/authorize";
+const TOKEN_URL: &str = "https://auth.tidal.com/v1/oauth2/token";
+
+#[derive(Clone)]
+pub struct Auth {
+    http: reqwest::Client,
+    config: Config,
+}
+
+impl Auth {
+    pub fn new(config: Config) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self { http, config }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub async fn login(&self) -> Result<StoredTokens> {
+        let verifier = random_string(64);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let state = random_string(24);
+
+        let redirect = Url::parse(&self.config.redirect_uri).context("redirect URI inválido")?;
+        let host = redirect.host_str().unwrap_or("127.0.0.1");
+        let port = redirect.port_or_known_default().unwrap_or(8788);
+        let address = format!("{host}:{port}");
+        let addr: SocketAddr = address
+            .parse()
+            .with_context(|| format!("endereço {address}"))?;
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))
+            .with_context(|| format!("socket {address}"))?;
+        socket
+            .bind(&addr.into())
+            .with_context(|| format!("bind {address}"))?;
+        socket
+            .listen(128)
+            .with_context(|| format!("listen {address}"))?;
+        socket.set_nonblocking(true)?;
+        let std_listener: std::net::TcpListener = socket.into();
+        let listener = tokio::net::TcpListener::from_std(std_listener)?;
+
+        let mut authorize = Url::parse(AUTH_URL)?;
+        {
+            let mut q = authorize.query_pairs_mut();
+            q.append_pair("response_type", "code");
+            q.append_pair("client_id", &self.config.client_id);
+            q.append_pair("redirect_uri", &self.config.redirect_uri);
+            q.append_pair("code_challenge_method", "S256");
+            q.append_pair("code_challenge", &challenge);
+            q.append_pair("state", &state);
+            if let Some(key) = &self.config.client_unique_key {
+                q.append_pair("client_unique_key", key);
+            }
+            if !self.config.scopes.is_empty() {
+                q.append_pair("scope", &self.config.scopes);
+            }
+        }
+
+        println!("Abra a URL para autorizar o Talune:");
+        println!("{authorize}");
+        let _ = std::io::stdout().flush();
+        let _ = webbrowser::open(authorize.as_str());
+
+        let callback_path = redirect.path().to_string();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+        let body = "<html><body style='background:#0b0b0f;color:#fff;font-family:sans-serif'><h2>Talune conectado</h2><p>Pode fechar esta aba.</p></body></html>";
+        let (code, returned_state, error) = loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(anyhow!("login expirou"));
+            }
+            let (mut socket, _) = tokio::time::timeout(remaining, listener.accept())
+                .await
+                .map_err(|_| anyhow!("login expirou"))?
+                .context("accept callback")?;
+
+            let mut buf = vec![0u8; 8192];
+            let n = socket.read(&mut buf).await.context("ler callback")?;
+            let request = String::from_utf8_lossy(&buf[..n]);
+            let first = request.lines().next().unwrap_or_default();
+            let target = first.split_whitespace().nth(1).unwrap_or("/");
+            let callback = Url::parse(&format!("http://localhost{target}"))?;
+
+            if callback.path() != callback_path {
+                let response =
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+                continue;
+            }
+
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.shutdown().await;
+
+            let mut code = None;
+            let mut returned_state = None;
+            let mut error = None;
+            for (key, value) in callback.query_pairs() {
+                match key.as_ref() {
+                    "code" => code = Some(value.to_string()),
+                    "state" => returned_state = Some(value.to_string()),
+                    "error" => error = Some(value.to_string()),
+                    _ => {}
+                }
+            }
+            if error.is_some() || code.is_some() {
+                break (code, returned_state, error);
+            }
+        };
+        if let Some(err) = error {
+            return Err(anyhow!("autorização recusada: {err}"));
+        }
+        if returned_state.as_deref() != Some(state.as_str()) {
+            return Err(anyhow!("state inválido"));
+        }
+        let code = code.ok_or_else(|| anyhow!("callback sem code"))?;
+
+        let tokens = self.exchange_code(&code, &verifier).await?;
+        save_tokens(&tokens)?;
+        Ok(tokens)
+    }
+
+    async fn exchange_code(&self, code: &str, verifier: &str) -> Result<StoredTokens> {
+        let mut form = vec![
+            ("grant_type", "authorization_code".to_string()),
+            ("code", code.to_string()),
+            ("redirect_uri", self.config.redirect_uri.clone()),
+            ("code_verifier", verifier.to_string()),
+        ];
+        if let Some(key) = &self.config.client_unique_key {
+            form.push(("client_unique_key", key.clone()));
+        }
+        let response = self
+            .http
+            .post(TOKEN_URL)
+            .basic_auth(&self.config.client_id, Some(&self.config.client_secret))
+            .form(&form)
+            .send()
+            .await
+            .context("token exchange")?;
+        self.parse_token_response(response).await
+    }
+
+    pub async fn refresh(&self, tokens: &StoredTokens) -> Result<StoredTokens> {
+        let refresh_token = tokens
+            .refresh_token
+            .as_ref()
+            .ok_or_else(|| anyhow!("sem refresh token; faça login"))?;
+        let mut form = vec![
+            ("grant_type", "refresh_token".to_string()),
+            ("refresh_token", refresh_token.clone()),
+        ];
+        if let Some(key) = &self.config.client_unique_key {
+            form.push(("client_unique_key", key.clone()));
+        }
+        let response = self
+            .http
+            .post(TOKEN_URL)
+            .basic_auth(&self.config.client_id, Some(&self.config.client_secret))
+            .form(&form)
+            .send()
+            .await
+            .context("refresh token")?;
+        let mut refreshed = self.parse_token_response(response).await?;
+        if refreshed.refresh_token.is_none() {
+            refreshed.refresh_token = tokens.refresh_token.clone();
+        }
+        save_tokens(&refreshed)?;
+        Ok(refreshed)
+    }
+
+    pub async fn client_credentials(&self) -> Result<StoredTokens> {
+        let response = self
+            .http
+            .post(TOKEN_URL)
+            .basic_auth(&self.config.client_id, Some(&self.config.client_secret))
+            .form(&[("grant_type", "client_credentials")])
+            .send()
+            .await
+            .context("client credentials")?;
+        self.parse_token_response(response).await
+    }
+
+    async fn parse_token_response(&self, response: reqwest::Response) -> Result<StoredTokens> {
+        let status = response.status();
+        let text = response.text().await.context("ler token response")?;
+        if !status.is_success() {
+            return Err(anyhow!("token endpoint {status}: {text}"));
+        }
+        let parsed: TokenResponse = serde_json::from_str(&text).context("parse token response")?;
+        let expires_in = parsed.expires_in.unwrap_or(3600);
+        Ok(StoredTokens {
+            access_token: parsed.access_token,
+            refresh_token: parsed.refresh_token,
+            expires_at: now_secs() + expires_in,
+            token_type: parsed.token_type.unwrap_or_else(|| "Bearer".to_string()),
+            scope: parsed.scope,
+            client_id: self.config.client_id.clone(),
+        })
+    }
+
+    pub async fn valid_tokens(&self) -> Result<StoredTokens> {
+        match load_tokens()? {
+            Some(tokens) if !tokens.is_expired() => Ok(tokens),
+            Some(tokens) if tokens.refresh_token.is_some() => self.refresh(&tokens).await,
+            Some(_) => Err(anyhow!("token expirado; faça login novamente")),
+            None => self.client_credentials().await,
+        }
+    }
+}
+
+pub fn token_user_id(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    json.get("uid").map(|value| match value {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    })
+}
+
+fn random_string(len: usize) -> String {
+    rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(len)
+        .map(char::from)
+        .collect()
+}

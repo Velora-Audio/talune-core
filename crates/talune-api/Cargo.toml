@@ -1,0 +1,25 @@
+[package]
+name = "talune-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aes = "0.8"
+anyhow.workspace = true
+base64.workspace = true
+cbc = { version = "0.1", features = ["alloc"] }
+ctr = "0.9"
+dirs.workspace = true
+rand.workspace = true
+regex = "1"
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+socket2 = { version = "0.5", features = ["all"] }
+thiserror.workspace = true
+tokio.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+webbrowser.workspace = true

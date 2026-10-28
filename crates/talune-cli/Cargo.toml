@@ -1,0 +1,23 @@
+[package]
+name = "talune-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "talune"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dirs.workspace = true
+dotenvy.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+talune-api = { path = "../talune-api" }
+talune-library = { path = "../talune-library" }
+talune-playback = { path = "../talune-playback" }
+tokio.workspace = true
+url.workspace = true

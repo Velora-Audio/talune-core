@@ -1,0 +1,118 @@
+# Arquitetura
+
+Última atualização: 2026-10-27.
+
+## 1. Visão
+
+Talune é um cliente TIDAL third-party, desktop-first, com áudio bit-perfect e
+UI nativa por plataforma. O produto é dividido em repositórios independentes
+ligados por um contrato versionado.
+
+```
+Velora Audio/               repo meta: config e skills
+  talune-protocol/          contrato, schema, fixtures
+  talune-core/              núcleo Rust portátil
+  talune-design/            tokens e assets
+  talune-windows/           engine WASAPI + app WinUI 3
+  talune-apple/             apps macOS e iOS
+  talune-android/           apps Android e Android TV
+```
+
+## 2. Fronteira do core
+
+Regra: **precisa de device de áudio, janela ou permissão de sistema? Não é
+core.**
+
+O core entrega:
+
+- autenticação e sessão;
+- catálogo, busca, letras, rádio e mixes;
+- biblioteca SQLite;
+- fila e planejamento;
+- resolução de playback em ticket opaco;
+- decoding portátil para PCM;
+- superfície FFI para Apple e Android.
+
+O core não entrega:
+
+- saída WASAPI, CoreAudio, ALSA ou Media3;
+- janela, tray, media keys ou notificação;
+- empacotamento, assinatura ou atualização;
+- URL assinada para a UI.
+
+## 3. Transportes
+
+| Plataforma | Transporte | Quem toca |
+| --- | --- | --- |
+| Windows | named pipe + JSON Lines, engine no repo Windows | engine WASAPI |
+| macOS | UniFFI, core embutido | CoreAudio no adapter Apple |
+| Android/TV | UniFFI, core embutido | Media3 |
+| iOS | UniFFI, core embutido | AVPlayer |
+
+O contrato é o mesmo: `talune-protocol`. O transporte muda; a semântica não.
+
+## 4. Contrato
+
+`talune-protocol` define:
+
+- envelope JSON Lines (`hello`, `request`, `response`, `event`);
+- versão `major.minor`;
+- métodos e códigos de erro estáveis;
+- capabilities;
+- fixtures de conformidade.
+
+Regras de evolução:
+
+- minor adiciona campo opcional, método ou capability;
+- major quebra e mantém janela de suporte;
+- valor extensível usa código string, não enum fechado;
+- cliente ignora campo desconhecido e consulta `capabilities`;
+- toda mudança de semântica atualiza fixture.
+
+## 5. Dependências
+
+```
+talune-design ──► apps
+talune-protocol ──► core ──► apps
+```
+
+- Core depende de protocol, nunca de app.
+- App depende de protocol e de artefato do core, nunca de crate interna.
+- Design não depende de código.
+- Nenhum app depende de outro app.
+
+## 6. Atualização
+
+Core publica por tag:
+
+- biblioteca e binários por plataforma;
+- bindings Swift e Kotlin;
+- `core.json` com versão, protocolo, capabilities e checksums.
+
+App pina tag e hash. GitHub Actions e GitHub Releases são a única
+infraestrutura. Não existe servidor próprio.
+
+Windows pode atualizar o engine sem trocar a UI porque a fronteira é processo.
+Mobile atualiza core junto com o app, por regra de loja.
+
+## 7. Estado da migração
+
+Ainda vivem no core, em trânsito:
+
+- `crates/taluned` (engine Windows);
+- `crates/talune-playback/src/win.rs`;
+- `crates/talune-playback/src/mac.rs`;
+- o loop de device em `player.rs`.
+
+A saída está na [rota](../route.md). Até a migração, o core compila e testa como
+antes, mas a fronteira acima é a referência.
+
+## 8. CI
+
+Core e protocol:
+
+- `cargo fmt --all --check`
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo test`
+
+Apps entram com build na primeira fatia de código.

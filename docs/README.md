@@ -1,0 +1,49 @@
+# Documentação do Talune Core
+
+Índice dos documentos vivos deste repositório.
+
+## Comece aqui
+
+- [Rota](route.md): estado real, migração e próximo passo.
+- [Arquitetura](specs/architecture.md): multi-repo, fronteiras e contrato.
+
+## Estado
+
+- [Sistema](system.md): o que o produto tem e faz hoje.
+- [Status](status.md): pronto, bloqueios e pendências.
+- [Roadmap](roadmap.md): fases e critérios de saída.
+
+## Specs
+
+- [Produto](specs/product.md): visão, personas e escopo.
+- [Autenticação](specs/auth.md): OAuth PKCE, sessão e tokens.
+- [Playback](specs/playback.md): v1, manifest BTS, OLD_AES e fila.
+- [Motor de áudio](specs/audio-engine.md): abstração, WASAPI, dispositivos.
+- [CLI](specs/cli.md): comandos, flags e exemplos.
+- [Shuffle](specs/smart-shuffle.md): escopos, filtros e abas.
+- [Biblioteca](specs/library.md): SQLite, sync, filtros e downloads.
+- [Busca](specs/search.md): ranking, topResult e autocomplete.
+- [Player](specs/player.md): controller, comandos e snapshot.
+- [FFI](specs/ffi.md): superfície para Apple e Android.
+- [Segurança](specs/security.md): ameaças, segredos e privacidade.
+- [Testes](specs/testing.md): cobertura e matriz manual.
+- [TIDAL auth](specs/tidal/auth.md).
+- [TIDAL playback v1](specs/tidal/playback-v1.md).
+- [TIDAL playback v2](specs/tidal/playback-v2.md).
+
+## Agentes
+
+- [AGENTS.md](../AGENTS.md): regras e invariantes.
+- [Skills](skills.md): packs instalados e quando invocar.
+
+## Decisões
+
+- [ADR 0001](adr/0001-playback-providers.md): provedores de playback.
+- [ADR 0002](adr/0002-unofficial-session.md): sessão desktop e modo legado.
+- [ADR 0003](adr/0003-ui-ipc.md): superado por ADR 0005.
+- [ADR 0004](adr/0004-proprietary-license.md): licença proprietária.
+- [ADR 0005](adr/0005-multi-repo.md): multi-repo e contrato versionado.
+
+## Processo
+
+- [CONSTRAINTS.md](../CONSTRAINTS.md): barra de qualidade.

@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "repos": [
+    {
+      "name": "talune-protocol",
+      "directory": "talune-protocol",
+      "url": "git@github.com:Velora-Audio/talune-protocol.git",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "talune-core",
+      "directory": "talune-core",
+      "url": "git@github.com:Velora-Audio/talune-core.git",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "talune-design",
+      "directory": "talune-design",
+      "url": "git@github.com:Velora-Audio/talune-design.git",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "talune-windows",
+      "directory": "talune-windows",
+      "url": "git@github.com:Velora-Audio/talune-windows.git",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "talune-apple",
+      "directory": "talune-apple",
+      "url": "git@github.com:Velora-Audio/talune-apple.git",
+      "version": "v0.1.0"
+    },
+    {
+      "name": "talune-android",
+      "directory": "talune-android",
+      "url": "git@github.com:Velora-Audio/talune-android.git",
+      "version": "v0.1.0"
+    }
+  ]
+}

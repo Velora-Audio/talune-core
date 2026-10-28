@@ -1,0 +1,51 @@
+use anyhow::{Context, Result};
+use std::env;
+
+pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:8788/callback";
+pub const DEFAULT_COUNTRY: &str = "BR";
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub client_id: String,
+    pub client_secret: String,
+    pub redirect_uri: String,
+    pub scopes: String,
+    pub country: String,
+    pub client_unique_key: Option<String>,
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        let client_id = env::var("TIDAL_CLIENT_ID").context("TIDAL_CLIENT_ID ausente")?;
+        let client_secret =
+            env::var("TIDAL_CLIENT_SECRET").context("TIDAL_CLIENT_SECRET ausente")?;
+        let redirect_uri =
+            env::var("TIDAL_REDIRECT_URI").unwrap_or_else(|_| DEFAULT_REDIRECT_URI.to_string());
+        let scopes = env::var("TIDAL_SCOPES").unwrap_or_default();
+        let country = env::var("TIDAL_COUNTRY").unwrap_or_else(|_| DEFAULT_COUNTRY.to_string());
+        let client_unique_key = env::var("TIDAL_CLIENT_UNIQUE_KEY")
+            .ok()
+            .filter(|v| !v.is_empty());
+
+        Ok(Self {
+            client_id,
+            client_secret,
+            redirect_uri,
+            scopes,
+            country,
+            client_unique_key,
+        })
+    }
+
+    pub fn masked_secret(&self) -> String {
+        let chars: Vec<char> = self.client_secret.chars().collect();
+        if chars.len() <= 6 {
+            return "***".to_string();
+        }
+        format!(
+            "{}...{}",
+            chars[..3].iter().collect::<String>(),
+            chars[chars.len() - 3..].iter().collect::<String>()
+        )
+    }
+}
