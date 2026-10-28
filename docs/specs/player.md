@@ -85,7 +85,7 @@ Campos: `status` (`Stopped`, `Playing`, `Paused`), `track_id`, `index`,
 - Medido: segunda reprodução caiu de 4,5 s para 2,3 s; `next` caiu para menos
   de 1 s com decode prefetchado.
 
-## 6. Teste manual
+## 7. Teste manual
 
 O player interativo agora pertence ao `taluned-win`. O CLI do core não abre
 device; use o engine Windows para testar comandos de transporte.
@@ -93,7 +93,7 @@ device; use o engine Windows para testar comandos de transporte.
 Aceite: pausa mantém posição; resume continua; seek salta; bit-perfect
 permanece verdadeiro no mesmo formato.
 
-## 7. Próximo
+## 8. Próximo
 
 1. Volume de hardware e release device explícito.
 2. Streaming por range e decode incremental.

@@ -7,7 +7,7 @@ o código vence: corrija o documento antes de continuar.
 
 ## 1. Fase atual
 
-- Core portátil compilando no Windows.
+- Core portátil compilando em Windows e Linux (CI).
 - Migração para multi-repo iniciada; nenhuma UI existe.
 - Engine Windows, WASAPI, controller e daemon já vivem em `talune-windows`;
   CoreAudio vive em `talune-apple`.
@@ -29,10 +29,12 @@ o código vence: corrija o documento antes de continuar.
 | SQLite: favoritos/downloads/labels/histórico/fila | `talune-library` | feito |
 | Busca multi-entidade + topResult/autocomplete | `search.rs` | feito |
 | Shuffle com seed/pivot e escopos | `queue.rs` + CLI | feito |
-| Histórico e `resume` | CLI + library | feito |
+| `resume` | CLI + library | feito |
+| Histórico de reprodução | `talune-windows/engine` | pendente (`record_play` sem chamador) |
 | Letras (texto e sincronizada) | `v1.rs` + CLI | feito |
-| Cache de faixa LRU + prefetch | `cache.rs` + controller | feito |
-| Rádio, mixes e autoplay | `v1.rs` + controller | feito |
+| Cache de faixa LRU | `cache.rs` | feito |
+| Prefetch da próxima faixa | `talune-windows/engine` | feito |
+| Rádio, mixes e autoplay | `v1.rs` + engine | feito |
 | Eventos do motor (broadcast) | `talune-windows/engine/src/player.rs` | feito |
 | Shared com fallback + valid bits + volume | `engine/src/win.rs`, `player.rs` | feito |
 | DAC por ID, retry, polling, pausa libera | `engine/src/win.rs`, `player.rs` | feito |
@@ -57,6 +59,8 @@ Não afirmar que existe:
 - Atmos, DRM, Widevine, PlayReady ou FairPlay.
 - HE-AAC/SBR (`LOW`) no núcleo.
 - Playlist local própria.
+- Gravação de histórico no `taluned-win`.
+- Corte por `max_seconds` no `taluned-win`.
 
 ## 4. Migração
 

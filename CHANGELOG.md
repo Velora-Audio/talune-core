@@ -16,11 +16,14 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   `talune-windows/engine` como `talune-windows-engine` e `taluned-win`.
 - CoreAudio movido para `talune-apple/native`.
 - CLI de playback envia comandos para `taluned-win`; o player interativo saiu
-  do core.
+  do core. `--seconds` vai como `max_seconds` e o engine atual ainda ignora.
+- Histórico de reprodução passa a pertencer ao `taluned-win`; a gravação ainda
+  não foi implementada lá.
 
 ### Removed
 
 - `crates/taluned`, `talune-playback/src/player.rs`, `win.rs` e `mac.rs`.
+- Gravação de histórico no CLI: `record_report` saiu junto com o player.
 
 ### Added
 
@@ -32,11 +35,11 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 - FLAC 16/44.1 e 24/96 preservam o hash PCM após a migração.
 - AAC-LC preserva duração; diferença máxima de 1 LSB.
-- `PREVIEW` de 30 s é recusado antes do cache.
+- `PREVIEW` de 30 s é recusado antes do download; cache hit não chama a API.
 - Qualidade devolvida pela API é usada na chave de cache.
 - DASH compara MIME exato e desfaz escape XML.
 - Cache e tokens não removem o destino antes do rename.
-- OAuth resolve host, aplica timeout no callback e valida `state` antes do 200.
+- OAuth valida `state` antes do 200 e fecha conexão ociosa em 5 s.
 - `QueueState` não guarda mais nome de device.
 - `OLD_AES` exige opt-in (`prepare_legacy`/`TALUNE_LEGACY=1`).
 - `prepare` consulta o cache antes de `playbackinfo`; faixa em cache não

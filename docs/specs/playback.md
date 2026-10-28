@@ -13,8 +13,10 @@ bit-perfect, sem contornar DRM.
 
 ```
 sessão do desktop oficial (sync-token / import-token)
+  → cache hit? devolve o arquivo e encerra
   → GET /v1/tracks/{id}/playbackinfopostpaywall
   → playbackinfo
+  → recusa PREVIEW
   → manifest BTS (base64)
   → download completo da primeira URL
   → se keyId: deriva chave OLD_AES e decifra
@@ -85,8 +87,9 @@ criptografada.
 - Saída: PCM little-endian empacotado, `S16`/`S32`.
 - S16, S32 e F32 do decoder são convertidos para o store bits definido, sem
   resample.
-- Cache do arquivo decodificado não existe: cada `prepare` baixa e decifra a
-  faixa inteira antes de tocar (ver limitações em [audio-engine](audio-engine.md)).
+- Cache do arquivo decodificado não existe: cada `prepare` sem cache hit baixa
+  e decifra a faixa inteira antes de tocar (ver limitações em
+  [audio-engine](audio-engine.md)).
 
 ## 7. Fila
 
@@ -99,7 +102,8 @@ O core planeja a fila em `queue.rs`; o engine Windows executa em
   direto, sem reabrir o dispositivo.
 - Se o formato muda, o output atual faz drain e abre novo.
 - Shuffle, repeat e histórico pertencem ao controller do engine; a
-  persistência da fila fica em `talune-library`.
+  persistência da fila fica em `talune-library`. O histórico ainda não é
+  gravado pelo engine.
 - `--shuffle` usa seed de 32 bits, Fisher-Yates e pivot na faixa atual; o
   mesmo seed reproduz a ordem.
 

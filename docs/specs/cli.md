@@ -34,7 +34,7 @@ Execução (debug para validar lógica, release para ouvir):
 
 ```
 cargo run -p talune-cli -- <comando>
-cargo run --release -p talune-cli -- play <id> --quality LOSSLESS --seconds 10
+cargo run --release -p talune-cli -- play <id> --quality LOSSLESS
 ```
 
 ## 2. Sessão
@@ -178,7 +178,7 @@ Toca as faixas de `pages/mix`. `--dry-run` imprime os ids.
 
 ### `radio <id> [--limit 20] [--dry-run]`
 
-Toca a rádio da faixa (`tracks/{id}/radio`). Mesmo seed de fila e histórico.
+Toca a rádio da faixa (`tracks/{id}/radio`). Mesmo seed de fila.
 
 ### `player <id>...`
 
@@ -277,8 +277,8 @@ decrypt ok: FLAC
 ### `play <id> --quality LOSSLESS [--seconds <n>] [--start <s>] [--device <id-ou-nome>] [--exclusive]`
 
 Envia `play` para `taluned-win`. `--start`, `--device` e `--exclusive` são
-repassados; `--seconds` ainda não é aplicado pelo engine. O device abre no
-processo do engine, não no CLI.
+repassados; `--seconds` vai como `max_seconds`, mas o engine atual ignora. O
+device abre no processo do engine, não no CLI.
 
 Build **release** obrigatório para o engine: debug não decodifica rápido o
 suficiente.
@@ -286,20 +286,19 @@ suficiente.
 ### `resume [--quality LOSSLESS] [--seconds <n>] [--device <id-ou-nome>]`
 
 Retoma a última fila persistida (`queue_state`). Usa qualidade, dispositivo e
-ordem salvos; `--quality` e `--device` sobrescrevem. `--seconds` é orçamento
-global.
+ordem salvos; `--quality` e `--device` sobrescrevem. `--seconds` vai como
+`max_seconds`, mas o engine atual ignora.
 
 ```
-$ talune resume --seconds 20
+$ talune resume
 resume: 2 faixas a partir do índice 0
-device: ... · 44100 Hz · 2 ch · 16 bit · BIT-PERFECT
 ```
 
 ### `queue <id>... --quality LOSSLESS [--seconds <n>] [--start <s>] [--device <id-ou-nome>] [--shuffle] [--seed <n>] [--dry-run]`
 
 Toca a fila na ordem; prefetch da faixa seguinte em background; reabre o
-dispositivo só quando o formato muda. `--seconds` é orçamento global;
-`--start` vale só para a primeira faixa.
+dispositivo só quando o formato muda. `--seconds` vai como `max_seconds`, mas o
+engine atual ignora; `--start` vale só para a primeira faixa.
 
 Com `--shuffle`, a ordem é gerada por seed de 32 bits e Fisher-Yates. A faixa
 atual vira pivot e continua primeiro. O seed é impresso e pode ser repetido
@@ -307,16 +306,12 @@ com `--seed` para reproduzir a mesma ordem. `--dry-run` imprime a ordem e sai
 sem tocar nem exigir token.
 
 ```
-$ cargo run --release -p talune-cli -- queue 123456 123457 --seconds 20
-device: iFi (by AMR) HD USB Audio Out · 44100 Hz · 2 ch · 16 bit · BIT-PERFECT
-track 123456: 20.0s
-track 123457: 20.0s
-
-$ cargo run --release -p talune-cli -- queue 123456 123457 123458 --shuffle --seed 42 --seconds 20
+$ cargo run --release -p talune-cli -- queue 123456 123457
+$ cargo run --release -p talune-cli -- queue 123456 123457 123458 --shuffle --seed 42
 shuffle: seed=42
-device: iFi (by AMR) HD USB Audio Out · 44100 Hz · 2 ch · 16 bit · BIT-PERFECT
-track 123456: 20.0s
 ```
+
+`--seconds` vai como `max_seconds` e o engine atual ignora.
 
 ### `shuffle <escopo> [id] [--seed <n>] [--dry-run] [--quality LOSSLESS] [--seconds <n>] [--device <id-ou-nome>]`
 
@@ -333,7 +328,8 @@ Escopos:
 | `playlist <uuid>` | faixas da playlist |
 
 Sem filtros locais, a biblioteca é a lista de favoritos da conta. O mesmo
-seed escolhe o mesmo álbum/artista e a mesma ordem.
+seed escolhe o mesmo álbum/artista e a mesma ordem. `--seconds` vai como
+`max_seconds` e o engine atual ignora.
 
 Filtros: `--downloaded`, `--label "<selo>"`, `--filter-quality LOW|HIGH|LOSSLESS`.
 Exigem `talune library sync` antes.
@@ -368,8 +364,8 @@ queue: ...
 
 ### `devices`
 
-Lista dispositivos de render com `*` no padrão, índice, nome e ID. O ID é
-estável entre reinícios; o nome pode mudar com driver/idioma. Não requer token.
+Lista dispositivos de render via `devices.list` no `taluned-win` e imprime o
+JSON do daemon. Não requer token.
 
 ### `cache <stats|path|prune|clear>`
 
