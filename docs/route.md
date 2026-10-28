@@ -9,9 +9,10 @@ o código vence: corrija o documento antes de continuar.
 
 - Core portátil compilando em Windows e Linux (CI).
 - Migração para multi-repo iniciada; nenhuma UI existe.
+- Player compartilhado em `talune-player`, sobre traits de saída sem device.
 - Engine Windows, WASAPI, controller e daemon já vivem em `talune-windows`;
   CoreAudio vive em `talune-apple`.
-- Contrato inicial criado em `talune-protocol`; o core ainda não o consome.
+- Core consome `talune-protocol` por path.
 
 ## 2. Implementado
 
@@ -25,7 +26,8 @@ o código vence: corrija o documento antes de continuar.
 | DASH/AAC-LC (`HIGH`) | `talune-playback/src/dash.rs` | feito; `LOW` HE-AAC fora |
 | FLAC + AAC-LC (Symphonia 0.6.1) | `talune-playback/src/lib.rs` | feito |
 | WASAPI shared/exclusive + bit-perfect | `talune-windows/engine/src/win.rs` | feito |
-| Controller (pause/resume/seek/next) | `talune-windows/engine/src/player.rs` | feito |
+| Controller (pause/resume/seek/next) | `talune-windows/engine/src/player.rs` | feito; migração para `talune-player` pendente |
+| Player compartilhado (fila, preload, gapless, recuperação) | `crates/talune-player` | feito; sem saída de plataforma |
 | SQLite: favoritos/downloads/labels/histórico/fila | `talune-library` | feito |
 | Busca multi-entidade + topResult/autocomplete | `search.rs` | feito |
 | Shuffle com seed/pivot e escopos | `queue.rs` + CLI | feito |
@@ -39,18 +41,16 @@ o código vence: corrija o documento antes de continuar.
 | Shared com fallback + valid bits + volume | `engine/src/win.rs`, `player.rs` | feito |
 | DAC por ID, retry, polling, pausa libera | `engine/src/win.rs`, `player.rs` | feito |
 | `taluned-win` named pipe + JSON Lines | `talune-windows/engine` | feito |
-| Contrato de mensagens | `talune-protocol` | v0.1 |
+| Contrato de mensagens | `talune-protocol` | v1.1 |
 
 ## 3. Não implementado
 
 Não afirmar que existe:
 
 - UI Windows, macOS, Android, iOS ou TV.
-- Core consumindo `talune-protocol`.
 - Superfície FFI (`talune-ffi`).
 - Sinks Apple/Android nos repos de plataforma.
 - Streaming por range e ring buffer.
-- Gapless sem sleep de drain.
 - macOS compilado ou testado.
 - Alertas, notificações e novidades personalizadas.
 - Gênero musical (a API não expõe).
@@ -76,7 +76,7 @@ transporte Unix/macOS.
 
 ## 5. Próximos passos
 
-1. Fechar `talune-protocol` v0.1 com fixtures e schema.
+1. Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
 2. Criar `talune-ffi` e gerar bindings Swift e Kotlin.
 3. Validar `talune-apple-native` em macOS real.
 4. Primeira tela Windows sobre `taluned-win`.
@@ -113,6 +113,7 @@ cargo build --release -p talune-cli
 - Bit-perfect = formato negociado == formato decodificado; sem conversão.
 - Sorteio sempre com seed determinístico; nada de `ORDER BY RANDOM()`.
 - Core não conhece UI nem device.
+- Player fala com a saída só pelos traits `Output` e `OutputFactory`.
 - Cliente usa só `talune-protocol`; nunca tipo interno.
 
 ## 8. Mapa do repositório
@@ -121,6 +122,7 @@ cargo build --release -p talune-cli
 crates/talune-api       auth, v1/v2, manifests, cripto, sessão desktop
 crates/talune-playback  decode, DASH, fila e cache
 crates/talune-library   SQLite, sync, filtros, labels, histórico, fila
+crates/talune-player    player compartilhado: fila, preload, gapless, recuperação
 crates/talune-cli       binário talune
 docs/specs              specs vivas
 docs/specs/tidal        operações da API TIDAL

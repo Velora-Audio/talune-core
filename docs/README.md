@@ -24,7 +24,7 @@
 - [Shuffle](specs/smart-shuffle.md): escopos, filtros e abas.
 - [Biblioteca](specs/library.md): SQLite, sync, filtros e downloads.
 - [Busca](specs/search.md): ranking, topResult e autocomplete.
-- [Player](specs/player.md): controller, comandos e snapshot.
+- [Player](specs/player.md): player compartilhado, traits de saída, comandos e eventos.
 - [FFI](specs/ffi.md): superfície para Apple e Android.
 - [Segurança](specs/security.md): ameaças, segredos e privacidade.
 - [Testes](specs/testing.md): cobertura e matriz manual.
@@ -45,6 +45,7 @@
 - [ADR 0004](adr/0004-proprietary-license.md): licença proprietária.
 - [ADR 0005](adr/0005-multi-repo.md): multi-repo e contrato versionado.
 - [ADR 0006](adr/0006-symphonia-0-6.md): Symphonia 0.6 e features mínimas.
+- [ADR 0007](adr/0007-shared-player.md): player compartilhado no core.
 
 ## Processo
 

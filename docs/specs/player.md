@@ -1,100 +1,171 @@
-# Player controller
+# Player compartilhado
 
-Implementado em `talune-windows/engine/src/player.rs` (Windows).
+Implementado em `crates/talune-player`. Cada plataforma implementa só a saída
+de áudio (ver [ADR 0007](../adr/0007-shared-player.md)).
 
 ## 1. Modelo
 
 ```
-CLI/daemon ── Player (handle) ── canal de comandos ── thread de áudio
-                    │
-                    └── Snapshot (Arc<Mutex>)
+app/engine ── Player (handle) ── canal de comandos ── thread do player
+                    │                                   │
+                    │                                   ├── Output (plataforma)
+                    │                                   └── Resolver ── runtime Tokio
+                    └── snapshot, fila e finished (Mutex)
 ```
 
-- `Player` não bloqueia a UI.
-- Comandos são enviados por `mpsc`.
-- A thread de áudio usa um runtime Tokio current-thread para `prepare`.
-- `Snapshot` é publicado a cada chunk e a cada comando.
+- `Player::new(factory, resolver, handle)` recebe o `OutputFactory`, o
+  `Resolver` e o `Handle` de um runtime Tokio multi-thread.
+- Comandos chegam por canal. A thread do player não espera rede.
+- Cargas rodam no runtime. O resultado volta por canal com número de geração.
+- Eventos saem por `subscribe()` (`broadcast`) e usam os payloads de
+  `talune_protocol::payloads`.
 
-## 2. Comandos
+## 2. Traits de saída
 
-| Comando | Efeito |
+`Output` (uma saída aberta):
+
+- `format`, `mode`, `bit_perfect`, `device_id`, `device_name`, `fallback`;
+- `write(pcm)`: aceita o que cabe e devolve os frames aceitos; pode devolver 0;
+- `flush()`: envia o áudio retido quando não há mais áudio chegando;
+- `played_frames()`: frames ouvidos; base da detecção de fronteira;
+- `pause`, `resume`, `drain`.
+
+`OutputFactory`:
+
+- `open(format, device, mode)` abre a saída. Erro genérico tenta de novo
+  até 3 vezes com 80 ms de espera;
+- `devices()` lista os devices.
+
+`OutputError` e código do protocolo:
+
+| Variante | Código |
 | --- | --- |
-| `Play { tracks, quality, device, autoplay, exclusive }` | para a fila atual, decodifica e toca |
-| `Pause` | para o stream; em exclusivo libera o DAC |
-| `Resume` | `start_stream` ou reabre o exclusivo |
-| `Seek(segundos)` | reposiciona e reabre a saída |
-| `Next` | avança para a próxima faixa |
-| `Jump(i)` | salta para o índice |
-| `Append(ids)` | adiciona faixas ao fim |
-| `SetRepeat(Off/All/One)` | repete fila ou faixa |
-| `SetShuffle(seed)` | embaralha a cauda com seed |
-| `SetVolume(0..1)` | volume de software; só em shared |
-| `SetDevice(Option<String>)` | troca ID/nome ao vivo |
-| `SetExclusive(bool)` | troca shared/exclusive ao vivo |
-| `Stop` | para, drena e registra a faixa atual |
-| `Shutdown` | encerra a thread |
+| `Disconnected` | `device_disconnected` |
+| `Busy` | `device_busy` |
+| `NotFound` | `device_not_found` |
+| `FormatUnsupported` | `format_unsupported` |
+| `Other` | `playback_failed` |
 
-## 3. Snapshot
+`Resolver`:
 
-Campos: `status` (`Stopped`, `Playing`, `Paused`), `track_id`, `index`,
-`position_ms`, `duration_ms`, `sample_rate`, `channels`, `bits`, `device`,
-`bit_perfect`, `autoplay`, `repeat`, `volume`, `error`, `finished`.
+- `load(track_id, quality)` devolve `Decoded` (assíncrono);
+- `radio(seed)` devolve ids de faixas para autoplay (opcional; padrão vazio).
 
-- `position_ms` = frames escritos − padding do buffer WASAPI.
-- `finished` acumula `PlayedTrack { track_id, seconds, completed }`.
-- O CLI consome `take_finished` ao sair e grava `play_history`.
+Implementação TIDAL: `talune_playback::resolver::TidalResolver`, com
+`prepare`, `decode_cached` e `track_radio` (limite 20). O flag legado continua
+no resolver.
 
-## 3.1 Eventos
+## 3. Comandos
 
-`Player::subscribe()` devolve um `broadcast::Receiver<Event>`:
+| Método | Efeito |
+| --- | --- |
+| `play(PlayRequest)` | troca a fila e toca; `tracks`, `quality`, `device`, `autoplay`, `exclusive`, `start_seconds`, `max_seconds` |
+| `pause`, `resume`, `stop` | transporte |
+| `seek(segundos)` | reposiciona |
+| `next`, `jump(índice)` | avança ou salta; cancela o preload |
+| `append(ids)`, `set_queue(ids, índice)` | altera a fila |
+| `set_repeat(Off/All/One)` | repete fila ou faixa |
+| `set_shuffle(seed)` | embaralha a cauda com seed |
+| `set_volume(0..1)` | volume de software; em exclusivo fica em 1.0 |
+| `set_device(Option)` | troca device |
+| `set_exclusive(bool)` | troca shared/exclusive |
+| `snapshot()`, `queue()`, `devices()` | leitura |
+| `take_finished()` | devolve e limpa as faixas encerradas |
+
+## 4. Snapshot
+
+`StatusSnapshot` (payload `status`): `status` (`Stopped`, `Playing`,
+`Paused`), `track_id`, `index`, `position_ms`, `duration_ms`, formato
+(`sample_rate`, `channels`, `bits`, `valid_bits`), `device`, `bit_perfect`,
+`autoplay`, `repeat`, `volume`, `error`, `finished` e os opcionais
+`device_id`, `mode` e `fallback_reason`.
+
+- `finished` acumula `FinishedTrack { track_id, seconds, completed }`.
+- `max_seconds` conta áudio ouvido em toda a sessão de reprodução. Pausa não
+  conta.
+
+## 5. Eventos
 
 | Evento | Quando |
 | --- | --- |
-| `StateChanged` | play/pause/stop |
-| `TrackStarted` | faixa aberta, com formato e bit-perfect |
-| `TrackEnded` | fim ou troca, com segundos e conclusão |
-| `Position` | a cada ~1 s |
-| `QueueChanged` | append, jump, shuffle |
-| `Error` | falha |
+| `playback.state` | play, pause, stop, fim |
+| `track.started` | faixa ouvida começa; formato, `bit_perfect`, `device`, `device_id`, `mode` |
+| `track.ended` | fronteira ouvida ou fim; `seconds` e `completed` |
+| `position` | periódico (1 s) |
+| `queue.changed` | fila alterada |
+| `output.fallback` | exclusivo recusado; `requested_mode`, `mode`, `code`, `message` |
+| `device.lost` | saída desconectada |
+| `device.recovered` | saída reaberta; `device_id` e `mode` |
+| `error` | falha; `message` e `code` opcional |
 
-## 4. Ritmo
+## 6. Fila
 
-- O loop espera evento do WASAPI (50 ms) antes de checar espaço.
-- Escreve no máximo um buffer por iteração.
-- Sem essa espera, o player escreve muito à frente e a posição dispara.
+- Repeat: `Off`, `All`, `One`.
+- Shuffle embaralha só a cauda, com seed determinístico.
+- Autoplay ligado: ao acabar a fila, pede `radio(seed)` ao resolver, com o
+  último id da fila como seed.
 
-## 5. Limitações
+## 7. Preload e gapless
 
-- Windows apenas.
-- Shared é o padrão; `--exclusive` é opt-in.
-- Volume de software só em shared; exclusivo força 100%.
-- `seek` reabre a saída.
-- `Next` durante pausa volta para `Playing`.
-- `Stop` durante pausa pode não registrar a faixa se `frame == 0`.
-- Gapless só quando o formato não muda; formato diferente reabre a saída.
-- Volume de hardware e release device explícito ainda não existem.
+- O preload da faixa seguinte começa quando a faixa atual começa.
+- Mudança de fila, repeat ou shuffle, `play` e `jump` cancelam o preload
+  (task abortada) e descartam carga com geração antiga.
+- Mesmo formato: a faixa seguinte é escrita na mesma saída, sem drain e sem
+  padding de zeros.
+- Formato diferente: espera o áudio atual ser ouvido e reabre a saída.
+- `track.ended` e `track.started` saem quando a fronteira é ouvida, não quando
+  o áudio é escrito.
 
-## 6. Cache e prefetch
+## 8. Pausa e exclusivo
 
-- `prepare` reusa `%LOCALAPPDATA%\Talune\<track>-<quality>.<flac|m4a>` quando o
-  arquivo existe e não está vazio.
-- O controller prefetcha `prepare + decode` da próxima faixa em background.
-- Se o formato é igual, o buffer final da faixa atual é preenchido com o início
-  da próxima: gapless sem reabrir a saída.
-- Se o formato muda, a saída é reaberta.
-- Medido: segunda reprodução caiu de 4,5 s para 2,3 s; `next` caiu para menos
-  de 1 s com decode prefetchado.
+- Saída compartilhada: `pause` pausa a saída; `resume` retoma.
+- Saída exclusiva: `pause` fecha a saída e libera o device; `resume` reabre na
+  posição pausada.
 
-## 7. Teste manual
+## 9. Recuperação de device
 
-O player interativo agora pertence ao `taluned-win`. O CLI do core não abre
-device; use o engine Windows para testar comandos de transporte.
+1. `Disconnected` emite `device.lost` e fecha a saída.
+2. Tenta reabrir a partir da posição ouvida, até 5 vezes, com 500 ms entre
+   tentativas.
+3. Tentativas 1 e 2 usam o mesmo device; as demais usam o device padrão.
+4. Sucesso: `device.recovered` e a reprodução segue da posição.
+5. Falha: pausa na posição e emite `error` com `device_disconnected`.
 
-Aceite: pausa mantém posição; resume continua; seek salta; bit-perfect
-permanece verdadeiro no mesmo formato.
+## 10. Exclusivo recusado
 
-## 8. Próximo
+- `Busy` ou `FormatUnsupported` na abertura exclusiva: abre shared e emite
+  `output.fallback`.
+- Saída da plataforma que informa fallback próprio segue o mesmo caminho.
+- `fallback_reason` do snapshot guarda a mensagem.
 
-1. Volume de hardware e release device explícito.
-2. Streaming por range e decode incremental.
-3. Testes de contrato do `taluned-win`.
+## 11. Limitações
+
+- O core não tem áudio de plataforma. Sem implementação de `Output`, o player
+  não toca.
+- Volume de software só em shared.
+- Volume de hardware e release explícito de device não existem.
+- Streaming por range e ring buffer não existem; a carga ainda é arquivo
+  completo.
+- HE-AAC/SBR (`LOW`) não é suportado.
+
+## 12. Testes
+
+Testes de integração com saída e resolver falsos (`crates/talune-player/tests`):
+
+- resolver lento não trava o player;
+- gapless: bytes contíguos na mesma saída;
+- formato diferente reabre a saída;
+- queda de device recupera a partir da posição ouvida;
+- preload obsoleto é cancelado;
+- `max_seconds` conta áudio ouvido;
+- exclusivo recusado cai para shared;
+- evento igual ao fixture do protocolo.
+
+Mais 3 testes unitários. O core inteiro passa com 39 testes.
+
+## 13. Próximo
+
+1. Engines Windows e Apple implementarem `Output` e `OutputFactory`.
+2. Remover o controller antigo das engines depois da migração.
+3. Volume de hardware e release explícito de device.
+4. Streaming por range e decode incremental.

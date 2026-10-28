@@ -9,6 +9,7 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Changed
 
+- `Decoded` movido para `talune-player`; `talune-playback` reexporta.
 - Symphonia 0.5.5 para 0.6.1, com features mínimas (`flac`, `aac`, `isomp4`,
   `opt-simd`) e API de decode adaptada.
 - Decode mantém PCM little-endian e store 16/32 com valid bits separados.
@@ -26,6 +27,11 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- Crate `talune-player`: player compartilhado com fila, preload, gapless, recuperação de device e eventos tipados do protocolo.
+- Traits `Output`, `OutputFactory` e `Resolver`; `TidalResolver` em `talune-playback`.
+- Spec de [player](docs/specs/player.md) reescrita para o player compartilhado.
+- ADR 0007: player compartilhado no core.
+- Dependência de `talune-protocol` por path; CI faz checkout do protocolo com `TALUNE_REPOS_TOKEN`.
 - Spec de [decoding](docs/specs/decoding.md).
 - ADR 0006: Symphonia 0.6 no decode portátil.
 - Benchmark `decode_bench` e teste com fixture FLAC versionada.
