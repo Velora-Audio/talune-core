@@ -92,6 +92,7 @@ Proprietária. Ver [LICENSE](LICENSE) e
 
 - [Rota](docs/route.md): estado real e próximo passo.
 - [Arquitetura](docs/specs/architecture.md).
+- [Decoding](docs/specs/decoding.md).
 - [Status](docs/status.md).
 - [Roadmap](docs/roadmap.md).
 - [Índice](docs/README.md).

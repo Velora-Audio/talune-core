@@ -13,6 +13,7 @@ Testes existentes (rodam via `cargo test`):
 | `master_key_decodes` | `crates/talune-api/src/decryption.rs` | master key base64 → 32 bytes |
 | `derives_key_and_nonce_from_generated_token` | idem | keyId sintético → key + nonce corretos |
 | `ctr_round_trip` | idem | AES-128-CTR ida e volta |
+| `decodes_flac_fixture` | `crates/talune-playback/tests/decode.rs` | FLAC 16/44.1, hash PCM |
 
 CI (`.github/workflows/ci.yml`): `cargo fmt --all --check`,
 `cargo clippy --all-targets -- -D warnings`, `cargo test`, matriz
@@ -114,7 +115,20 @@ Comandos:
 O Realtek onboard recusa 24/96 exclusivo com `UnsupportedFormat`; use um DAC
 para o teste hi-res.
 
-## 9. Pendências
+## 9. Decode
+
+O decode tem teste de regressão com fixture versionada em
+`crates/talune-playback/tests/fixtures/tone.flac` e benchmark reproduzível:
+
+```powershell
+cargo run --release -p talune-playback --example decode_bench -- "<arquivo>" 5
+```
+
+O relatório imprime mediana, mínimo, máximo, tamanho do PCM, sample rate,
+canais, store bits, valid bits e hash FNV do PCM. Use o mesmo arquivo e a mesma
+máquina para comparar versões. Detalhes e limites em [decoding](decoding.md).
+
+## 10. Pendências
 
 - Mock server local.
 - Fixtures reais de playbackinfo/playback (redigidos).

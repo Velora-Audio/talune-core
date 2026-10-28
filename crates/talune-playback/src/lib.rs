@@ -133,12 +133,11 @@ pub fn decode_cached(path: &PathBuf) -> Result<Decoded> {
 }
 
 pub fn decode(path: &PathBuf) -> Result<Decoded> {
-    use symphonia::core::audio::SampleBuffer;
-    use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::formats::probe::Hint;
     use symphonia::core::formats::FormatOptions;
     use symphonia::core::io::MediaSourceStream;
     use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
 
     let file = fs::File::open(path)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
@@ -146,43 +145,54 @@ pub fn decode(path: &PathBuf) -> Result<Decoded> {
     if let Some(extension) = path.extension().and_then(|value| value.to_str()) {
         hint.with_extension(extension);
     }
-    let probed = symphonia::default::get_probe().format(
+    let mut format = symphonia::default::get_probe().probe(
         &hint,
         stream,
-        &FormatOptions::default(),
-        &MetadataOptions::default(),
+        FormatOptions::default(),
+        MetadataOptions::default(),
     )?;
-    let mut format = probed.format;
+
     let track = format
         .tracks()
         .iter()
-        .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+        .find(|track| {
+            track
+                .codec_params
+                .as_ref()
+                .map(|params| params.is_audio())
+                .unwrap_or(false)
+        })
         .cloned()
         .ok_or_else(|| anyhow!("faixa de áudio não encontrada"))?;
-    let sample_rate = track
+    let params = track
         .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or_else(|| anyhow!("parâmetros de áudio ausentes"))?;
+    let sample_rate = params
         .sample_rate
         .ok_or_else(|| anyhow!("sample rate ausente"))?;
-    let channels = track
-        .codec_params
+    let channels = params
         .channels
-        .map(|layout| layout.count() as u16)
+        .as_ref()
+        .map(|channels| channels.count() as u16)
         .unwrap_or(2);
-    let source_bits = track.codec_params.bits_per_sample.unwrap_or(16);
+    let source_bits = params.bits_per_sample.unwrap_or(16);
     let output_bits: u16 = if source_bits <= 16 { 16 } else { 32 };
     let valid_bits = source_bits.min(output_bits as u32) as u16;
-    let mut decoder =
-        symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())?;
 
     let bytes_per_sample = output_bits as usize / 8;
     let mut pcm =
         Vec::with_capacity(sample_rate as usize * channels as usize * bytes_per_sample * 60);
-    let mut buffer16: Option<SampleBuffer<i16>> = None;
-    let mut buffer32: Option<SampleBuffer<i32>> = None;
+    let mut samples16: Vec<i16> = Vec::new();
+    let mut samples32: Vec<i32> = Vec::new();
 
     loop {
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
             Err(symphonia::core::errors::Error::IoError(error))
                 if error.kind() == std::io::ErrorKind::UnexpectedEof =>
             {
@@ -190,19 +200,21 @@ pub fn decode(path: &PathBuf) -> Result<Decoded> {
             }
             Err(error) => return Err(error.into()),
         };
+        if packet.track_id != track.id {
+            continue;
+        }
         let decoded = decoder.decode(&packet)?;
-        let spec = *decoded.spec();
-        let capacity = decoded.capacity() as u64;
+        let samples = decoded.samples_interleaved();
         if output_bits == 16 {
-            let buffer = buffer16.get_or_insert_with(|| SampleBuffer::new(capacity, spec));
-            buffer.copy_interleaved_ref(decoded);
-            for sample in buffer.samples() {
+            samples16.resize(samples, 0);
+            decoded.copy_to_slice_interleaved::<i16, _>(&mut samples16[..]);
+            for sample in &samples16 {
                 pcm.extend_from_slice(&sample.to_le_bytes());
             }
         } else {
-            let buffer = buffer32.get_or_insert_with(|| SampleBuffer::new(capacity, spec));
-            buffer.copy_interleaved_ref(decoded);
-            for sample in buffer.samples() {
+            samples32.resize(samples, 0);
+            decoded.copy_to_slice_interleaved::<i32, _>(&mut samples32[..]);
+            for sample in &samples32 {
                 pcm.extend_from_slice(&sample.to_le_bytes());
             }
         }

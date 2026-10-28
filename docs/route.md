@@ -1,6 +1,6 @@
 # Rota do Talune Core
 
-Atualizado em 2026-10-27. Este repositório inicia um histórico novo.
+Atualizado em 2026-10-28. Este repositório inicia um histórico novo.
 
 Leia este arquivo antes de qualquer tarefa. Se código e documento divergirem,
 o código vence: corrija o documento antes de continuar.
@@ -23,7 +23,7 @@ o código vence: corrija o documento antes de continuar.
 | v2 search/track/manifest | `v2.rs` | feito |
 | BTS + OLD_AES | `manifest.rs`, `decryption.rs` | feito |
 | DASH/AAC (`LOW`/`HIGH`) | `talune-playback/src/dash.rs` | feito |
-| FLAC + Symphonia | `talune-playback/src/lib.rs` | feito |
+| FLAC + AAC-LC (Symphonia 0.6.1) | `talune-playback/src/lib.rs` | feito |
 | WASAPI shared/exclusive + bit-perfect | `win.rs` | feito, em migração |
 | Controller (pause/resume/seek/next) | `player.rs` | Windows |
 | SQLite: favoritos/downloads/labels/histórico/fila | `talune-library` | feito |
@@ -55,6 +55,7 @@ Não afirmar que existe:
 - Capa animada na UI.
 - Letras por palavra ou sílaba.
 - Atmos, DRM, Widevine, PlayReady ou FairPlay.
+- HE-AAC/SBR (`LOW`) no núcleo.
 - Playlist local própria.
 
 ## 4. Migração pendente

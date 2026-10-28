@@ -1,6 +1,6 @@
 # Audio engine spec
 
-Última atualização: 2026-10-25. Código: `crates/talune-playback/src/lib.rs` e
+Última atualização: 2026-10-28. Código: `crates/talune-playback/src/lib.rs` e
 `win.rs` (crate `wasapi` 0.26).
 
 ## 1. Objetivo
@@ -16,7 +16,7 @@ O motor é síncrono e tem três peças:
 | Peça | Responsabilidade | Estado |
 | --- | --- | --- |
 | `prepare` | playbackinfo + download + decifrar + cache FLAC | Windows/macOS/Linux |
-| `decode` | Symphonia → PCM LE empacotado (S16/S32) | todas as plataformas |
+| `decode` | Symphonia 0.6.1 → PCM LE empacotado (S16/S32), ver [decoding](decoding.md) | todas as plataformas |
 | `Output` (Windows) | WASAPI exclusive, event-driven | só Windows |
 | `Output` (macOS) | CoreAudio com hog mode | código inicial, não validado |
 | `play_queue` | fila com prefetch e reabertura por formato | Windows; macOS não validado |
@@ -122,7 +122,6 @@ ou captura com loopback virtual.
 | `formato exclusivo` | WASAPI recusa o formato | tenta polling e, se falhar, cai para shared com aviso |
 | `dispositivo não encontrado` | ID/nome inválido | usa o default com aviso |
 | `faixa FLAC não encontrada` | decode sem stream | propagar |
-| `formato de amostra não suportado` | Symphonia retorna S8/f32 etc. | propagar |
 | `write/start/initialize` falhas | COM/WASAPI | propagar com contexto |
 | Evento timeout 1000 ms | dispositivo travado | erro explícito, sem truncar em silêncio |
 

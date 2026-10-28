@@ -18,6 +18,7 @@
 - [Produto](specs/product.md): visão, personas e escopo.
 - [Autenticação](specs/auth.md): OAuth PKCE, sessão e tokens.
 - [Playback](specs/playback.md): v1, manifest BTS, OLD_AES e fila.
+- [Decoding](specs/decoding.md): FLAC/AAC para PCM, limites e verificação.
 - [Motor de áudio](specs/audio-engine.md): abstração, WASAPI, dispositivos.
 - [CLI](specs/cli.md): comandos, flags e exemplos.
 - [Shuffle](specs/smart-shuffle.md): escopos, filtros e abas.
@@ -43,6 +44,7 @@
 - [ADR 0003](adr/0003-ui-ipc.md): superado por ADR 0005.
 - [ADR 0004](adr/0004-proprietary-license.md): licença proprietária.
 - [ADR 0005](adr/0005-multi-repo.md): multi-repo e contrato versionado.
+- [ADR 0006](adr/0006-symphonia-0-6.md): Symphonia 0.6 e features mínimas.
 
 ## Processo
 

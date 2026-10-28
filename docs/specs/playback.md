@@ -1,6 +1,6 @@
 # Playback spec
 
-Última atualização: 2026-10-25. Código: `crates/talune-api/src/v1.rs`,
+Última atualização: 2026-10-28. Código: `crates/talune-api/src/v1.rs`,
 `manifest.rs`, `decryption.rs`; `crates/talune-playback/src/lib.rs`.
 Detalhes de saída de áudio em [audio-engine](audio-engine.md).
 
@@ -78,9 +78,11 @@ O caminho é usado só quando `keyId` está presente no manifest.
 
 ## 6. Decode
 
-- Symphonia 0.5 (feature `flac`), full decode em memória.
+- Symphonia 0.6.1 (features `flac`, `aac`, `isomp4`), full decode em memória.
+  Detalhes em [decoding](decoding.md).
 - Saída: PCM little-endian empacotado, `S16`/`S32`.
-- Outros formatos de amostra: erro `formato de amostra não suportado`.
+- S16, S32 e F32 do decoder são convertidos para o store bits definido, sem
+  resample.
 - Cache do arquivo decodificado não existe: cada `prepare` baixa e decifra a
   faixa inteira antes de tocar (ver limitações em [audio-engine](audio-engine.md)).
 

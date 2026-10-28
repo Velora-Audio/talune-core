@@ -1,7 +1,7 @@
 # Talune — o sistema
 
 Status: backend Windows funcional; UI ainda não existe. Última atualização:
-2026-10-27.
+2026-10-28.
 
 Este documento descreve o que o Talune tem e o que ele faz hoje.
 
@@ -27,7 +27,7 @@ o app oficial no uso diário, com biblioteca, busca, fila, letras, rádio, mixes
 | Catálogo v1/v2 | feito |
 | BTS + OLD_AES | feito |
 | DASH/AAC | parcial, download completo |
-| FLAC + decode | feito, full-file |
+| FLAC + AAC-LC + decode | feito, Symphonia 0.6.1, full-file |
 | WASAPI shared | feito |
 | WASAPI exclusive | feito, opt-in |
 | Bit-perfect com valid bits | feito |
@@ -191,14 +191,15 @@ Medido no Windows, Realtek:
 | Daemon play/pause/resume/stop | ok |
 | Daemon device.select/exclusive.set | ok |
 
-Testes automatizados: 12 de API, 3 de biblioteca, 5 de playback. Ainda não há
-teste de contrato do daemon nem teste auditivo automatizado.
+Testes automatizados: 12 de API, 3 de biblioteca, 7 de playback e 1 de decode.
+Ainda não há teste de contrato do daemon nem teste auditivo automatizado.
 
 ## 11. Limites conhecidos
 
 - Sem UI.
 - macOS não compila e não foi validado.
 - Linux não existe.
+- HE-AAC/SBR não é decodificado; `LOW` não tem garantia de áudio correto.
 - Token legado expira e viola ToS; não distribuir.
 - v2 oficial entrega preview de 30 s sem access tier.
 - DASH baixa todos os segmentos; não há streaming por range.

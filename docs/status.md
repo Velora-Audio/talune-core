@@ -1,6 +1,6 @@
 # Status
 
-Data: 2026-10-27. Fase: core portátil em migração; UI não iniciada.
+Data: 2026-10-28. Fase: core portátil em migração; UI não iniciada.
 
 ## Feito
 
@@ -8,7 +8,9 @@ Data: 2026-10-27. Fase: core portátil em migração; UI não iniciada.
 - Cliente v1 e v2: search, track, album, playbackinfo e manifests.
 - Parser BTS e probe HTTP Range.
 - Caminho legado experimental com `OLD_AES` e ticket de playback.
-- Decode FLAC/AAC para PCM.
+- Decode FLAC/AAC-LC para PCM com Symphonia 0.6.1 e features mínimas.
+- Regressão de decode medida: FLAC 16/24 com hash PCM estável; AAC-LC com
+  diferença máxima de 1 LSB.
 - WASAPI shared/exclusive, seleção de dispositivo, retry e bit-perfect.
 - Fila, prefetch, cache LRU, repeat, shuffle e histórico.
 - Biblioteca SQLite com favoritos, downloads, labels e fila.
@@ -24,6 +26,7 @@ Data: 2026-10-27. Fase: core portátil em migração; UI não iniciada.
   `r_usr`, internal-only.
 - **Modo legado**: token expira em ~4 h e não tem refresh.
 - **Áudio**: download completo, decode em RAM, sem ring buffer.
+- **HE-AAC**: `LOW` não tem SBR no Symphonia; não prometer áudio correto.
 - **Plataforma**: sinks macOS e Linux não existem.
 - **UI**: nenhuma tela.
 
@@ -32,6 +35,7 @@ Data: 2026-10-27. Fase: core portátil em migração; UI não iniciada.
 - Core consumir `talune-protocol` e expor `talune-ffi`.
 - Mover engine e sinks para os repos de plataforma.
 - Fixtures de conformidade no CI.
+- Decisão sobre HE-AAC (`LOW`).
 - Cache com expiração por idade e criptografia.
 - Gapless sem sleep de drain.
 - Volume de hardware e release device explícito.
