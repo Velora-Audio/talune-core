@@ -183,6 +183,7 @@ async fn handle(pipe: NamedPipeServer, daemon: Arc<Daemon>) -> Result<()> {
 #[cfg(windows)]
 type Writer = Arc<Mutex<BufWriter<tokio::io::WriteHalf<NamedPipeServer>>>>;
 
+#[cfg(windows)]
 async fn send_line(writer: &Writer, value: &Value) -> Result<()> {
     let mut writer = writer.lock().await;
     writer
