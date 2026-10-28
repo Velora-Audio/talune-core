@@ -8,10 +8,10 @@ use rand::Rng;
 use sha2::{Digest, Sha256};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io::Write;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use url::Url;
+use url::{Host, Url};
 
 const AUTH_URL: &str = "https://login.tidal.com/authorize";
 const TOKEN_URL: &str = "https://auth.tidal.com/v1/oauth2/token";
@@ -42,17 +42,8 @@ impl Auth {
         let state = random_string(24);
 
         let redirect = Url::parse(&self.config.redirect_uri).context("redirect URI inválido")?;
-        let host = redirect.host_str().unwrap_or("127.0.0.1");
-        if redirect.scheme() != "http" || !matches!(host, "127.0.0.1" | "localhost" | "::1") {
-            return Err(anyhow!("redirect deve ser http em loopback"));
-        }
-        let port = redirect.port_or_known_default().unwrap_or(8788);
-        let address = format!("{host}:{port}");
-        let addr: SocketAddr = tokio::net::lookup_host(address.as_str())
-            .await
-            .with_context(|| format!("resolver {address}"))?
-            .next()
-            .ok_or_else(|| anyhow!("endereço {address} sem resultado"))?;
+        let addr = loopback_addr(&redirect)?;
+        let address = addr.to_string();
         let domain = if addr.is_ipv4() {
             Domain::IPV4
         } else {
@@ -289,10 +280,61 @@ pub fn token_user_id(token: &str) -> Option<String> {
     })
 }
 
+fn loopback_addr(redirect: &Url) -> Result<SocketAddr> {
+    if redirect.scheme() != "http" {
+        return Err(anyhow!("redirect deve ser http em loopback"));
+    }
+    let ip: IpAddr = match redirect.host() {
+        Some(Host::Domain(domain)) if domain.eq_ignore_ascii_case("localhost") => {
+            Ipv4Addr::LOCALHOST.into()
+        }
+        Some(Host::Ipv4(ip)) if ip.is_loopback() => ip.into(),
+        Some(Host::Ipv6(ip)) if ip.is_loopback() => ip.into(),
+        _ => return Err(anyhow!("redirect deve ser http em loopback")),
+    };
+    let port = redirect.port_or_known_default().unwrap_or(8788);
+    Ok(SocketAddr::new(ip, port))
+}
+
 fn random_string(len: usize) -> String {
     rand::thread_rng()
         .sample_iter(&Alphanumeric)
         .take(len)
         .map(char::from)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loopback_addr;
+    use url::Url;
+
+    fn addr(uri: &str) -> Option<String> {
+        loopback_addr(&Url::parse(uri).unwrap())
+            .ok()
+            .map(|addr| addr.to_string())
+    }
+
+    #[test]
+    fn accepts_loopback_redirects() {
+        assert_eq!(
+            addr("http://127.0.0.1:8788/callback").as_deref(),
+            Some("127.0.0.1:8788")
+        );
+        assert_eq!(
+            addr("http://localhost:9000/callback").as_deref(),
+            Some("127.0.0.1:9000")
+        );
+        assert_eq!(
+            addr("http://[::1]:8788/callback").as_deref(),
+            Some("[::1]:8788")
+        );
+    }
+
+    #[test]
+    fn rejects_non_loopback_redirects() {
+        assert!(addr("https://127.0.0.1:8788/callback").is_none());
+        assert!(addr("http://example.com/callback").is_none());
+        assert!(addr("http://192.168.0.10:8788/callback").is_none());
+    }
 }

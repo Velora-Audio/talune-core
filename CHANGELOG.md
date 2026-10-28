@@ -39,6 +39,10 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 - OAuth resolve host, aplica timeout no callback e valida `state` antes do 200.
 - `QueueState` não guarda mais nome de device.
 - `OLD_AES` exige opt-in (`prepare_legacy`/`TALUNE_LEGACY=1`).
+- `prepare` consulta o cache antes de `playbackinfo`; faixa em cache não
+  chama a API.
+- Faixa criptografada sem modo legado é recusada antes do download.
+- Redirect OAuth aceita `[::1]`; `localhost` faz bind em `127.0.0.1` sem DNS.
 
 ## [0.1.0] - 2026-10-27
 

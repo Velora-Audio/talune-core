@@ -90,3 +90,24 @@ fn attr(element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
         .and_then(|attribute| attribute.unescape_value().ok())
         .map(|value| value.into_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::DashManifest;
+
+    #[test]
+    fn unescapes_template_urls() {
+        let xml = r#"<MPD><Period><AdaptationSet><Representation codecs="flac" audioSamplingRate="96000"><SegmentTemplate initialization="https://cdn.invalid/0.mp4?a=1&amp;b=2" media="https://cdn.invalid/$Number$.mp4?a=1&amp;b=2" startNumber="1"><SegmentTimeline><S d="1" r="2"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#;
+        let dash = DashManifest::parse(xml).unwrap();
+        assert_eq!(dash.init_url, "https://cdn.invalid/0.mp4?a=1&b=2");
+        assert_eq!(
+            dash.segment_urls(),
+            vec![
+                "https://cdn.invalid/1.mp4?a=1&b=2",
+                "https://cdn.invalid/2.mp4?a=1&b=2",
+                "https://cdn.invalid/3.mp4?a=1&b=2",
+            ]
+        );
+        assert_eq!(dash.sample_rate, Some(96000));
+    }
+}

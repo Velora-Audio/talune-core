@@ -49,3 +49,24 @@ fn detects_encryption_key() {
     };
     assert!(info.bts().unwrap().encrypted());
 }
+
+#[test]
+fn detects_dash_by_exact_mime() {
+    let mut info = PlaybackInfo {
+        track_id: Some(1),
+        audio_quality: None,
+        audio_mode: None,
+        manifest_mime_type: Some("application/dash+xml".into()),
+        manifest: None,
+        license_url: None,
+        streaming_session_id: None,
+        asset_presentation: None,
+    };
+    assert!(info.is_dash());
+    info.manifest_mime_type = Some("Application/DASH+XML; charset=utf-8".into());
+    assert!(info.is_dash());
+    info.manifest_mime_type = Some("application/vnd.tidal.bts".into());
+    assert!(!info.is_dash());
+    info.manifest_mime_type = Some("application/vnd.dash-like".into());
+    assert!(!info.is_dash());
+}
