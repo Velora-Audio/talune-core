@@ -814,6 +814,14 @@ impl Engine {
         if self.try_append_next(&back) {
             return;
         }
+        if !matches!(self.next, NextSlot::Loading { .. }) {
+            if let Some(output) = self.output.as_mut() {
+                if let Err(error) = output.flush() {
+                    self.output_failed(error);
+                    return;
+                }
+            }
+        }
         std::thread::sleep(STARVED_WAIT);
     }
 

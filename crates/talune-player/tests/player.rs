@@ -19,6 +19,7 @@ struct FakeState {
     streams: Vec<Vec<u8>>,
     busy: bool,
     disconnect_at: Option<u64>,
+    flushes: usize,
 }
 
 struct FakeOutput {
@@ -83,6 +84,11 @@ impl Output for FakeOutput {
             self.running_since = Some(Instant::now());
         }
         Ok(frames)
+    }
+
+    fn flush(&mut self) -> Result<(), OutputError> {
+        self.state.lock().unwrap().flushes += 1;
+        Ok(())
     }
 
     fn played_frames(&self) -> u64 {
@@ -292,6 +298,7 @@ fn same_format_tracks_play_gapless_on_one_output() {
     assert_eq!(started_ids(&events), vec![1, 2]);
     let state = harness.state.lock().unwrap();
     assert_eq!(state.opens.len(), 1);
+    assert!(state.flushes > 0);
     let mut expected = first.pcm.clone();
     expected.extend_from_slice(&second.pcm);
     assert_eq!(state.streams[0], expected);

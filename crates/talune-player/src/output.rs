@@ -79,6 +79,7 @@ pub trait Output {
     fn device_name(&self) -> Option<String>;
     fn fallback(&self) -> Option<Fallback>;
     fn write(&mut self, pcm: &[u8]) -> Result<usize, OutputError>;
+    fn flush(&mut self) -> Result<(), OutputError>;
     fn played_frames(&self) -> u64;
     fn pause(&mut self) -> Result<(), OutputError>;
     fn resume(&mut self) -> Result<(), OutputError>;
