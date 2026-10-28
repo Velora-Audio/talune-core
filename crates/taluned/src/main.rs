@@ -1,19 +1,32 @@
-use anyhow::{anyhow, Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::{anyhow, Result};
+#[cfg(windows)]
 use serde::Deserialize;
+#[cfg(windows)]
 use serde_json::{json, Value};
+#[cfg(windows)]
 use std::sync::Arc;
+#[cfg(windows)]
 use talune_api::{token_user_id, Auth, Config, V1Client};
+#[cfg(windows)]
 use talune_library::Library;
+#[cfg(windows)]
 use talune_playback::player::{Event, Player, Snapshot};
+#[cfg(windows)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
+#[cfg(windows)]
 use tokio::sync::Mutex;
 
 #[cfg(windows)]
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
+#[cfg(windows)]
 const PIPE_NAME: &str = r"\\.\pipe\talune";
+#[cfg(windows)]
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 
+#[cfg(windows)]
 #[derive(Debug, Deserialize)]
 struct Request {
     id: Option<u64>,
@@ -22,6 +35,7 @@ struct Request {
     params: Value,
 }
 
+#[cfg(windows)]
 struct Daemon {
     player: Arc<Player>,
     client: V1Client,
@@ -179,6 +193,7 @@ async fn send_line(writer: &Writer, value: &Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 async fn dispatch(daemon: &Daemon, method: &str, params: &Value) -> Result<Value> {
     match method {
         "status" => Ok(snapshot_json(&daemon.player.snapshot())),
@@ -305,6 +320,7 @@ async fn dispatch(daemon: &Daemon, method: &str, params: &Value) -> Result<Value
     }
 }
 
+#[cfg(windows)]
 fn snapshot_json(snapshot: &Snapshot) -> Value {
     json!({
         "status": format!("{:?}", snapshot.status),
@@ -330,6 +346,7 @@ fn snapshot_json(snapshot: &Snapshot) -> Value {
     })
 }
 
+#[cfg(windows)]
 fn event_json(event: &Event) -> Value {
     match event {
         Event::StateChanged(status) => json!({
