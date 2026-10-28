@@ -7,14 +7,9 @@ use talune_api::{BtsManifest, PlaybackInfo, V1Client};
 pub mod cache;
 pub mod dash;
 pub mod queue;
+pub mod resolver;
 
-pub struct Decoded {
-    pub sample_rate: u32,
-    pub channels: u16,
-    pub bits: u16,
-    pub valid_bits: u16,
-    pub pcm: Vec<u8>,
-}
+pub use talune_player::Decoded;
 
 pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<PathBuf> {
     prepare_inner(client, track_id, quality, false).await
