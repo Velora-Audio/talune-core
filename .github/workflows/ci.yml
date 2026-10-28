@@ -14,8 +14,18 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: talune-core
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: talune-core
+      - uses: actions/checkout@v4
+        with:
+          repository: Velora-Audio/talune-protocol
+          path: talune-protocol
+          token: ${{ secrets.TALUNE_REPOS_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
