@@ -1249,16 +1249,14 @@ impl Engine {
                 .map(|fallback| (fallback.code, fallback.message))
         });
         self.fallback_reason = None;
-        if output.mode() != requested {
-            if let Some((code, message)) = fallback {
-                self.fallback_reason = Some(message.clone());
-                self.emit(PlayerEvent::OutputFallback(OutputFallback {
-                    requested_mode: requested.as_str().to_string(),
-                    mode: output.mode().as_str().to_string(),
-                    code: code.to_string(),
-                    message,
-                }));
-            }
+        if let Some((code, message)) = fallback {
+            self.fallback_reason = Some(message.clone());
+            self.emit(PlayerEvent::OutputFallback(OutputFallback {
+                requested_mode: requested.as_str().to_string(),
+                mode: output.mode().as_str().to_string(),
+                code: code.to_string(),
+                message,
+            }));
         }
         self.bit_perfect = output.bit_perfect();
         self.device_id = output.device_id();
