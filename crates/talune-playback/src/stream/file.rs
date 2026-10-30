@@ -98,16 +98,13 @@ impl Source for FileSource {
             .decoder
             .seek_to(frame)
             .map_err(|error| SourceError::Decode(error.to_string()))?;
-        if actual > frame {
-            return Err(SourceError::Decode("seek além do alvo".to_string()));
-        }
+        let mut remaining = residual_frames(actual, frame)?;
         let frame_bytes = self.frame_bytes();
         if frame_bytes == 0 {
             return Err(SourceError::Decode("formato sem frames".to_string()));
         }
         self.pending.clear();
         self.pending_position = 0;
-        let mut remaining = frame - actual;
         while remaining > 0 {
             let Some(chunk) = self
                 .decoder
@@ -141,5 +138,25 @@ impl Source for FileSource {
             .saturating_sub(self.pending_position)
             .checked_div(frame_bytes)
             .unwrap_or(0)
+    }
+}
+
+fn residual_frames(actual: u64, target: u64) -> Result<u64, SourceError> {
+    if actual > target {
+        return Err(SourceError::Decode("seek além do alvo".to_string()));
+    }
+    Ok(target - actual)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seek_residual_frames_reject_a_position_after_the_target() {
+        let error = residual_frames(1_100, 1_000).unwrap_err();
+        assert_eq!(error, SourceError::Decode("seek além do alvo".to_string()));
+        assert_eq!(residual_frames(900, 1_000), Ok(100));
+        assert_eq!(residual_frames(1_000, 1_000), Ok(0));
     }
 }

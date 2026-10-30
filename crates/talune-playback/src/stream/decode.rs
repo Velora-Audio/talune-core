@@ -113,7 +113,7 @@ impl PcmDecoder {
             },
         )?;
         self.decoder.reset();
-        Ok(self.frames_at(seeked.actual_ts).min(frame))
+        Ok(self.frames_at(seeked.actual_ts))
     }
 
     fn frames_at(&self, timestamp: Timestamp) -> u64 {
