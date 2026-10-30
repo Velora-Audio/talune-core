@@ -50,15 +50,7 @@ async fn prepare_inner(
         let mut bytes = Vec::new();
         let urls = std::iter::once(dash.init_url.clone()).chain(dash.segment_urls());
         for url in urls {
-            let chunk = http
-                .get(&url)
-                .send()
-                .await
-                .context("baixar segmento DASH")?
-                .error_for_status()?
-                .bytes()
-                .await
-                .context("ler segmento DASH")?;
+            let chunk = fetch_audio(http, &url, "baixar segmento DASH").await?;
             bytes.extend_from_slice(&chunk);
         }
         (bytes, "m4a")
@@ -66,26 +58,38 @@ async fn prepare_inner(
         let bts = info.bts()?;
         let legacy_token = legacy_token(&bts, allow_legacy)?;
         let url = bts.urls.first().context("manifest sem URL")?.clone();
-        let encrypted = http
-            .get(&url)
-            .send()
-            .await
-            .context("baixar áudio")?
-            .error_for_status()?
-            .bytes()
-            .await
-            .context("ler áudio")?;
+        let encrypted = fetch_audio(http, &url, "baixar áudio").await?;
         let plain = match legacy_token {
             Some(token) => {
                 let key = decryption::derive_old_aes_key(token)?;
                 decryption::decrypt_with_key(&key, &encrypted)
             }
-            None => encrypted.to_vec(),
+            None => encrypted,
         };
         (plain, "flac")
     };
 
     cache::store(track_id, actual_quality, extension, &plain)
+}
+
+async fn fetch_audio(http: &reqwest::Client, url: &str, context: &'static str) -> Result<Vec<u8>> {
+    let response = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| http_error(context, error))?;
+    let response = response
+        .error_for_status()
+        .map_err(|error| http_error(context, error))?;
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| http_error(context, error))?;
+    Ok(bytes.to_vec())
+}
+
+fn http_error(context: &'static str, error: reqwest::Error) -> anyhow::Error {
+    anyhow::Error::new(error.without_url()).context(context)
 }
 
 pub(crate) fn ensure_full_track(info: &PlaybackInfo) -> Result<()> {
@@ -124,8 +128,78 @@ pub fn decode(path: &PathBuf) -> Result<Decoded> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_full_track, legacy_token};
+    use super::{ensure_full_track, fetch_audio, legacy_token};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
     use talune_api::{BtsManifest, PlaybackInfo};
+
+    const SECRET: &str = "buffered-signed-token";
+
+    fn closed_port() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        port
+    }
+
+    fn truncated_server() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = [0u8; 1024];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nContent-Type: audio/mp4\r\n\r\nabc",
+                );
+            }
+        });
+        port
+    }
+
+    fn assert_secret_absent(error: &anyhow::Error) {
+        let top = error.to_string();
+        assert!(!top.contains(SECRET), "{top}");
+        assert!(!top.contains("127.0.0.1"), "{top}");
+        assert!(!top.contains("token="), "{top}");
+        let chain = format!("{error:#}");
+        assert!(!chain.contains(SECRET), "{chain}");
+        assert!(!chain.contains("127.0.0.1"), "{chain}");
+        assert!(!chain.contains("token="), "{chain}");
+        for cause in error.chain() {
+            let text = cause.to_string();
+            assert!(!text.contains(SECRET), "{text}");
+            assert!(!text.contains("127.0.0.1"), "{text}");
+            assert!(!text.contains("token="), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn buffered_download_send_error_strips_the_signed_url() {
+        let url = format!("http://127.0.0.1:{}/seg.m4s?token={SECRET}", closed_port());
+        let raw = crate::stream::http::client()
+            .get(&url)
+            .send()
+            .await
+            .expect_err("send");
+        assert!(raw.to_string().contains(SECRET), "{raw}");
+        let error = fetch_audio(crate::stream::http::client(), &url, "baixar segmento DASH")
+            .await
+            .expect_err("fetch");
+        assert_secret_absent(&error);
+    }
+
+    #[tokio::test]
+    async fn buffered_download_body_error_strips_the_signed_url() {
+        let url = format!(
+            "http://127.0.0.1:{}/seg.m4s?token={SECRET}",
+            truncated_server()
+        );
+        let error = fetch_audio(crate::stream::http::client(), &url, "ler segmento DASH")
+            .await
+            .expect_err("fetch");
+        assert_secret_absent(&error);
+    }
 
     fn info(presentation: Option<&str>) -> PlaybackInfo {
         PlaybackInfo {
