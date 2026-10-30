@@ -132,8 +132,10 @@ O core planeja a fila em `queue.rs`; o engine Windows executa em
 
 | Situação | Comportamento atual |
 | --- | --- |
-| 401/403 na API | `PlaybackError::CredentialRevoked` vira `SourceError::Network("unauthorized")` no refetch |
-| 429 na API ou no segmento | respeita `Retry-After` com teto de 10 s, até 3 tentativas, depois `RateLimited` |
+| 401 na API (`subStatus` `11001..=11003` ou ausente) | `PlaybackError::CredentialRevoked`; o refetch de segmento vira `SourceError::Network("unauthorized")` |
+| 403 na API | `PlaybackError::TierTooLow`, `GeoBlocked` ou `Unavailable`, conforme `subStatus` |
+| 429 em `playbackinfopostpaywall` | `PlaybackError::RateLimited`; respeita `Retry-After` com teto de 10 s, até 3 tentativas |
+| 429 em segmento | `FetchError::RateLimited`; respeita `Retry-After` com teto de 10 s, até 3 tentativas |
 | 404 no segmento | `FetchError::Status { status: 404, segment }`, mensagem sem URL |
 | manifest sem URL | erro `manifest sem URL` |
 | `keyId` ausente + `encryptionKey` presente | baixa cifrado e falha no decode |
