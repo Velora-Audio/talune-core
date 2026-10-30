@@ -129,7 +129,7 @@ mod tests {
     use super::*;
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -149,41 +149,68 @@ mod tests {
         let body = format!(
             r#"{{"trackId":1,"audioQuality":"LOSSLESS","audioMode":"STEREO","assetPresentation":"FULL","manifestMimeType":"application/vnd.tidal.bts","manifest":"{manifest}","licenseUrl":null}}"#
         );
-        let hits = Arc::new(AtomicUsize::new(0));
-        let counter = hits.clone();
+        let tone = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/tone.flac"
+        ))
+        .expect("tone");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = requests.clone();
         tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     break;
                 };
-                counter.fetch_add(1, Ordering::SeqCst);
                 let mut buffer = [0u8; 4096];
-                let _ = socket.read(&mut buffer).await;
+                let read = socket.read(&mut buffer).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                recorded
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(path.clone());
+                let (content_type, body) = if path == "/audio" {
+                    ("audio/flac", tone.as_slice())
+                } else {
+                    ("application/json", body.as_bytes())
+                };
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
                 );
                 let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.write_all(body).await;
             }
         });
 
         let track_id = i64::from(rand::random::<u32>()) + 1_000_000_000;
         let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base");
         let resolver = TidalResolver::new(client, false).with_mode(StreamMode::Streaming);
-        let error = resolver
+        let source = resolver
             .open(track_id, "LOSSLESS")
             .await
-            .err()
-            .expect("BTS não pode abrir em streaming");
+            .expect("BTS deve abrir pelo caminho Buffered");
 
+        assert_eq!(source.format().sample_rate, 44_100);
+        let paths = requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         assert!(
-            hits.load(Ordering::SeqCst) >= 2,
-            "o fallback não pediu playbackinfo de novo"
+            paths
+                .iter()
+                .filter(|path| path.contains("playbackinfopostpaywall"))
+                .count()
+                >= 2,
+            "playbackinfo não foi repetido no fallback: {paths:?}"
         );
         assert!(
-            error.downcast_ref::<StreamUnsupported>().is_none(),
-            "o erro de streaming vazou em vez de cair para Buffered"
+            paths.iter().any(|path| path == "/audio"),
+            "o fallback não baixou o áudio BTS: {paths:?}"
         );
     }
 }
