@@ -27,3 +27,10 @@ Task 20: skipped — `buffering` no protocolo não é necessário para o streami
 Task 21: cancelled — a fase 0 mostrou DASH em LOSSLESS, HI_RES, HIGH e LOW; não houve URL BTS para testar `Range`.
 Task 22: cancelled — depende do BTS por `Range` (Task 21).
 Task 23: blocked — sem máquina Windows/WASAPI para validar exclusive com `Streaming`; o default continua `Buffered` por decisão.
+Final: fixed decode_reader tolerates UnexpectedEof again, reload rejects format changes, seek resets refetch, cleanup_parts runs on open, decoder panic closes the ring, unknown total_frames no longer emits 0 s completed — tests: cargo test → 90 passed.
+Final: minor (deferred): MPD duration-only sem mediaPresentationDuration ainda vira 1 segmento; aceito porque o CDN TIDAL manda a duração.
+Final: minor (deferred): cap de 64 MiB do segmento só é checado depois de `response.bytes()`; o deadline de 30 s limita o dano.
+Final: minor (deferred): FileSource ainda decodifica a faixa inteira no cache hit; o caminho frio é o que importa para o aceite.
+Final: minor (deferred): falta teste de rebuild de seek no StreamSource; FileSource/seek e skip do decoder estão cobertos.
+Final: minor (deferred): PcmRing::pull não tem deadline; cancel/close acorda, mas decoder travado em decode ainda trava o player.
+Final: minor (deferred): seek durante download invalida o `.part` e a faixa deixa de ser cacheada; cache só fecha em reprodução linear.
