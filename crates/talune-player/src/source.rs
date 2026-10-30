@@ -28,6 +28,20 @@ pub enum SourceError {
     Cancelled,
 }
 
+impl std::fmt::Display for SourceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SourceError::Network(message) | SourceError::Decode(message) => {
+                formatter.write_str(message)
+            }
+            SourceError::RateLimited => formatter.write_str("rate limited"),
+            SourceError::Cancelled => formatter.write_str("cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for SourceError {}
+
 pub struct DecodedSource {
     decoded: Arc<Decoded>,
     cursor: usize,
