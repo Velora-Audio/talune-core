@@ -101,16 +101,49 @@ fn retry_delay(seconds: Option<u64>) -> std::time::Duration {
     std::time::Duration::from_secs(seconds.unwrap_or(1).min(MAX_RETRY_AFTER_SECS))
 }
 
+fn normalize_base(base: &str) -> Result<String> {
+    let parsed = url::Url::parse(base).map_err(|error| anyhow!("base url inválida: {error}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(anyhow!("base url inválida: userinfo"));
+    }
+    if parsed.query().is_some() {
+        return Err(anyhow!("base url inválida: query"));
+    }
+    if parsed.fragment().is_some() {
+        return Err(anyhow!("base url inválida: fragmento"));
+    }
+    match parsed.scheme() {
+        "https" => {}
+        "http" if is_loopback(&parsed) => {}
+        _ => return Err(anyhow!("base url inválida: esquema")),
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+fn is_loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(address)) => address == std::net::Ipv4Addr::LOCALHOST,
+        Some(url::Host::Ipv6(address)) => address == std::net::Ipv6Addr::LOCALHOST,
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
 impl V1Client {
     pub fn new(token: String, country: impl Into<String>) -> Self {
-        Self::with_base_url(token, country, API_BASE)
+        Self::build(token, country, API_BASE)
     }
 
     pub fn with_base_url(
         token: String,
         country: impl Into<String>,
-        base: impl Into<String>,
-    ) -> Self {
+        base: impl AsRef<str>,
+    ) -> Result<Self> {
+        let base = normalize_base(base.as_ref())?;
+        Ok(Self::build(token, country, base))
+    }
+
+    fn build(token: String, country: impl Into<String>, base: impl Into<String>) -> Self {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .connect_timeout(std::time::Duration::from_secs(10))
@@ -360,8 +393,8 @@ impl V1Client {
         quality: &str,
     ) -> std::result::Result<PlaybackInfo, PlaybackError> {
         let url = format!("{}/tracks/{id}/playbackinfopostpaywall", self.base);
-        let mut last_retry_after = None;
-        for attempt in 0..MAX_PLAYBACK_ATTEMPTS {
+        let mut attempt = 0usize;
+        loop {
             let response = self
                 .http
                 .get(&url)
@@ -384,8 +417,8 @@ impl V1Client {
                 .await
                 .map_err(|error| PlaybackError::Other(anyhow::Error::new(error.without_url())))?;
             if status == 429 {
-                last_retry_after = retry_after;
                 if attempt + 1 < MAX_PLAYBACK_ATTEMPTS {
+                    attempt += 1;
                     tokio::time::sleep(retry_delay(retry_after)).await;
                     continue;
                 }
@@ -410,7 +443,6 @@ impl V1Client {
             }
             return Ok(info);
         }
-        Err(PlaybackError::RateLimited(last_retry_after))
     }
 
     async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
@@ -521,12 +553,66 @@ mod tests {
         assert_eq!(retry_delay(Some(3_600)), std::time::Duration::from_secs(10));
     }
 
+    #[test]
+    fn base_url_requires_https_off_loopback() {
+        assert!(
+            V1Client::with_base_url("token".to_string(), "BR", "https://api.example.com/v1")
+                .is_ok()
+        );
+        assert!(
+            V1Client::with_base_url("token".to_string(), "BR", "http://api.example.com/v1")
+                .is_err()
+        );
+        assert!(
+            V1Client::with_base_url("token".to_string(), "BR", "ftp://api.example.com/v1").is_err()
+        );
+    }
+
+    #[test]
+    fn base_url_allows_loopback_http() {
+        for base in [
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+            "http://localhost:8080",
+        ] {
+            assert!(
+                V1Client::with_base_url("token".to_string(), "BR", base).is_ok(),
+                "{base}"
+            );
+        }
+    }
+
+    #[test]
+    fn base_url_rejects_userinfo_query_and_fragment() {
+        for base in [
+            "https://user:pass@api.example.com/v1",
+            "https://api.example.com/v1?token=x",
+            "https://api.example.com/v1#frag",
+        ] {
+            assert!(V1Client::with_base_url("token".to_string(), "BR", base).is_err());
+        }
+    }
+
+    #[test]
+    fn base_url_strips_trailing_slashes() {
+        let client =
+            V1Client::with_base_url("token".to_string(), "BR", "https://api.example.com/v1///")
+                .expect("base url");
+        assert_eq!(client.base, "https://api.example.com/v1");
+    }
+
+    #[test]
+    fn new_keeps_the_default_base() {
+        let client = V1Client::new("token".to_string(), "BR");
+        assert_eq!(client.base, API_BASE);
+    }
+
     #[tokio::test]
     async fn playback_info_retries_a_rate_limit() {
         let limited = response("429 Too Many Requests", "Retry-After: 0\r\n", "");
         let ok = response("200 OK", "Content-Type: application/json\r\n", "{}");
         let (base, hits) = server(&[&limited, &ok]);
-        let client = V1Client::with_base_url("token".to_string(), "BR", base);
+        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base url");
         client
             .playback_info(1, "LOSSLESS")
             .await
@@ -538,7 +624,7 @@ mod tests {
     async fn playback_info_reports_a_persistent_rate_limit() {
         let limited = response("429 Too Many Requests", "Retry-After: 0\r\n", "");
         let (base, hits) = server(&[&limited, &limited, &limited]);
-        let client = V1Client::with_base_url("token".to_string(), "BR", base);
+        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base url");
         let error = client
             .playback_info(1, "LOSSLESS")
             .await

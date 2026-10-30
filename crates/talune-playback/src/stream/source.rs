@@ -847,7 +847,8 @@ mod tests {
             "token-secreto".to_string(),
             "BR",
             format!("http://127.0.0.1:{port}"),
-        );
+        )
+        .expect("base url");
         let (init, first) = fixture();
         let error = match reload_plan(
             client,
@@ -895,7 +896,8 @@ mod tests {
             "token-secreto".to_string(),
             "BR",
             format!("http://127.0.0.1:{port}"),
-        );
+        )
+        .expect("base url");
         *inner.error_slot.lock().expect("slot") = Some(FetchError::Expired);
         assert!(inner.begin_reload());
         assert!(!inner.begin_reload(), "refetch duplicado");
