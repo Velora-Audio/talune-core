@@ -74,7 +74,10 @@ impl PcmDecoder {
             format,
             decoder,
             track_id: track.id,
-            time_base: track.time_base.unwrap_or_default(),
+            time_base: track
+                .time_base
+                .or_else(|| TimeBase::try_new(1, sample_rate.max(1)))
+                .unwrap_or_default(),
             audio: AudioFormat {
                 sample_rate,
                 channels,
