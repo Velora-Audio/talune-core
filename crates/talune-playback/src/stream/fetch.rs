@@ -8,6 +8,9 @@ use tokio::task::JoinHandle;
 
 const MAX_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FETCH_ATTEMPTS: usize = 3;
+const NETWORK_RETRY_WINDOW: Duration = Duration::from_secs(10);
+const NETWORK_BACKOFF_BASE: Duration = Duration::from_millis(250);
+const NETWORK_BACKOFF_MAX: Duration = Duration::from_secs(2);
 const SEGMENT_DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
@@ -173,18 +176,20 @@ async fn fetch_with_retry(
     cancel: &AtomicBool,
     segment: Option<usize>,
 ) -> Result<Vec<u8>, FetchError> {
-    let mut last = FetchError::Network("sem tentativa".to_string());
-    for attempt in 0..MAX_FETCH_ATTEMPTS {
+    let deadline = tokio::time::Instant::now() + NETWORK_RETRY_WINDOW;
+    let mut network_attempt = 0u32;
+    let mut rate_attempts = 0usize;
+    loop {
         if cancel.load(Ordering::SeqCst) {
             return Err(FetchError::Cancelled);
         }
         match fetch_once(url, segment).await {
             Ok(bytes) => return Ok(bytes),
             Err(FetchError::RateLimited(seconds)) => {
-                if attempt + 1 == MAX_FETCH_ATTEMPTS {
+                if rate_attempts + 1 == MAX_FETCH_ATTEMPTS {
                     return Err(FetchError::RateLimited(seconds));
                 }
-                last = FetchError::RateLimited(seconds);
+                rate_attempts += 1;
                 let wait = seconds.unwrap_or(1).min(10);
                 tokio::time::sleep(Duration::from_secs(wait)).await;
             }
@@ -198,15 +203,21 @@ async fn fetch_with_retry(
                         }
                 ) =>
             {
-                last = error;
-                let backoff = 250u64 << attempt;
-                let jitter = rand::random::<u64>() % 50;
-                tokio::time::sleep(Duration::from_millis(backoff + jitter)).await;
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    return Err(error);
+                }
+                let backoff = NETWORK_BACKOFF_BASE
+                    .saturating_mul(1u32 << network_attempt.min(16))
+                    .min(NETWORK_BACKOFF_MAX);
+                let jitter = Duration::from_millis(rand::random::<u64>() % 50);
+                let wait = (backoff + jitter).min(deadline - now);
+                tokio::time::sleep(wait).await;
+                network_attempt = network_attempt.saturating_add(1);
             }
             Err(error) => return Err(error),
         }
     }
-    Err(last)
 }
 
 async fn fetch_once(url: &str, segment: Option<usize>) -> Result<Vec<u8>, FetchError> {
@@ -309,6 +320,28 @@ mod tests {
         port
     }
 
+    fn cutting_server(cut: Duration) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            let until = std::time::Instant::now() + cut;
+            loop {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                if std::time::Instant::now() < until {
+                    drop(stream);
+                    continue;
+                }
+                let mut buffer = [0u8; 1024];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(response("200 OK", "", "ok").as_bytes());
+                break;
+            }
+        });
+        port
+    }
+
     #[tokio::test]
     async fn send_error_strips_the_signed_query() {
         let url = format!("http://127.0.0.1:{}/seg.m4s?token={SECRET}", closed_port());
@@ -393,5 +426,20 @@ mod tests {
             .expect_err("still limited");
         assert_eq!(error, FetchError::RateLimited(Some(0)));
         assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn network_retry_survives_a_multi_second_cut() {
+        let url = format!(
+            "http://127.0.0.1:{}/seg.m4s?token={SECRET}",
+            cutting_server(Duration::from_millis(2_500))
+        );
+        let started = std::time::Instant::now();
+        let bytes = fetch_with_retry(&url, &AtomicBool::new(false), Some(0))
+            .await
+            .expect("recovery after the cut");
+        let elapsed = started.elapsed();
+        assert_eq!(bytes, b"ok");
+        assert!(elapsed < NETWORK_RETRY_WINDOW, "{elapsed:?}");
     }
 }
