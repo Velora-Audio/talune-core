@@ -24,7 +24,9 @@ Data: 2026-10-28. Fase: core portátil; engine Windows e CoreAudio fora do core;
 ## Bloqueios
 
 - **Access tier**: app de desenvolvedor recebe preview de 30 s. v1 exige
-  `r_usr`, internal-only.
+  `r_usr`, internal-only. Estrutura de candidatos e rotação definida em
+  [specs/credentials.md](specs/credentials.md) e ADR 0008; seleção ainda não
+  implementada.
 - **Modo legado**: token expira em ~4 h e não tem refresh.
 - **Áudio**: download completo, decode em RAM, sem ring buffer.
 - **HE-AAC**: `LOW` não tem SBR no Symphonia; não prometer áudio correto.
@@ -41,6 +43,7 @@ Data: 2026-10-28. Fase: core portátil; engine Windows e CoreAudio fora do core;
 - Gapless sem sleep de drain.
 - Volume de hardware e release device explícito.
 - Streaming por range.
+- Implementar `credential.rs`, seleção por candidato e medição de teto.
 
 ## Critério para a primeira UI
 
