@@ -1,8 +1,10 @@
+use crate::auth::TokenSource;
 use crate::manifest::PlaybackInfo;
 use crate::search::{SearchResults, Suggestion};
 use anyhow::{anyhow, Context, Result};
 use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde_json::Value;
+use std::sync::{Arc, RwLock};
 
 const API_BASE: &str = "https://api.tidal.com/v1";
 const MAX_PLAYBACK_ATTEMPTS: usize = 3;
@@ -72,7 +74,8 @@ pub struct MixSummary {
 #[derive(Clone)]
 pub struct V1Client {
     http: reqwest::Client,
-    token: String,
+    token: Arc<RwLock<String>>,
+    source: Option<Arc<dyn TokenSource>>,
     country: String,
     base: String,
 }
@@ -151,9 +154,42 @@ impl V1Client {
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             http,
-            token,
+            token: Arc::new(RwLock::new(token)),
+            source: None,
             country: country.into(),
             base: base.into(),
+        }
+    }
+
+    pub fn with_token_source(mut self, source: Arc<dyn TokenSource>) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    fn current_token(&self) -> String {
+        self.token
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn store_token(&self, token: String) {
+        *self
+            .token
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = token;
+    }
+
+    async fn refresh_token(&self) -> bool {
+        let Some(source) = self.source.clone() else {
+            return false;
+        };
+        match source.refresh().await {
+            Ok(token) => {
+                self.store_token(token);
+                true
+            }
+            Err(_) => false,
         }
     }
 
@@ -394,6 +430,7 @@ impl V1Client {
     ) -> std::result::Result<PlaybackInfo, PlaybackError> {
         let url = format!("{}/tracks/{id}/playbackinfopostpaywall", self.base);
         let mut attempt = 0usize;
+        let mut refreshed = false;
         loop {
             let response = self
                 .http
@@ -404,7 +441,7 @@ impl V1Client {
                     ("assetpresentation", "FULL"),
                     ("countryCode", self.country.as_str()),
                 ])
-                .header(AUTHORIZATION, format!("Bearer {}", self.token))
+                .header(AUTHORIZATION, format!("Bearer {}", self.current_token()))
                 .header(ACCEPT, "application/json")
                 .header(USER_AGENT, "Talune/0.1")
                 .send()
@@ -423,6 +460,10 @@ impl V1Client {
                     continue;
                 }
                 return Err(PlaybackError::RateLimited(retry_after));
+            }
+            if status == 401 && !refreshed && self.refresh_token().await {
+                refreshed = true;
+                continue;
             }
             if !(200..300).contains(&status) {
                 return Err(
@@ -447,32 +488,42 @@ impl V1Client {
 
     async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
         let url = format!("{}/{path}", self.base);
-        let response = self
-            .http
-            .get(&url)
-            .query(query)
-            .header(AUTHORIZATION, format!("Bearer {}", self.token))
-            .header(ACCEPT, "application/json")
-            .header(USER_AGENT, "Talune/0.1 (Windows)")
-            .send()
-            .await
-            .with_context(|| format!("GET {url}"))?;
-        let status = response.status();
-        let text = response.text().await.context("ler resposta")?;
-        if !status.is_success() {
-            return Err(anyhow!("{status} em {url}: {text}"));
+        let mut refreshed = false;
+        loop {
+            let response = self
+                .http
+                .get(&url)
+                .query(query)
+                .header(AUTHORIZATION, format!("Bearer {}", self.current_token()))
+                .header(ACCEPT, "application/json")
+                .header(USER_AGENT, "Talune/0.1 (Windows)")
+                .send()
+                .await
+                .with_context(|| format!("GET {url}"))?;
+            let status = response.status();
+            let text = response.text().await.context("ler resposta")?;
+            if status.as_u16() == 401 && !refreshed && self.refresh_token().await {
+                refreshed = true;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(anyhow!("{status} em {url}: {text}"));
+            }
+            return serde_json::from_str(&text).context("parse JSON");
         }
-        serde_json::from_str(&text).context("parse JSON")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::TokenSource;
+    use std::future::Future;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     fn response(status: &str, headers: &str, body: &str) -> String {
         format!(
@@ -634,5 +685,216 @@ mod tests {
         assert!(!text.contains("127.0.0.1"), "{text}");
         assert!(!text.contains("http"), "{text}");
         assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    fn recording_server(responses: &[&str]) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+        let responses: Vec<String> = responses.iter().map(|value| (*value).to_string()).collect();
+        std::thread::spawn(move || {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                recorded
+                    .lock()
+                    .expect("requests")
+                    .push(String::from_utf8_lossy(&buffer[..read]).to_string());
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (base, requests)
+    }
+
+    fn unauthorized() -> String {
+        response(
+            "401 Unauthorized",
+            "Content-Type: application/json\r\n",
+            r#"{"subStatus":11003}"#,
+        )
+    }
+
+    fn ok_json(body: &str) -> String {
+        response("200 OK", "Content-Type: application/json\r\n", body)
+    }
+
+    struct MockTokenSource {
+        refreshes: AtomicUsize,
+    }
+
+    impl MockTokenSource {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                refreshes: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    impl TokenSource for MockTokenSource {
+        fn access_token(&self) -> String {
+            "old-token".to_string()
+        }
+
+        fn refresh(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>> {
+            self.refreshes.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok("new-token".to_string()) })
+        }
+    }
+
+    struct FailingTokenSource;
+
+    impl TokenSource for FailingTokenSource {
+        fn access_token(&self) -> String {
+            "old-token".to_string()
+        }
+
+        fn refresh(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>> {
+            Box::pin(async { Err(anyhow!("refresh recusado")) })
+        }
+    }
+
+    fn used_old_token(request: &str) -> bool {
+        request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer old-token")
+    }
+
+    fn used_new_token(request: &str) -> bool {
+        request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer new-token")
+    }
+
+    #[tokio::test]
+    async fn playback_info_refreshes_once_on_unauthorized() {
+        let (base, requests) = recording_server(&[&unauthorized(), &ok_json("{}")]);
+        let source = MockTokenSource::new();
+        let client = V1Client::with_base_url("old-token".to_string(), "BR", base)
+            .expect("base url")
+            .with_token_source(source.clone());
+        client
+            .playback_info(1, "LOSSLESS")
+            .await
+            .expect("retry succeeded");
+        let requests = requests.lock().expect("requests");
+        assert_eq!(requests.len(), 2);
+        assert!(used_old_token(&requests[0]), "{}", requests[0]);
+        assert!(used_new_token(&requests[1]), "{}", requests[1]);
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn playback_info_refreshes_only_once_on_persistent_unauthorized() {
+        let (base, requests) = recording_server(&[&unauthorized(), &unauthorized()]);
+        let source = MockTokenSource::new();
+        let client = V1Client::with_base_url("old-token".to_string(), "BR", base)
+            .expect("base url")
+            .with_token_source(source.clone());
+        let error = client
+            .playback_info(1, "LOSSLESS")
+            .await
+            .expect_err("still unauthorized");
+        assert!(matches!(&error, PlaybackError::CredentialRevoked));
+        let text = error.to_string();
+        assert!(!text.contains("old-token"), "{text}");
+        assert!(!text.contains("new-token"), "{text}");
+        assert!(!text.contains("authorization"), "{text}");
+        let requests = requests.lock().expect("requests");
+        assert_eq!(requests.len(), 2);
+        assert!(used_new_token(&requests[1]), "{}", requests[1]);
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn get_json_refreshes_once_on_unauthorized() {
+        let (base, requests) = recording_server(&[&unauthorized(), &ok_json(r#"{"ok":true}"#)]);
+        let source = MockTokenSource::new();
+        let client = V1Client::with_base_url("old-token".to_string(), "BR", base)
+            .expect("base url")
+            .with_token_source(source.clone());
+        let value = client
+            .get_json("tracks/1", &[])
+            .await
+            .expect("retry succeeded");
+        assert_eq!(value["ok"], true);
+        let requests = requests.lock().expect("requests");
+        assert_eq!(requests.len(), 2);
+        assert!(used_old_token(&requests[0]), "{}", requests[0]);
+        assert!(used_new_token(&requests[1]), "{}", requests[1]);
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn get_json_refreshes_only_once_on_persistent_unauthorized() {
+        let (base, requests) = recording_server(&[&unauthorized(), &unauthorized()]);
+        let source = MockTokenSource::new();
+        let client = V1Client::with_base_url("old-token".to_string(), "BR", base)
+            .expect("base url")
+            .with_token_source(source.clone());
+        let error = client
+            .get_json("tracks/1", &[])
+            .await
+            .expect_err("still unauthorized");
+        let text = format!("{error:#}");
+        assert!(text.contains("401"), "{text}");
+        assert!(!text.contains("old-token"), "{text}");
+        assert!(!text.contains("new-token"), "{text}");
+        assert!(!text.contains("authorization"), "{text}");
+        assert!(!text.contains("bearer"), "{text}");
+        let requests = requests.lock().expect("requests");
+        assert_eq!(requests.len(), 2);
+        assert!(used_new_token(&requests[1]), "{}", requests[1]);
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn unauthorized_without_a_source_is_not_retried() {
+        let (base, requests) = recording_server(&[&unauthorized()]);
+        let client =
+            V1Client::with_base_url("old-token".to_string(), "BR", base).expect("base url");
+        let error = client
+            .playback_info(1, "LOSSLESS")
+            .await
+            .expect_err("unauthorized");
+        assert!(matches!(&error, PlaybackError::CredentialRevoked));
+        assert_eq!(requests.lock().expect("requests").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_returns_the_current_error_without_retrying() {
+        let (base, requests) = recording_server(&[&unauthorized()]);
+        let client = V1Client::with_base_url("old-token".to_string(), "BR", base)
+            .expect("base url")
+            .with_token_source(Arc::new(FailingTokenSource));
+        let error = client
+            .playback_info(1, "LOSSLESS")
+            .await
+            .expect_err("unauthorized");
+        assert!(matches!(&error, PlaybackError::CredentialRevoked));
+        let text = error.to_string();
+        assert!(!text.contains("recusado"), "{text}");
+        assert_eq!(requests.lock().expect("requests").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn clones_share_the_refreshed_token() {
+        let (base, requests) = recording_server(&[&unauthorized(), &ok_json("{}")]);
+        let source = MockTokenSource::new();
+        let client = V1Client::with_base_url("old-token".to_string(), "BR", base)
+            .expect("base url")
+            .with_token_source(source.clone());
+        let clone = client.clone();
+        clone
+            .playback_info(1, "LOSSLESS")
+            .await
+            .expect("retry succeeded");
+        assert_eq!(requests.lock().expect("requests").len(), 2);
+        assert_eq!(client.current_token(), "new-token");
+        assert_eq!(source.access_token(), "old-token");
     }
 }

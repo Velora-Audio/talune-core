@@ -8,8 +8,10 @@ use rand::Rng;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use socket2::{Domain, Protocol, Socket, Type};
+use std::future::Future;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::{Host, Url};
@@ -19,6 +21,11 @@ const TOKEN_URL: &str = "https://auth.tidal.com/v1/oauth2/token";
 const API_BASE: &str = "https://api.tidal.com/v1";
 const DEVICE_URL: &str = "https://auth.tidal.com/v1/oauth2/device_authorization";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+pub trait TokenSource: Send + Sync {
+    fn access_token(&self) -> String;
+    fn refresh(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>>;
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

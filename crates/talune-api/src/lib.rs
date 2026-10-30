@@ -13,6 +13,7 @@ pub mod v2;
 
 pub use auth::token_user_id;
 pub use auth::Auth;
+pub use auth::TokenSource;
 pub use config::Config;
 pub use credential::{Candidates, Credential, Flow};
 pub use manifest::{BtsManifest, PlaybackInfo};
