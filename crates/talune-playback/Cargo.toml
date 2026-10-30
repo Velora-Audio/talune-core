@@ -15,3 +15,6 @@ symphonia = { version = "0.6.1", default-features = false, features = ["flac", "
 talune-api = { path = "../talune-api" }
 talune-player = { path = "../talune-player" }
 tokio.workspace = true
+
+[dev-dependencies]
+base64.workspace = true

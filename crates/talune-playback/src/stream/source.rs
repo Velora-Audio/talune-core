@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle as ThreadHandle;
 use std::time::Duration;
-use talune_api::{PlaybackError, V1Client};
+use talune_api::{PlaybackError, PlaybackInfo, V1Client};
 use talune_player::{AudioFormat, Pull, Source, SourceError};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
@@ -30,6 +30,14 @@ struct StreamSetup {
     track_id: i64,
     plan: FetchPlan,
     init: Vec<u8>,
+    format: AudioFormat,
+    total_frames: Option<u64>,
+}
+
+struct StreamPrepared {
+    plan: FetchPlan,
+    init: Vec<u8>,
+    first: Vec<u8>,
     format: AudioFormat,
     total_frames: Option<u64>,
 }
@@ -85,59 +93,44 @@ impl StreamSource {
             return Self::from_file(&path);
         }
 
-        let info = client.playback_info(track_id, quality).await?;
-        ensure_full_track(&info)?;
-        let actual_quality = info.audio_quality.as_deref().unwrap_or(quality);
-        if actual_quality != quality {
-            if let Some(path) = cache::find(track_id, actual_quality)? {
-                return Self::from_file(&path);
+        let mut refetched = false;
+        let mut expected_format = None;
+        let (actual_quality, prepared) = loop {
+            let info = client.playback_info(track_id, quality).await?;
+            ensure_full_track(&info)?;
+            let actual_quality = info.audio_quality.as_deref().unwrap_or(quality).to_string();
+            if actual_quality != quality {
+                if let Some(path) = cache::find(track_id, &actual_quality)? {
+                    return Self::from_file(&path);
+                }
             }
-        }
-        if legacy {
-            return Err(StreamUnsupported("modo legado".to_string()).into());
-        }
-        if !info.is_dash() {
-            return Err(StreamUnsupported("manifesto não é DASH".to_string()).into());
-        }
-        let xml = String::from_utf8(info.manifest_bytes()?).map_err(anyhow::Error::from)?;
-        let dash = DashManifest::parse(&xml)?;
-        let is_flac = dash
-            .codecs
-            .as_deref()
-            .map(|codecs| codecs.to_ascii_lowercase().contains("flac"))
-            .unwrap_or(false);
-        if !is_flac {
-            return Err(StreamUnsupported("codec não é FLAC".to_string()).into());
-        }
-        let urls = dash.segment_urls();
-        if urls.is_empty() {
-            return Err(anyhow!("MPD sem segmentos"));
-        }
-        let starts = dash.segment_starts();
-        let total_seconds = dash.total_seconds();
-        let init = fetch_bytes(&dash.init_url).await?;
-        let first = fetch_bytes(&urls[0]).await?;
+            if legacy {
+                return Err(StreamUnsupported("modo legado".to_string()).into());
+            }
+            match prepare_stream(&info, &actual_quality, &mut expected_format).await {
+                Ok(prepared) => break (actual_quality, prepared),
+                Err(error) if !refetched && should_refetch(&error) => {
+                    refetched = true;
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let StreamPrepared {
+            plan,
+            init,
+            first,
+            format,
+            total_frames,
+        } = prepared;
         let mut prefix = init.clone();
         prefix.extend_from_slice(&first);
-        let probe = PcmDecoder::open(Cursor::new(prefix.clone()), Some("mp4"))?;
-        let format = probe.format();
-        drop(probe);
-        let total_frames =
-            total_seconds.map(|seconds| (seconds * f64::from(format.sample_rate)) as u64);
-        let writer = PartWriter::new(track_id, actual_quality, urls.len() + 1)
+        let writer = PartWriter::new(track_id, &actual_quality, plan.segment_urls.len() + 1)
             .ok()
             .map(|mut writer| {
                 let _ = writer.append(&init);
                 let _ = writer.append(&first);
                 Arc::new(Mutex::new(Some(writer)))
             });
-        let plan = FetchPlan {
-            init_url: dash.init_url,
-            segment_urls: urls,
-            segment_starts: starts,
-            total_seconds,
-            actual_quality: actual_quality.to_string(),
-        };
         let runtime = Handle::current();
         let mut inner = StreamInner::new(
             runtime,
@@ -542,6 +535,76 @@ impl std::fmt::Display for StreamUnsupported {
 
 impl std::error::Error for StreamUnsupported {}
 
+async fn prepare_stream(
+    info: &PlaybackInfo,
+    actual_quality: &str,
+    expected_format: &mut Option<AudioFormat>,
+) -> Result<StreamPrepared> {
+    if !info.is_dash() {
+        return Err(StreamUnsupported("manifesto não é DASH".to_string()).into());
+    }
+    let xml = String::from_utf8(info.manifest_bytes()?).map_err(anyhow::Error::from)?;
+    let dash = DashManifest::parse(&xml)?;
+    let is_flac = dash
+        .codecs
+        .as_deref()
+        .map(|codecs| codecs.to_ascii_lowercase().contains("flac"))
+        .unwrap_or(false);
+    if !is_flac {
+        return Err(StreamUnsupported("codec não é FLAC".to_string()).into());
+    }
+    let urls = dash.segment_urls();
+    if urls.is_empty() {
+        return Err(anyhow!("MPD sem segmentos"));
+    }
+    let starts = dash.segment_starts();
+    let total_seconds = dash.total_seconds();
+    let init = fetch_bytes(&dash.init_url).await?;
+    if let Ok(init_format) = probe_format(init.clone()) {
+        set_or_require_format(expected_format, init_format)?;
+    }
+    let first = fetch_bytes(&urls[0]).await?;
+    let mut prefix = init.clone();
+    prefix.extend_from_slice(&first);
+    let format = probe_format(prefix)?;
+    set_or_require_format(expected_format, format)?;
+    let total_frames =
+        total_seconds.map(|seconds| (seconds * f64::from(format.sample_rate)) as u64);
+    Ok(StreamPrepared {
+        plan: FetchPlan {
+            init_url: dash.init_url,
+            segment_urls: urls,
+            segment_starts: starts,
+            total_seconds,
+            actual_quality: actual_quality.to_string(),
+        },
+        init,
+        first,
+        format,
+        total_frames,
+    })
+}
+
+fn should_refetch(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<FetchError>(),
+        Some(FetchError::Expired | FetchError::Status { status: 404, .. } | FetchError::Network(_))
+    )
+}
+
+fn set_or_require_format(
+    expected: &mut Option<AudioFormat>,
+    actual: AudioFormat,
+) -> Result<(), SourceError> {
+    match *expected {
+        Some(expected) => require_same_format(actual, expected),
+        None => {
+            *expected = Some(actual);
+            Ok(())
+        }
+    }
+}
+
 async fn reload_plan(
     client: V1Client,
     track_id: i64,
@@ -928,5 +991,177 @@ mod tests {
             Some(SourceError::Network("unauthorized".to_string()))
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    struct DashServer {
+        port: u16,
+        info_hits: Arc<AtomicUsize>,
+        init_hits: Arc<AtomicUsize>,
+        segment_hits: Arc<AtomicUsize>,
+    }
+
+    fn http_response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+        let mut response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        response
+    }
+
+    fn dash_server(track_id: i64, expire_init: bool, expire_segment: bool) -> DashServer {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let (init, first) = fixture();
+        let xml = format!(
+            r#"<MPD mediaPresentationDuration="PT2S"><Period><AdaptationSet><Representation codecs="flac"><SegmentTemplate initialization="http://127.0.0.1:{port}/init.mp4" media="http://127.0.0.1:{port}/$Number$.m4s" timescale="1"><SegmentTimeline><S d="2"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+        );
+        let manifest = STANDARD.encode(xml.as_bytes());
+        let body = format!(
+            r#"{{"trackId":{track_id},"audioQuality":"LOSSLESS","manifestMimeType":"application/dash+xml","manifest":"{manifest}"}}"#
+        );
+        let info_hits = Arc::new(AtomicUsize::new(0));
+        let init_hits = Arc::new(AtomicUsize::new(0));
+        let segment_hits = Arc::new(AtomicUsize::new(0));
+        let info_counter = info_hits.clone();
+        let init_counter = init_hits.clone();
+        let segment_counter = segment_hits.clone();
+        std::thread::spawn(move || loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buffer = [0u8; 8192];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let target = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let response = if target.contains("playbackinfopostpaywall") {
+                info_counter.fetch_add(1, Ordering::SeqCst);
+                http_response("200 OK", "application/json", body.as_bytes())
+            } else if target.starts_with("/init.mp4") {
+                let hit = init_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                if expire_init && hit == 1 {
+                    http_response("403 Forbidden", "text/plain", b"")
+                } else {
+                    http_response("200 OK", "audio/mp4", &init)
+                }
+            } else if target.starts_with("/1.m4s") {
+                let hit = segment_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                if expire_segment && hit == 1 {
+                    http_response("403 Forbidden", "text/plain", b"")
+                } else {
+                    http_response("200 OK", "audio/mp4", &first)
+                }
+            } else {
+                http_response("404 Not Found", "text/plain", b"")
+            };
+            let _ = stream.write_all(&response);
+        });
+        DashServer {
+            port,
+            info_hits,
+            init_hits,
+            segment_hits,
+        }
+    }
+
+    fn clear_cache(track_id: i64) {
+        if let Ok(Some(path)) = crate::cache::find(track_id, "LOSSLESS") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    fn loopback_client(port: u16) -> V1Client {
+        V1Client::with_base_url(
+            "token-secreto".to_string(),
+            "BR",
+            format!("http://127.0.0.1:{port}"),
+        )
+        .expect("base url")
+    }
+
+    async fn open_and_pull(server: &DashServer, track_id: i64) -> usize {
+        let mut source =
+            StreamSource::open(loopback_client(server.port), track_id, "LOSSLESS", false)
+                .await
+                .expect("open");
+        let (init, first) = fixture();
+        let format = fixture_format(&init, &first);
+        let frame_bytes = usize::from(format.channels) * usize::from(format.bits / 8);
+        let mut out = vec![0u8; 65_536];
+        let frames = pull_some(&mut source, &mut out, frame_bytes);
+        drop(source);
+        frames
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn initial_init_expiry_refetches_before_playback() {
+        let track_id = 9_200_001;
+        clear_cache(track_id);
+        let server = dash_server(track_id, true, false);
+        let frames = open_and_pull(&server, track_id).await;
+        assert!(frames > 0);
+        assert_eq!(server.info_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(server.init_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(server.segment_hits.load(Ordering::SeqCst), 1);
+        clear_cache(track_id);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn initial_segment_expiry_refetches_before_playback() {
+        let track_id = 9_200_002;
+        clear_cache(track_id);
+        let server = dash_server(track_id, false, true);
+        let frames = open_and_pull(&server, track_id).await;
+        assert!(frames > 0);
+        assert_eq!(server.info_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(server.init_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(server.segment_hits.load(Ordering::SeqCst), 2);
+        clear_cache(track_id);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn initial_expiry_refetches_only_once() {
+        let track_id = 9_200_003;
+        clear_cache(track_id);
+        let server = dash_server(track_id, true, true);
+        let error = StreamSource::open(loopback_client(server.port), track_id, "LOSSLESS", false)
+            .await
+            .err()
+            .expect("erro");
+        let text = error.to_string();
+        assert!(text.contains("expirada"), "{text}");
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert_eq!(server.info_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(server.init_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(server.segment_hits.load(Ordering::SeqCst), 1);
+        clear_cache(track_id);
+    }
+
+    #[test]
+    fn refetch_covers_expiry_missing_and_network() {
+        assert!(should_refetch(&anyhow::Error::new(FetchError::Expired)));
+        assert!(should_refetch(&anyhow::Error::new(FetchError::Status {
+            status: 404,
+            segment: None,
+        })));
+        assert!(should_refetch(&anyhow::Error::new(FetchError::Network(
+            "reset".to_string()
+        ))));
+        assert!(!should_refetch(&anyhow::Error::new(FetchError::Status {
+            status: 500,
+            segment: None,
+        })));
+        assert!(!should_refetch(&anyhow::Error::new(
+            FetchError::RateLimited(Some(1))
+        )));
+        assert!(!should_refetch(&anyhow!("outro")));
     }
 }
