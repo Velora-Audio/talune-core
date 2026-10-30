@@ -213,4 +213,51 @@ mod tests {
             "o fallback não baixou o áudio BTS: {paths:?}"
         );
     }
+
+    #[tokio::test]
+    async fn ceiling_caps_the_requested_quality() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let seen = Arc::new(Mutex::new(String::new()));
+        let captured = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buffer = [0u8; 4096];
+                let read = socket.read(&mut buffer).await.unwrap_or(0);
+                let line = String::from_utf8_lossy(&buffer[..read])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                *captured
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = line;
+                let body = r#"{"subStatus":4005}"#;
+                let response = format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let track_id = i64::from(rand::random::<u32>()) + 1_000_000_000;
+        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base");
+        let ceiling = Ceiling::new(talune_api::parse_quality("LOSSLESS"));
+        let resolver = TidalResolver::new(client, false).with_ceiling(ceiling);
+        let _ = resolver.load(track_id, "HI_RES_LOSSLESS").await;
+
+        let line = seen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert!(
+            line.contains("audioquality=LOSSLESS"),
+            "qualidade pedida não foi limitada pelo teto: {line}"
+        );
+    }
 }
