@@ -1388,7 +1388,7 @@ git commit -m "feat(api): refresh token once on unauthorized"
 - Test: `talune-protocol/tests/...`
 
 **Interfaces:**
-- Produces: campo opcional `buffering: Option<bool>` em `StatusSnapshot`; evento `playback.buffering` só se o campo for aceito.
+- Produces: campo opcional `buffering: Option<bool>` em `StatusSnapshot` e em `PlaybackState` (`playback.state`); sem evento `playback.buffering`.
 
 - [x] **Step 1: spec e schema primeiro**
 

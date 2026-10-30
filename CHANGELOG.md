@@ -28,6 +28,9 @@ externo, escopos `r_usr w_usr`, sem secret.
   `ContentProtection`.
 - `talune-player`: `Source` pull-based, `DecodedSource`, `FileSource` e fim por
   `Pull::End`; `Resolver::open`.
+- `talune-player`: `playback.state` e snapshot `status` carregam `buffering`
+  opcional; rebuffer após 250 ms com um evento por transição e clear em
+  play/pause/stop/seek/next e na virada de faixa.
 - `talune-playback`: `StreamSource` DASH FLAC por segmento, ring PCM de 3 s,
   decode em thread, seek por segmento e cancelamento.
 - `talune-playback`: `PartWriter` e write-through de cache em `.part` com

@@ -29,7 +29,8 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
   com atalho dentro da janela e cancelamento.
 - Rebuffer no streaming: `StreamSource` reporta ring PCM vazio e aberto; o
   player espera 250 ms, emite `playback.state` com `buffering` e publica o
-  campo no snapshot `status` (protocolo v1.3).
+  campo no snapshot `status` (protocolo v1.3). Reset em play/pause/stop/seek/
+  next e na virada de faixa emite o clear uma vez.
 - Write-through de cache em `.part` com commit só depois de todos os segmentos,
   incluindo `init` + segmento 0.
 - `Ceiling` ligado à escada HI_RES → LOSSLESS → HIGH.
@@ -39,7 +40,7 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 137 testes no core, incluindo 18 de integração do player com saída e
+- 142 testes no core, incluindo 23 de integração do player com saída e
   resolver falsos e 14 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
   `taluned-win`.
