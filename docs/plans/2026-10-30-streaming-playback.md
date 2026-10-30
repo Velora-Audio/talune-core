@@ -928,7 +928,7 @@ Expected: FAIL.
 - tokio task; GET init, envia no canal;
 - para cada segmento a partir de `start_index`, GET, envia;
 - canal `mpsc::channel(3)`;
-- retry 3× com 250/500/1000 ms + jitter para timeout/reset/5xx;
+- retry com backoff exponencial dentro de uma janela de 10 s para timeout/reset/5xx;
 - 403/410 → devolve `FetchError::Expired`;
 - grava write-through no `.part` quando `cache` existe, por offset de segmento;
 - `cancel` checado antes de cada GET e durante o corpo;
@@ -1319,7 +1319,7 @@ Expected: sucesso, sem `RATE_LIMITED`.
 - 403/410 → `playback_info` novo; trocar URLs; recalcular `k` por tempo, nunca por índice; retry único.
 - 429 → respeitar `Retry-After` com teto de 10 s; vale para segmento **e** para `playback_info`. Para a API, `v1.rs` precisa ler o header antes de consumir o corpo.
 - `PlaybackError::CredentialRevoked` → `SourceError::Network("unauthorized")`; refresh real fica na Task 19. Fazer branch pelo enum, não pelo status HTTP.
-- 5xx/timeout/reset → retry 3× com backoff.
+- 5xx/timeout/reset → retry com backoff exponencial dentro de uma janela de 10 s; depois devolve o erro tipado, sem URL.
 - 404 → falha tipada com índice do segmento.
 
 - [x] **Step 4: rodar**
