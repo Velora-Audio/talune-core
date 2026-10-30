@@ -4,10 +4,13 @@ use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
+use talune_api::V1Client;
+use talune_playback::cache;
 use talune_playback::stream::decode::{spawn_decoder, PcmRing};
 use talune_playback::stream::fetch::FetchError;
 use talune_playback::stream::reader::SegmentReader;
-use talune_player::Pull;
+use talune_playback::stream::source::StreamSource;
+use talune_player::{Pull, Source};
 use tokio::sync::mpsc;
 
 #[test]
@@ -55,7 +58,7 @@ fn reader_honours_cancel() {
     let mut reader = SegmentReader::new(Vec::new(), rx, Arc::new(AtomicBool::new(true)));
     let mut out = [0u8; 8];
     let error = reader.read(&mut out).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
 }
 
 #[test]
@@ -134,6 +137,51 @@ fn decoder_thread_skips_frames() {
     let pcm = drain(&ring);
     handle.join().unwrap();
     assert_eq!(pcm, full.pcm[1000 * 4..]);
+}
+
+#[tokio::test]
+async fn stream_open_uses_complete_cache_before_network() {
+    let track_id = -999_999_999i64;
+    let tone =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.flac");
+    let bytes = fs::read(&tone).unwrap();
+    let path = cache::store(track_id, "LOSSLESS", "flac", &bytes).unwrap();
+    let client = V1Client::new("token-invalido".to_string(), "BR");
+    let mut source = StreamSource::open(client, track_id, "LOSSLESS", false)
+        .await
+        .expect("cache hit");
+    let mut out = vec![0u8; 4096];
+    let Pull::Frames(frames) = source.pull(&mut out, 1024) else {
+        panic!("sem frames");
+    };
+    assert!(frames > 0);
+    let full = talune_playback::decode(&tone).unwrap();
+    assert_eq!(&out[..frames * 4], &full.pcm[..frames * 4]);
+    let _ = fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn file_source_seeks_to_requested_frame() {
+    let track_id = -999_999_998i64;
+    let tone =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.flac");
+    let bytes = fs::read(&tone).unwrap();
+    let path = cache::store(track_id, "LOSSLESS", "flac", &bytes).unwrap();
+    let client = V1Client::new("token-invalido".to_string(), "BR");
+    let mut source = StreamSource::open(client, track_id, "LOSSLESS", false)
+        .await
+        .expect("cache hit");
+    source.seek(1000).unwrap();
+    let mut out = vec![0u8; 4096];
+    let Pull::Frames(frames) = source.pull(&mut out, 1024) else {
+        panic!("sem frames");
+    };
+    let full = talune_playback::decode(&tone).unwrap();
+    assert_eq!(
+        &out[..frames * 4],
+        &full.pcm[1000 * 4..1000 * 4 + frames * 4]
+    );
+    let _ = fs::remove_file(path);
 }
 
 fn drain(ring: &PcmRing) -> Vec<u8> {

@@ -87,7 +87,7 @@ async fn prepare_inner(
     cache::store(track_id, actual_quality, extension, &plain)
 }
 
-fn ensure_full_track(info: &PlaybackInfo) -> Result<()> {
+pub(crate) fn ensure_full_track(info: &PlaybackInfo) -> Result<()> {
     if info
         .asset_presentation
         .as_deref()

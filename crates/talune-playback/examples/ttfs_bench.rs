@@ -5,6 +5,8 @@ use std::time::Instant;
 use anyhow::{anyhow, Context, Result};
 use talune_api::{Auth, Config, PlaybackInfo, V1Client};
 use talune_playback::dash::DashManifest;
+use talune_playback::stream::StreamSource;
+use talune_player::{Pull, Source};
 
 fn main() -> Result<()> {
     load_env(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.env"));
@@ -17,11 +19,20 @@ fn main() -> Result<()> {
         .parse()?;
     let quality = args.next().unwrap_or_else(|| "LOSSLESS".to_string());
     let mut probe_only = false;
+    let mut stream = false;
+    let mut seek = None;
     let mut dump_dir: Option<PathBuf> = None;
     let mut legacy = false;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--probe-only" => probe_only = true,
+            "--stream" => stream = true,
+            "--seek" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| anyhow!("--seek exige segundos"))?;
+                seek = Some(value.parse::<f64>()?);
+            }
             "--legacy" => legacy = true,
             "--dump-fixtures" => {
                 let value = args
@@ -36,15 +47,20 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(run(track_id, &quality, probe_only, dump_dir, legacy))
+    runtime.block_on(run(
+        track_id, &quality, probe_only, dump_dir, legacy, stream, seek,
+    ))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     track_id: i64,
     quality: &str,
     probe_only: bool,
     dump_dir: Option<PathBuf>,
     legacy: bool,
+    stream: bool,
+    seek: Option<f64>,
 ) -> Result<()> {
     let config = Config::from_env()?;
     let tokens = Auth::new(config.clone()).valid_tokens().await?;
@@ -56,6 +72,41 @@ async fn run(
 
     println!("track={track_id} quality={quality} probe_only={probe_only} legacy={legacy}");
     let started = Instant::now();
+
+    if stream {
+        let mut source = StreamSource::open(client.clone(), track_id, quality, legacy).await?;
+        let open_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if let Some(seconds) = seek {
+            let target = (seconds.max(0.0) * f64::from(source.format().sample_rate)) as u64;
+            let seek_started = Instant::now();
+            source.seek(target)?;
+            println!(
+                "seek seconds={seconds} frame={target} ms={:.1}",
+                seek_started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        let mut out = vec![0u8; 65_536];
+        let first = loop {
+            match source.pull(&mut out, 16_384) {
+                Pull::Frames(frames) => {
+                    if frames > 0 {
+                        break frames;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                Pull::Pending => std::thread::sleep(std::time::Duration::from_millis(2)),
+                Pull::End => return Err(anyhow!("stream terminou antes do primeiro PCM")),
+                Pull::Failed(error) => return Err(anyhow!("stream falhou: {error}")),
+            }
+        };
+        let first_ms = started.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "stream open_ms={open_ms:.1} first_pcm_ms={first_ms:.1} frames={first} rate={} bits={}",
+            source.format().sample_rate,
+            source.format().bits
+        );
+        return Ok(());
+    }
 
     let info_started = Instant::now();
     let info = client.playback_info(track_id, quality).await?;

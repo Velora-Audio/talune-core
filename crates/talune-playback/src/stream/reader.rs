@@ -37,7 +37,10 @@ impl Read for SegmentReader {
         }
         loop {
             if self.cancel.load(Ordering::SeqCst) {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelado"));
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "cancelado",
+                ));
             }
             if self.position < self.current.len() {
                 let length = (self.current.len() - self.position).min(buf.len());
