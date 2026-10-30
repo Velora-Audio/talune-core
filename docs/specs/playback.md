@@ -34,9 +34,10 @@ Rebuffer: ring PCM vazio com decoder ainda aberto não é fim de faixa. Depois d
 250 ms o player emite `playback.state` com `buffering: true` e publica o campo
 no snapshot `status`; quando o ring volta a receber PCM, emite
 `buffering: false`. `play`, `pause`, `stop`, `seek` e `next` limpam o campo
-(`None`) e emitem `playback.state` quando havia valor visível; a virada de
-faixa também limpa antes do novo `track.started`. `FileSource` e
-`DecodedSource` nunca reportam buffering.
+(`None`) e emitem `playback.state` quando havia valor visível. A virada de
+faixa limpa o campo antes do novo `track.started`, mas o `playback.state` de
+clear pode chegar depois do `track.started`. `FileSource` e `DecodedSource`
+nunca reportam buffering.
 
 ### 2.2 BTS legado (experimental, ADR 0002)
 
