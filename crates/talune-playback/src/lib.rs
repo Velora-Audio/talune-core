@@ -8,6 +8,7 @@ pub mod cache;
 pub mod dash;
 pub mod queue;
 pub mod resolver;
+pub mod stream;
 
 pub use talune_player::Decoded;
 
@@ -39,11 +40,7 @@ async fn prepare_inner(
         }
     }
 
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let http = crate::stream::http::client();
 
     let (plain, extension) = if info.is_dash() {
         let xml = String::from_utf8(info.manifest_bytes()?).context("MPD não é UTF-8")?;
