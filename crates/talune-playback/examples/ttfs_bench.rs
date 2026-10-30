@@ -86,6 +86,7 @@ async fn run(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn bench_dash(
     http: &reqwest::Client,
     info: &PlaybackInfo,

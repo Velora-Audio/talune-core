@@ -2,6 +2,8 @@ use anyhow::{anyhow, Result};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
+pub const MAX_SEGMENTS: usize = 10_000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub number: u64,
@@ -34,6 +36,7 @@ impl DashManifest {
         let mut representations: Vec<Representation> = Vec::new();
         let mut current: Option<Representation> = None;
         let mut protected = false;
+        let mut presentation_duration = None;
 
         loop {
             match reader.read_event() {
@@ -45,6 +48,10 @@ impl DashManifest {
                     depth.push(name.clone());
 
                     match name.as_str() {
+                        "MPD" => {
+                            presentation_duration = attr(&element, b"mediaPresentationDuration")
+                                .and_then(|value| parse_iso_duration(&value));
+                        }
                         "Representation" => {
                             current = Some(Representation::new(&element));
                         }
@@ -75,6 +82,10 @@ impl DashManifest {
                 Ok(Event::Empty(element)) => {
                     let name = local_name(element.name().as_ref());
                     match name.as_str() {
+                        "MPD" => {
+                            presentation_duration = attr(&element, b"mediaPresentationDuration")
+                                .and_then(|value| parse_iso_duration(&value));
+                        }
                         "Representation" => {
                             let representation = Representation::new(&element);
                             representations.push(representation);
@@ -145,10 +156,13 @@ impl DashManifest {
             return Err(anyhow!("MPD protegido por ContentProtection"));
         }
 
-        let representation = representations
+        let mut representation = representations
             .into_iter()
             .max_by_key(|item| item.priority())
             .ok_or_else(|| anyhow!("MPD sem Representation"))?;
+        if representation.presentation_duration.is_none() {
+            representation.presentation_duration = presentation_duration;
+        }
 
         representation.finish()
     }
@@ -182,6 +196,41 @@ impl DashManifest {
         }
         Some(total as f64 / self.timescale.max(1) as f64)
     }
+
+    pub fn total_seconds(&self) -> Option<f64> {
+        self.duration_seconds()
+    }
+
+    pub fn segment_starts(&self) -> Vec<f64> {
+        let timescale = self.timescale.max(1) as f64;
+        let mut starts = Vec::with_capacity(self.timeline.len());
+        let mut time = 0.0;
+        for segment in &self.timeline {
+            starts.push(time);
+            time += segment.duration as f64 / timescale;
+        }
+        starts
+    }
+
+    pub fn segment_start_seconds(&self, index: usize) -> Option<f64> {
+        self.segment_starts().get(index).copied()
+    }
+
+    pub fn segment_for_time(&self, seconds: f64) -> Option<usize> {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return None;
+        }
+        let timescale = self.timescale.max(1) as f64;
+        let mut start = 0.0;
+        for (index, segment) in self.timeline.iter().enumerate() {
+            let end = start + segment.duration as f64 / timescale;
+            if seconds < end {
+                return Some(index);
+            }
+            start = end;
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -197,8 +246,10 @@ struct Representation {
     start_number: u64,
     timescale: Option<u64>,
     duration: Option<u64>,
+    presentation_duration: Option<f64>,
     timeline: Vec<Segment>,
     list_urls: Vec<String>,
+    overflow: bool,
 }
 
 impl Representation {
@@ -217,8 +268,10 @@ impl Representation {
             start_number: 1,
             timescale: None,
             duration: None,
+            presentation_duration: None,
             timeline: Vec::new(),
             list_urls: Vec::new(),
+            overflow: false,
         }
     }
 
@@ -270,6 +323,10 @@ impl Representation {
             })
             .unwrap_or(0);
         let repeat = if repeat < 0 { 0 } else { repeat as u64 };
+        if self.timeline.len().saturating_add(repeat as usize + 1) > MAX_SEGMENTS {
+            self.overflow = true;
+            return;
+        }
         for _ in 0..=repeat {
             self.timeline.push(Segment {
                 number: self.start_number + self.timeline.len() as u64,
@@ -290,6 +347,9 @@ impl Representation {
     }
 
     fn finish(self) -> Result<DashManifest> {
+        if self.overflow {
+            return Err(anyhow!("MPD com mais de {MAX_SEGMENTS} segmentos"));
+        }
         let base = self.base_url.unwrap_or_default();
         let join = |value: &str| -> String {
             if value.starts_with("http://") || value.starts_with("https://") || base.is_empty() {
@@ -322,6 +382,9 @@ impl Representation {
                 .iter()
                 .map(|value| join(&substitute(value)))
                 .collect();
+            if urls.len() > MAX_SEGMENTS {
+                return Err(anyhow!("MPD com mais de {MAX_SEGMENTS} segmentos"));
+            }
             let timeline: Vec<Segment> = urls
                 .iter()
                 .enumerate()
@@ -358,17 +421,39 @@ impl Representation {
             .map(|value| join(&substitute(value)))
             .ok_or_else(|| anyhow!("MPD sem initialization"))?;
 
+        let timescale = self.timescale.unwrap_or(1);
         let timeline = if !self.timeline.is_empty() {
             self.timeline
         } else if let Some(duration) = self.duration {
-            vec![Segment {
-                number: self.start_number,
-                time: 0,
-                duration,
-            }]
+            let count = if media.contains("$Number$") || media.contains("$Time$") {
+                let segment_seconds = duration as f64 / timescale.max(1) as f64;
+                match self.presentation_duration {
+                    Some(total) if segment_seconds > 0.0 => {
+                        (total / segment_seconds).ceil() as usize
+                    }
+                    _ => 1,
+                }
+            } else {
+                1
+            };
+            let count = count.max(1);
+            if count > MAX_SEGMENTS {
+                return Err(anyhow!("MPD com mais de {MAX_SEGMENTS} segmentos"));
+            }
+            (0..count)
+                .map(|index| Segment {
+                    number: self.start_number + index as u64,
+                    time: index as u64 * duration,
+                    duration,
+                })
+                .collect()
         } else {
             return Err(anyhow!("MPD sem SegmentTimeline"));
         };
+
+        if timeline.len() > MAX_SEGMENTS {
+            return Err(anyhow!("MPD com mais de {MAX_SEGMENTS} segmentos"));
+        }
 
         let segment_count = if media.contains("$Number$") || media.contains("$Time$") {
             timeline.len() as u64
@@ -384,11 +469,49 @@ impl Representation {
             init_url: init,
             media_url: media,
             start_number: self.start_number,
-            timescale: self.timescale.unwrap_or(1),
+            timescale,
             timeline,
             explicit_urls: Vec::new(),
             segment_count,
         })
+    }
+}
+
+fn parse_iso_duration(value: &str) -> Option<f64> {
+    let mut total = 0.0;
+    let mut number = String::new();
+    let mut seen = false;
+    for character in value.chars() {
+        match character {
+            'P' | 'T' => {}
+            '0'..='9' | '.' => number.push(character),
+            'D' => {
+                total += number.parse::<f64>().ok()? * 86_400.0;
+                number.clear();
+                seen = true;
+            }
+            'H' => {
+                total += number.parse::<f64>().ok()? * 3_600.0;
+                number.clear();
+                seen = true;
+            }
+            'M' => {
+                total += number.parse::<f64>().ok()? * 60.0;
+                number.clear();
+                seen = true;
+            }
+            'S' => {
+                total += number.parse::<f64>().ok()?;
+                number.clear();
+                seen = true;
+            }
+            _ => return None,
+        }
+    }
+    if seen && number.is_empty() {
+        Some(total)
+    } else {
+        None
     }
 }
 
@@ -424,6 +547,36 @@ fn text_base(reader: &mut Reader<&[u8]>) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::DashManifest;
+
+    #[test]
+    fn maps_time_to_segment() {
+        let xml = r#"<MPD><Period><AdaptationSet><Representation codecs="flac"><SegmentTemplate initialization="init.mp4" media="$Number$.m4s" timescale="1"><SegmentTimeline><S d="4" r="2"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#;
+        let dash = DashManifest::parse(xml).unwrap();
+        assert_eq!(dash.total_seconds(), Some(12.0));
+        assert_eq!(dash.segment_start_seconds(0), Some(0.0));
+        assert_eq!(dash.segment_start_seconds(1), Some(4.0));
+        assert_eq!(dash.segment_for_time(0.0), Some(0));
+        assert_eq!(dash.segment_for_time(3.9), Some(0));
+        assert_eq!(dash.segment_for_time(4.0), Some(1));
+        assert_eq!(dash.segment_for_time(12.0), None);
+        assert_eq!(dash.segment_starts(), vec![0.0, 4.0, 8.0]);
+    }
+
+    #[test]
+    fn duration_template_without_timeline_expands_to_all_segments() {
+        let xml = r#"<MPD mediaPresentationDuration="PT12S"><Period><AdaptationSet><Representation codecs="flac"><SegmentTemplate initialization="init.mp4" media="$Number$.m4s" duration="4" timescale="1"/></Representation></AdaptationSet></Period></MPD>"#;
+        let dash = DashManifest::parse(xml).unwrap();
+        assert_eq!(dash.segment_count, 3);
+        assert_eq!(dash.total_seconds(), Some(12.0));
+        assert_eq!(dash.segment_for_time(4.0), Some(1));
+        assert_eq!(dash.segment_urls(), vec!["1.m4s", "2.m4s", "3.m4s"]);
+    }
+
+    #[test]
+    fn rejects_manifest_over_segment_cap() {
+        let xml = r#"<MPD mediaPresentationDuration="PT40001S"><Period><AdaptationSet><Representation codecs="flac"><SegmentTemplate initialization="init.mp4" media="$Number$.m4s" duration="4" timescale="1"/></Representation></AdaptationSet></Period></MPD>"#;
+        assert!(DashManifest::parse(xml).is_err());
+    }
 
     #[test]
     fn parses_number_template_with_base_url() {
