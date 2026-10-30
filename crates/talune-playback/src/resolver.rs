@@ -127,10 +127,63 @@ fn denied(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     #[test]
     fn defaults_to_buffered_mode() {
         let resolver = TidalResolver::new(V1Client::new("token".to_string(), "BR"), false);
         assert_eq!(resolver.mode, StreamMode::Buffered);
+    }
+
+    #[tokio::test]
+    async fn streaming_falls_back_to_buffered_for_bts() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let manifest = STANDARD.encode(format!(
+            r#"{{"urls":["{base}/audio"],"codecs":"flac","mimeType":"audio/flac"}}"#
+        ));
+        let body = format!(
+            r#"{{"trackId":1,"audioQuality":"LOSSLESS","audioMode":"STEREO","assetPresentation":"FULL","manifestMimeType":"application/vnd.tidal.bts","manifest":"{manifest}","licenseUrl":null}}"#
+        );
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buffer = [0u8; 4096];
+                let _ = socket.read(&mut buffer).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let track_id = i64::from(rand::random::<u32>()) + 1_000_000_000;
+        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base");
+        let resolver = TidalResolver::new(client, false).with_mode(StreamMode::Streaming);
+        let error = resolver
+            .open(track_id, "LOSSLESS")
+            .await
+            .err()
+            .expect("BTS não pode abrir em streaming");
+
+        assert!(
+            hits.load(Ordering::SeqCst) >= 2,
+            "o fallback não pediu playbackinfo de novo"
+        );
+        assert!(
+            error.downcast_ref::<StreamUnsupported>().is_none(),
+            "o erro de streaming vazou em vez de cair para Buffered"
+        );
     }
 }
