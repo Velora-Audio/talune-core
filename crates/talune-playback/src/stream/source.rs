@@ -62,6 +62,7 @@ impl StreamSource {
         quality: &str,
         legacy: bool,
     ) -> Result<Self> {
+        let _ = cache::cleanup_parts(Duration::from_secs(24 * 60 * 60));
         if let Some(path) = cache::find(track_id, quality)? {
             return Self::from_file(&path);
         }
@@ -305,6 +306,20 @@ impl StreamInner {
         .map_err(|error| SourceError::Decode(error.to_string()))?;
         let dash =
             DashManifest::parse(&xml).map_err(|error| SourceError::Decode(error.to_string()))?;
+        if dash
+            .sample_rate
+            .is_some_and(|rate| rate != self.format.sample_rate)
+        {
+            return Err(SourceError::Decode("taxa mudou no refetch".to_string()));
+        }
+        if dash
+            .bit_depth
+            .is_some_and(|bits| u32::from(bits) > u32::from(self.format.valid_bits))
+        {
+            return Err(SourceError::Decode(
+                "profundidade mudou no refetch".to_string(),
+            ));
+        }
         let is_flac = dash
             .codecs
             .as_deref()
@@ -354,6 +369,7 @@ impl StreamInner {
     }
 
     fn seek(&mut self, frame: u64) -> Result<(), SourceError> {
+        self.refetched = false;
         let frame = self
             .total_frames
             .map(|total| frame.min(total))

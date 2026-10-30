@@ -996,11 +996,9 @@ impl Engine {
         }
         while self.segments.len() >= 2 && played >= self.segments[1].start {
             if let Some(front) = self.segments.pop_front() {
-                let frames = front
-                    .total_frames
-                    .map(|total| total as usize)
-                    .unwrap_or(front.offset);
-                self.finish(&front, frames, true);
+                let frames = self.segment_frames(&front);
+                let completed = front.total_frames.is_some();
+                self.finish(&front, frames, completed);
             }
             if let Some(front) = self.segments.front() {
                 self.index = front.index;
@@ -1043,7 +1041,7 @@ impl Engine {
         match (ready, following) {
             (Some(loaded), _) => {
                 self.next = NextSlot::Idle;
-                self.finish(&front, front.total_frames.unwrap_or(0) as usize, true);
+                self.finish(&front, self.segment_frames(&front), true);
                 self.close_output();
                 self.segments.clear();
                 self.pending.clear();
@@ -1065,7 +1063,7 @@ impl Engine {
                 }
             }
             (None, Some(target)) if self.next_failed => {
-                self.finish(&front, front.total_frames.unwrap_or(0) as usize, true);
+                self.finish(&front, self.segment_frames(&front), true);
                 self.start_track(target, 0.0);
             }
             (None, Some(_)) => {
@@ -1083,7 +1081,7 @@ impl Engine {
                 let frames = self
                     .heard_frame()
                     .unwrap_or(front.total_frames.unwrap_or(0) as usize);
-                self.finish(&front, frames, true);
+                self.finish(&front, frames, front.total_frames.is_some());
                 if let Some(output) = self.output.as_mut() {
                     output.drain();
                 }
@@ -1093,6 +1091,13 @@ impl Engine {
                 self.set_status(Status::Stopped);
             }
         }
+    }
+
+    fn segment_frames(&self, segment: &Segment) -> usize {
+        segment
+            .total_frames
+            .map(|total| total as usize)
+            .unwrap_or_else(|| self.heard_frame().unwrap_or(segment.offset))
     }
 
     fn finish(&mut self, segment: &Segment, frames: usize, completed: bool) {
@@ -1595,10 +1600,12 @@ impl Engine {
                     .filter(|_| self.output.is_none())
                     .or_else(|| self.heard_frame())
                     .unwrap_or(0) as u64;
-                (
-                    frame * 1000 / rate,
-                    front.total_frames.unwrap_or(0) * 1000 / rate,
-                )
+                let position = frame * 1000 / rate;
+                let duration = front
+                    .total_frames
+                    .map(|total| total * 1000 / rate)
+                    .unwrap_or(position);
+                (position, duration)
             }
             None => (0, 0),
         };

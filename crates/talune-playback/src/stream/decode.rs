@@ -121,8 +121,13 @@ pub fn decode_reader<R: MediaSource + 'static>(source: R, hint: Option<&str>) ->
     let mut pcm = Vec::with_capacity(
         format.sample_rate as usize * format.channels as usize * (format.bits as usize / 8) * 60,
     );
-    while let Some(chunk) = decoder.next_chunk()? {
-        pcm.extend_from_slice(&chunk);
+    loop {
+        match decoder.next_chunk() {
+            Ok(Some(chunk)) => pcm.extend_from_slice(&chunk),
+            Ok(None) => break,
+            Err(error) if unexpected_eof(&error) => break,
+            Err(error) => return Err(error),
+        }
     }
     Ok(Decoded {
         sample_rate: format.sample_rate,
@@ -131,6 +136,14 @@ pub fn decode_reader<R: MediaSource + 'static>(source: R, hint: Option<&str>) ->
         valid_bits: format.valid_bits,
         pcm,
     })
+}
+
+fn unexpected_eof(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<symphonia::core::errors::Error>(),
+        Some(symphonia::core::errors::Error::IoError(io))
+            if io.kind() == std::io::ErrorKind::UnexpectedEof
+    )
 }
 
 struct RingState {
@@ -298,10 +311,13 @@ pub fn spawn_decoder<R: MediaSource + 'static>(
     cancel: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        let result = decode_loop(source, hint, skip_frames, &ring, &cancel);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            decode_loop(source, hint, skip_frames, &ring, &cancel)
+        }));
         match result {
-            Ok(()) => ring.close(),
-            Err(error) => ring.fail(SourceError::Decode(error.to_string())),
+            Ok(Ok(())) => ring.close(),
+            Ok(Err(error)) => ring.fail(SourceError::Decode(error.to_string())),
+            Err(_) => ring.fail(SourceError::Decode("decode thread panic".to_string())),
         }
     })
 }
