@@ -1,4 +1,11 @@
 use anyhow::{anyhow, Result};
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
+use talune_playback::stream::fetch::FetchError;
+use talune_playback::stream::reader::SegmentReader;
+use tokio::sync::mpsc;
 
 #[test]
 fn probes_non_seekable_mp4_stream() {
@@ -9,6 +16,60 @@ fn probes_non_seekable_mp4_stream() {
     assert_eq!(channels, 2);
     assert_eq!(bits, 16);
     assert_eq!(valid, 16);
+}
+
+#[test]
+fn reader_returns_eof_only_after_channel_closes() {
+    let (tx, rx) = channel();
+    let mut reader = SegmentReader::new(Vec::new(), rx, Arc::new(AtomicBool::new(false)));
+    tx.try_send(Ok(b"abc".to_vec())).unwrap();
+    let mut out = [0u8; 8];
+    assert_eq!(reader.read(&mut out).unwrap(), 3);
+    let handle = std::thread::spawn(move || {
+        let mut out = [0u8; 8];
+        reader.read(&mut out).unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(!handle.is_finished());
+    drop(tx);
+    assert_eq!(handle.join().unwrap(), 0);
+}
+
+#[test]
+fn reader_surfaces_network_error_as_connection_aborted() {
+    let (tx, rx) = channel();
+    let mut reader = SegmentReader::new(Vec::new(), rx, Arc::new(AtomicBool::new(false)));
+    tx.try_send(Err(FetchError::Network("caiu".to_string())))
+        .unwrap();
+    let mut out = [0u8; 8];
+    let error = reader.read(&mut out).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
+}
+
+#[test]
+fn reader_honours_cancel() {
+    let (_tx, rx) = channel();
+    let mut reader = SegmentReader::new(Vec::new(), rx, Arc::new(AtomicBool::new(true)));
+    let mut out = [0u8; 8];
+    let error = reader.read(&mut out).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+}
+
+#[test]
+fn reader_seek_is_unsupported() {
+    let (_tx, rx) = channel();
+    let mut reader = SegmentReader::new(Vec::new(), rx, Arc::new(AtomicBool::new(false)));
+    let error = reader.seek(SeekFrom::Start(0)).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+}
+
+type SegmentChannel = (
+    mpsc::Sender<Result<Vec<u8>, FetchError>>,
+    mpsc::Receiver<Result<Vec<u8>, FetchError>>,
+);
+
+fn channel() -> SegmentChannel {
+    mpsc::channel(3)
 }
 
 fn probe_stream(init: &[u8], first: &[u8]) -> Result<(u32, u16, u16, u16)> {
