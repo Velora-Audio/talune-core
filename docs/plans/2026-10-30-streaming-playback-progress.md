@@ -34,3 +34,4 @@ Final: minor (deferred): FileSource ainda decodifica a faixa inteira no cache hi
 Final: minor (deferred): falta teste de rebuild de seek no StreamSource; FileSource/seek e skip do decoder estão cobertos.
 Final: minor (deferred): PcmRing::pull não tem deadline; cancel/close acorda, mas decoder travado em decode ainda trava o player.
 Final: minor (deferred): seek durante download invalida o `.part` e a faixa deixa de ser cacheada; cache só fecha em reprodução linear.
+Final: fixed segment_frames for unknown duration before popping the front segment — cargo test → 90 passed.
