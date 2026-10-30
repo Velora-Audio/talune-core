@@ -17,6 +17,8 @@ cache/
 *.m4a
 *.mp4
 !crates/talune-playback/tests/fixtures/*.flac
+!crates/talune-playback/tests/fixtures/*.mp4
+!crates/talune-playback/tests/fixtures/*.m4s
 
 # editors
 .idea/
