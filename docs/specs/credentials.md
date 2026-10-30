@@ -139,3 +139,34 @@ Nenhum tipo do contrato carrega `client_id`, secret ou URL assinada.
 - `4033` chega ao usuário como `TierTooLow`.
 - Log de seleção contém índice e teto, e não contém identificador.
 - Medição de teto grava o devolvido, não o pedido.
+
+## 11. Ciclo de vida do token
+
+| Credencial | Access token | Refresh | Re-login |
+| --- | --- | --- | --- |
+| PKCE de usuário (app próprio) | 4 h (`expires_in` 14400) | sim, rotativo | só se revogado |
+| PKCE de usuário (client de terceiro) | 4 h | sim | só se revogado |
+| Sessão do desktop (`sync-token`) | ~4 h | **não existe** | a cada ~4 h |
+| `client_credentials` | 1 h | não | irrelevante: não toca playback |
+
+Não existe chave de 15 minutos. O menor TTL observado é o de
+`client_credentials`, que não serve para áudio. O caminho de playback usa token
+de usuário com refresh; enquanto o refresh valer, o app renova sozinho e nunca
+pede senha de novo.
+
+Comparação com os clientes de referência:
+
+| Prática | Concorrentes | Talune |
+| --- | --- | --- |
+| client_id | embutido no binário | configuração (`TIDAL_CLIENT_ID`) |
+| client_secret | embutido (quando há) | opcional, nunca em commit |
+| refresh | sim | sim |
+| rotação | release novo | env/config, sem recompilar |
+
+## 12. Verificação
+
+```bash
+cargo run -p talune-cli -- status     # logged_in, país, validade
+cargo run -p talune-cli -- login      # PKCE
+cargo run -p talune-cli -- logout     # revoga e apaga o token
+```

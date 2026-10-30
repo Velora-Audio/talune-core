@@ -83,6 +83,47 @@ tags conhecidos.
   redistribuição.
 - Código GPL/AGPL não entra no binário.
 
+## Como testar playback
+
+Pré-requisitos: `TIDAL_CLIENT_ID` no `.env` (PKCE público, sem secret) e uma
+conta com assinatura.
+
+```bash
+cargo run --release -p talune-cli -- login          # abre o navegador, PKCE
+cargo run --release -p talune-cli -- status         # confirma sessão e validade
+cargo run --release -p talune-cli -- probe 251380837 --quality LOSSLESS
+cargo run --release -p talune-cli -- playback 251380837 --quality LOSSLESS
+```
+
+`probe` baixa o manifesto, valida a URL e mede o stream. `playback` imprime o
+playbackinfo tipado (qualidade pedida, qualidade devolvida, apresentação).
+
+Qualidade: `LOW`, `HIGH`, `LOSSLESS` ou `HI_RES_LOSSLESS`. O servidor rebaixa em
+silêncio quando a conta não cobre o nível; compare sempre o campo
+`audioQuality` da resposta com o que foi pedido.
+
+### Cache e download
+
+O `prepare` grava a faixa decodificável em disco antes de tocar. Local:
+
+```bash
+cargo run --release -p talune-cli -- cache path
+cargo run --release -p talune-cli -- cache stats
+cargo run --release -p talune-cli -- cache clear
+```
+
+No macOS: `~/Library/Caches/Talune`. Cada faixa vira `<id>-<qualidade>.<ext>`
+(`.m4a` para DASH, `.flac` para BTS). Não há streaming por range ainda: o
+arquivo inteiro é baixado.
+
+### Sessão legada (opcional, experimental)
+
+Só para teste local com o app oficial aberto. Não tem refresh e expira em ~4 h:
+
+```bash
+cargo run --release -p talune-cli -- sync-token
+```
+
 ## Licença
 
 Proprietária. Ver [LICENSE](LICENSE) e

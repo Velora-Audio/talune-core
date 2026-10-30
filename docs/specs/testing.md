@@ -140,3 +140,24 @@ máquina para comparar versões. Detalhes e limites em [decoding](decoding.md).
 - Teste de gapless com álbum contínuo real (release build).
 - Corrigir indicador para usar o formato negociado (ver
   [audio-engine](audio-engine.md)).
+
+## 7. Teste manual de playback
+
+Objetivo: provar manifesto, download, decode e saída. Requer conta com
+assinatura e `TIDAL_CLIENT_ID` válido.
+
+| Passo | Comando | Esperado |
+| --- | --- | --- |
+| 1 | `talune login` | navegador abre; callback grava token |
+| 2 | `talune status` | `logged_in: true`, validade futura |
+| 3 | `talune probe <id> --quality LOSSLESS` | manifesto BTS/DASH baixado; URL responde |
+| 4 | `talune cache stats` | arquivo `<id>-LOSSLESS` no cache |
+| 5 | `talune playback <id>` | `audioQuality` devolvido igual ao pedido |
+| 6 | pedir `HI_RES_LOSSLESS` em conta sem plano | `PlaybackError::TierTooLow` ou qualidade rebaixada |
+
+Critérios:
+
+- Nunca aceitar `PREVIEW` como faixa completa.
+- Nunca tratar `ContentProtection` como áudio tocável.
+- Registrar a qualidade devolvida, não a pedida.
+- Download é a faixa inteira; não existe teste de streaming contínuo ainda.
