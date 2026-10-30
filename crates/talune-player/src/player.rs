@@ -995,9 +995,16 @@ impl Engine {
             }
         }
         while self.segments.len() >= 2 && played >= self.segments[1].start {
+            let frames = self
+                .segments
+                .front()
+                .map(|front| self.segment_frames(front))
+                .unwrap_or(0);
+            let completed = self
+                .segments
+                .front()
+                .is_some_and(|front| front.total_frames.is_some());
             if let Some(front) = self.segments.pop_front() {
-                let frames = self.segment_frames(&front);
-                let completed = front.total_frames.is_some();
                 self.finish(&front, frames, completed);
             }
             if let Some(front) = self.segments.front() {
