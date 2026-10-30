@@ -10,7 +10,7 @@
 
 **Spec:** `labs/playback-specs/plano-final-streaming.md`
 
-> **Estado 2026-10-30:** Tasks 1–20 concluídas; Tasks 21–22 canceladas (todas as faixas medidas usam DASH, sem URL BTS); Task 23 bloqueada (sem Windows/WASAPI).
+> **Estado 2026-10-30:** Tasks 1–20 concluídas; Tasks 21–22 canceladas (todas as faixas medidas usam DASH, sem URL BTS); Task 23 parcial: shared validado no Windows, exclusive/DAC bloqueado, default `Buffered`.
 > Caixa sem tick marca teste/etapa que não foi feita, mesmo quando o código existe.
 > Pós-plano: `FileSource` virou incremental; cache hit de 192/24 abriu em 0,2 s.
 
