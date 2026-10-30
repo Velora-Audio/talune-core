@@ -23,7 +23,7 @@ pub enum FetchError {
     Network(String),
     Expired,
     RateLimited(Option<u64>),
-    Status(u16),
+    Status { status: u16, segment: Option<usize> },
     TooLarge(u64),
     Cancelled,
 }
@@ -37,7 +37,10 @@ impl std::fmt::Display for FetchError {
                 Some(seconds) => write!(formatter, "rate limited: {seconds}s"),
                 None => formatter.write_str("rate limited"),
             },
-            FetchError::Status(status) => write!(formatter, "status {status}"),
+            FetchError::Status { status, segment } => match segment {
+                Some(index) => write!(formatter, "status {status} no segmento {index}"),
+                None => write!(formatter, "status {status}"),
+            },
             FetchError::TooLarge(bytes) => write!(formatter, "segmento grande demais: {bytes}"),
             FetchError::Cancelled => formatter.write_str("cancelado"),
         }
@@ -50,10 +53,10 @@ pub struct SegmentFetcher;
 
 type FetchFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, FetchError>> + Send>>;
-type Fetcher = Arc<dyn Fn(String, Arc<AtomicBool>) -> FetchFuture + Send + Sync>;
+type Fetcher = Arc<dyn Fn(String, Arc<AtomicBool>, Option<usize>) -> FetchFuture + Send + Sync>;
 
-fn network_fetch(url: String, cancel: Arc<AtomicBool>) -> FetchFuture {
-    Box::pin(async move { fetch_with_retry(&url, &cancel).await })
+fn network_fetch(url: String, cancel: Arc<AtomicBool>, segment: Option<usize>) -> FetchFuture {
+    Box::pin(async move { fetch_with_retry(&url, &cancel, segment).await })
 }
 
 impl SegmentFetcher {
@@ -82,18 +85,20 @@ impl SegmentFetcher {
         cancel: Arc<AtomicBool>,
         segments: Arc<Vec<Vec<u8>>>,
     ) -> (mpsc::Receiver<Result<Vec<u8>, FetchError>>, JoinHandle<()>) {
-        let fetch: Fetcher = Arc::new(move |url, _cancel| {
+        let fetch: Fetcher = Arc::new(move |_url, _cancel, segment| {
             let segments = segments.clone();
             Box::pin(async move {
-                let index = url
-                    .rsplit('/')
-                    .next()
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .ok_or(FetchError::Status(404))?;
+                let index = segment.ok_or(FetchError::Status {
+                    status: 404,
+                    segment: None,
+                })?;
                 match segments.get(index) {
                     Some(bytes) if bytes.is_empty() => std::future::pending().await,
                     Some(bytes) => Ok(bytes.clone()),
-                    None => Err(FetchError::Status(404)),
+                    None => Err(FetchError::Status {
+                        status: 404,
+                        segment: Some(index),
+                    }),
                 }
             })
         });
@@ -120,7 +125,7 @@ impl SegmentFetcher {
                     completed = false;
                     break;
                 };
-                match fetch(url.clone(), cancel.clone()).await {
+                match fetch(url.clone(), cancel.clone(), Some(index)).await {
                     Ok(bytes) => {
                         if let Some(writer) = &writer {
                             if let Ok(mut guard) = writer.lock() {
@@ -159,23 +164,36 @@ impl SegmentFetcher {
 }
 
 pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, FetchError> {
-    fetch_with_retry(url, &AtomicBool::new(false)).await
+    fetch_with_retry(url, &AtomicBool::new(false), None).await
 }
 
-async fn fetch_with_retry(url: &str, cancel: &AtomicBool) -> Result<Vec<u8>, FetchError> {
+async fn fetch_with_retry(
+    url: &str,
+    cancel: &AtomicBool,
+    segment: Option<usize>,
+) -> Result<Vec<u8>, FetchError> {
     let mut last = FetchError::Network("sem tentativa".to_string());
     for attempt in 0..3 {
         if cancel.load(Ordering::SeqCst) {
             return Err(FetchError::Cancelled);
         }
-        match fetch_once(url).await {
+        match fetch_once(url, segment).await {
             Ok(bytes) => return Ok(bytes),
             Err(FetchError::RateLimited(seconds)) => {
                 last = FetchError::RateLimited(seconds);
                 let wait = seconds.unwrap_or(1).min(10);
                 tokio::time::sleep(Duration::from_secs(wait)).await;
             }
-            Err(error @ (FetchError::Network(_) | FetchError::Status(500..=599))) => {
+            Err(error)
+                if matches!(
+                    error,
+                    FetchError::Network(_)
+                        | FetchError::Status {
+                            status: 500..=599,
+                            ..
+                        }
+                ) =>
+            {
                 last = error;
                 let backoff = 250u64 << attempt;
                 let jitter = rand::random::<u64>() % 50;
@@ -187,7 +205,7 @@ async fn fetch_with_retry(url: &str, cancel: &AtomicBool) -> Result<Vec<u8>, Fet
     Err(last)
 }
 
-async fn fetch_once(url: &str) -> Result<Vec<u8>, FetchError> {
+async fn fetch_once(url: &str, segment: Option<usize>) -> Result<Vec<u8>, FetchError> {
     let response = client().get(url).send().await.map_err(network_error)?;
     let status = response.status().as_u16();
     if status == 403 || status == 410 {
@@ -202,7 +220,13 @@ async fn fetch_once(url: &str) -> Result<Vec<u8>, FetchError> {
         return Err(FetchError::RateLimited(seconds));
     }
     if !(200..300).contains(&status) {
-        return Err(FetchError::Status(status));
+        if status == 404 {
+            return Err(FetchError::Status { status, segment });
+        }
+        return Err(FetchError::Status {
+            status,
+            segment: None,
+        });
     }
     if let Some(length) = response.content_length() {
         if length > MAX_SEGMENT_BYTES {
@@ -228,8 +252,36 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
 
     const SECRET: &str = "signed-secret-token";
+
+    fn response(status: &str, headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn response_server(responses: &[&str]) -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let responses: Vec<String> = responses.iter().map(|value| (*value).to_string()).collect();
+        std::thread::spawn(move || {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buffer = [0u8; 1024];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (port, hits)
+    }
 
     fn closed_port() -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -258,7 +310,7 @@ mod tests {
         let url = format!("http://127.0.0.1:{}/seg.m4s?token={SECRET}", closed_port());
         let raw = client().get(&url).send().await.expect_err("send");
         assert!(raw.to_string().contains(SECRET), "{raw}");
-        let error = fetch_once(&url).await.expect_err("fetch");
+        let error = fetch_once(&url, None).await.expect_err("fetch");
         let text = error.to_string();
         assert!(!text.contains(SECRET), "{text}");
         assert!(!text.contains("127.0.0.1"), "{text}");
@@ -271,10 +323,59 @@ mod tests {
             "http://127.0.0.1:{}/seg.m4s?token={SECRET}",
             truncated_server()
         );
-        let error = fetch_once(&url).await.expect_err("fetch");
+        let error = fetch_once(&url, None).await.expect_err("fetch");
         let text = error.to_string();
         assert!(!text.contains(SECRET), "{text}");
         assert!(!text.contains("127.0.0.1"), "{text}");
         assert!(!text.contains("token="), "{text}");
+    }
+
+    #[tokio::test]
+    async fn segment_404_reports_the_index_without_the_url() {
+        let not_found = response("404 Not Found", "", "");
+        let (port, hits) = response_server(&[&not_found]);
+        let url = format!("http://127.0.0.1:{port}/seg.m4s?token={SECRET}");
+        let error = fetch_with_retry(&url, &AtomicBool::new(false), Some(7))
+            .await
+            .expect_err("404");
+        assert_eq!(
+            error,
+            FetchError::Status {
+                status: 404,
+                segment: Some(7)
+            }
+        );
+        let text = error.to_string();
+        assert!(text.contains('7'), "{text}");
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn segment_rate_limit_retries_after_the_header() {
+        let limited = response("429 Too Many Requests", "Retry-After: 0\r\n", "");
+        let ok = response("200 OK", "", "ok");
+        let (port, hits) = response_server(&[&limited, &ok]);
+        let url = format!("http://127.0.0.1:{port}/seg.m4s?token={SECRET}");
+        let bytes = fetch_with_retry(&url, &AtomicBool::new(false), Some(0))
+            .await
+            .expect("retry succeeded");
+        assert_eq!(bytes, b"ok");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn expired_segment_statuses_stay_expired() {
+        for status in ["403 Forbidden", "410 Gone"] {
+            let expired = response(status, "", "");
+            let (port, hits) = response_server(&[&expired]);
+            let url = format!("http://127.0.0.1:{port}/seg.m4s?token={SECRET}");
+            let error = fetch_with_retry(&url, &AtomicBool::new(false), Some(1))
+                .await
+                .expect_err("expired");
+            assert_eq!(error, FetchError::Expired);
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+        }
     }
 }
