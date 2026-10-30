@@ -9,6 +9,12 @@
 **Tech Stack:** Rust 2024, tokio, reqwest, symphonia 0.6.1, cpal/CoreAudio/WASAPI via `talune-player`, protocolo `talune-protocol` v1.2.
 
 **Spec:** `labs/playback-specs/plano-final-streaming.md`
+
+> **Estado 2026-10-30:** Tasks 1–18 aplicadas. Tasks 19–23 não executadas:
+> auth opcional, protocolo de buffering, BTS sem URL real e Windows indisponível.
+> Caixa sem tick marca teste/etapa que não foi feita, mesmo quando o código existe.
+> Pós-plano: `FileSource` virou incremental; cache hit de 192/24 abriu em 0,2 s.
+
 **Levantamento:** `labs/playback-specs/tidal-playback-pipeline.md`
 
 ---
@@ -88,7 +94,7 @@ Estas são as cinco falhas que a spec implica e que testes comuns não pegam. Ca
 - Consumes: `talune_api::{Auth, Config, V1Client}`, `talune_playback::dash::DashManifest`, `talune_playback::decode`.
 - Produces: binário `ttfs_bench <track_id> <quality> [--probe-only]` que imprime uma tabela `etapa ms bytes` e um JSON com os mesmos campos.
 
-- [ ] **Step 0: fechar a lista de hipóteses da fase 0**
+- [x] **Step 0: fechar a lista de hipóteses da fase 0**
 
 O bench responde, com número, antes de qualquer desenho:
 
@@ -103,7 +109,7 @@ O bench responde, com número, antes de qualquer desenho:
 
 Cada resposta vai para `labs/playback-specs/bench-fase0.md` com o comando usado. Task que depende de hipótese não confirmada não começa.
 
-- [ ] **Step 1: escrever o esqueleto do bench**
+- [x] **Step 1: escrever o esqueleto do bench**
 
 Uso:
 ```
@@ -124,12 +130,12 @@ O bench carrega `.env` do core como os exemplos Apple, obtém token com `Auth::v
 
 Imprime `manifestMimeType`, `audioQuality`, `dash.sample_rate`, `dash.bit_depth`, `dash.segment_count`, e se o CDN respondeu `206` a um `Range: bytes=0-1023`.
 
-- [ ] **Step 2: compilar**
+- [x] **Step 2: compilar**
 
 Run: `cd talune-core && cargo build --example ttfs_bench`
 Expected: compila sem warning.
 
-- [ ] **Step 3: rodar em 16/44,1 e 24/192**
+- [x] **Step 3: rodar em 16/44,1 e 24/192**
 
 Run:
 ```
@@ -138,11 +144,11 @@ cargo run --release --example ttfs_bench -- 14234201 HI_RES_LOSSLESS
 ```
 Expected: tabela completa nas duas qualidades, sem panic.
 
-- [ ] **Step 4: registrar o resultado**
+- [x] **Step 4: registrar o resultado**
 
 Criar `labs/playback-specs/bench-fase0.md` com a tabela crua e a conclusão de qual etapa domina o tempo. Não inventar número; copiar a saída.
 
-- [ ] **Step 5: commit**
+- [x] **Step 5: commit**
 
 ```bash
 cd talune-core
@@ -164,7 +170,7 @@ git commit -m "test(playback): add time-to-first-sound benchmark"
 - Consumes: `DashManifest` + bytes do init e do primeiro segmento.
 - Produces: função de teste `probe_stream(init: &[u8], first: &[u8]) -> (u32, u16, u16, u16)` que devolve taxa, canais, bits e bits válidos.
 
-- [ ] **Step 1: escrever o teste que falha**
+- [x] **Step 1: escrever o teste que falha**
 
 ```rust
 #[test]
@@ -181,12 +187,12 @@ fn probes_non_seekable_mp4_stream() {
 
 Se os fixtures ainda não existirem, baixar uma vez com o bench (modo `--dump-fixtures <dir>`) e commitar os dois arquivos. Tamanho esperado: init < 2 KB, seg1 < 1 MB.
 
-- [ ] **Step 2: rodar e ver falhar**
+- [x] **Step 2: rodar e ver falhar**
 
 Run: `cargo test -p talune-playback --test stream_decode probes_non_seekable_mp4_stream`
 Expected: FAIL, `probe_stream` não definido.
 
-- [ ] **Step 3: implementar `probe_stream`**
+- [x] **Step 3: implementar `probe_stream`**
 
 Assinatura em `tests/stream_decode.rs`:
 ```rust
@@ -194,16 +200,16 @@ fn probe_stream(init: &[u8], first: &[u8]) -> anyhow::Result<(u32, u16, u16, u16
 ```
 Usar `Cursor<Vec<u8>>` encadeado (`init` + `first`), `MediaSourceStream`, `get_probe().probe` com hint `"mp4"`. Não usar `File`.
 
-- [ ] **Step 4: rodar e ver passar**
+- [x] **Step 4: rodar e ver passar**
 
 Run: `cargo test -p talune-playback --test stream_decode probes_non_seekable_mp4_stream`
 Expected: PASS.
 
-- [ ] **Step 5: rodar o bench com `--probe-only`**
+- [x] **Step 5: rodar o bench com `--probe-only`**
 
 Expected: `probe_ms` preenchido, formato igual ao manifesto.
 
-- [ ] **Step 6: commit**
+- [x] **Step 6: commit**
 
 ```bash
 git add crates/talune-playback/tests/stream_decode.rs crates/talune-playback/tests/fixtures crates/talune-playback/examples/ttfs_bench.rs
@@ -249,7 +255,7 @@ pub struct DecodedSource { /* Arc<Decoded> + cursor */ }
 impl DecodedSource { pub fn new(decoded: std::sync::Arc<Decoded>) -> Self; }
 ```
 
-- [ ] **Step 1: teste do `pull` em pedaços**
+- [x] **Step 1: teste do `pull` em pedaços**
 
 ```rust
 #[test]
@@ -263,21 +269,21 @@ fn decoded_source_pulls_in_chunks_and_ends() {
 }
 ```
 
-- [ ] **Step 2: rodar e ver falhar**
+- [x] **Step 2: rodar e ver falhar**
 
 Run: `cargo test -p talune-player source::tests::decoded_source_pulls_in_chunks_and_ends`
 Expected: FAIL, módulo `source` não existe.
 
-- [ ] **Step 3: implementar**
+- [x] **Step 3: implementar**
 
 `pull` copia `min(max_frames, out.len() / frame_bytes, restantes)` frames. `out` pode ser maior que `max_frames`; o limite é sempre o menor dos três. `seek` reposiciona o cursor em frames e devolve `Ok`. `buffered_frames` devolve frames restantes. `total_frames` devolve `Some(frames)`.
 
-- [ ] **Step 4: rodar e ver passar**
+- [x] **Step 4: rodar e ver passar**
 
 Run: `cargo test -p talune-player source::`
 Expected: PASS.
 
-- [ ] **Step 5: commit**
+- [x] **Step 5: commit**
 
 ```bash
 git add crates/talune-player/src/source.rs crates/talune-player/src/lib.rs
@@ -309,7 +315,7 @@ pub trait Resolver: Send + Sync + 'static {
 }
 ```
 
-- [ ] **Step 1: teste do default**
+- [x] **Step 1: teste do default**
 
 ```rust
 #[tokio::test]
@@ -322,21 +328,21 @@ async fn resolver_open_default_wraps_load() {
 ```
 `FakeResolver::load` devolve um `Decoded` de 10 frames.
 
-- [ ] **Step 2: rodar e ver falhar**
+- [x] **Step 2: rodar e ver falhar**
 
 Run: `cargo test -p talune-player resolver::tests::resolver_open_default_wraps_load`
 Expected: FAIL, `open` não existe.
 
-- [ ] **Step 3: implementar**
+- [x] **Step 3: implementar**
 
 `open` chama `self.load(...).await?` e devolve `Box::new(DecodedSource::new(Arc::new(decoded)))`.
 
-- [ ] **Step 4: rodar**
+- [x] **Step 4: rodar**
 
 Run: `cargo test -p talune-player resolver::`
 Expected: PASS.
 
-- [ ] **Step 5: commit**
+- [x] **Step 5: commit**
 
 ```bash
 git add crates/talune-player/src/resolver.rs crates/talune-player/src/lib.rs
@@ -359,7 +365,7 @@ git commit -m "feat(player): add Resolver::open with buffered default"
   - `enum WriteOutcome { Wrote(usize), Pending, Ended, Failed(String) }`
   - `fn write_from(&mut self, back: &Segment) -> WriteOutcome`
 
-- [ ] **Step 1: escrever o teste de fim por `Pull::End`**
+- [x] **Step 1: escrever o teste de fim por `Pull::End`**
 
 ```rust
 #[test]
@@ -370,7 +376,7 @@ fn track_ends_when_source_returns_end() {
 }
 ```
 
-- [ ] **Step 2: escrever o teste de `Pending` sem travar**
+- [x] **Step 2: escrever o teste de `Pending` sem travar**
 
 ```rust
 #[test]
@@ -380,7 +386,7 @@ fn pending_source_does_not_advance_write_frame() {
 }
 ```
 
-- [ ] **Step 3: escrever os testes de rebase, formato e Repeat::One**
+- [x] **Step 3: escrever os testes de rebase, formato e Repeat::One**
 
 ```rust
 #[test]
@@ -393,12 +399,12 @@ fn format_change_reopens_output_with_declared_gap() { /* próxima source 48 kHz 
 fn repeat_one_reopens_the_same_track() { /* fonte conta aberturas; Repeat::One deve abrir 2× */ }
 ```
 
-- [ ] **Step 4: rodar e ver falhar**
+- [x] **Step 4: rodar e ver falhar**
 
 Run: `cargo test -p talune-player player::tests::track_ends_when_source_returns_end`
 Expected: FAIL, `Segment` ainda usa `Arc<Decoded>`.
 
-- [ ] **Step 5: refatorar**
+- [x] **Step 5: refatorar**
 
 Regras:
 - `pump()`: `write_from` devolve `Wrote(n)`; se `n == 0`, `sleep(STARVED_WAIT)` (o CoreAudio já dorme, o WASAPI não); `Pending` → `sleep(STARVED_WAIT)`; `Ended` → `front_finished()`; `Failed` → `report(...)` + `front_finished()` com `completed=false`.
@@ -411,17 +417,17 @@ Regras:
 - `preload` e `try_append_next`: comparar `format()` das sources; sem `decoded`.
 - `Repeat::One`: guardar `track_id` e reabrir; não reusar `Arc`.
 
-- [ ] **Step 5: rodar a suíte inteira**
+- [x] **Step 5: rodar a suíte inteira**
 
 Run: `cargo test -p talune-player`
 Expected: 58 existentes + 1 (Task 3) + 1 (Task 4) + 5 (Task 5) + 1 (Task 6) = **66** verdes.
 
-- [ ] **Step 7: rodar clippy**
+- [x] **Step 7: rodar clippy**
 
 Run: `cargo clippy -p talune-player --all-targets -- -D warnings`
 Expected: limpo.
 
-- [ ] **Step 8: commit**
+- [x] **Step 8: commit**
 
 ```bash
 git add crates/talune-player/src/player.rs
@@ -442,7 +448,7 @@ git commit -m "refactor(player): consume pull-based source"
 - Produces: `const PRELOAD_REMAINING_SECONDS: f64 = 30.0;`
 - `fn should_preload(&self, back: &Segment) -> bool`
 
-- [ ] **Step 1: teste**
+- [x] **Step 1: teste**
 
 ```rust
 #[test]
@@ -453,21 +459,21 @@ fn preload_waits_until_last_30_seconds() {
 }
 ```
 
-- [ ] **Step 2: rodar e ver falhar**
+- [x] **Step 2: rodar e ver falhar**
 
 Run: `cargo test -p talune-player player::tests::preload_waits_until_last_30_seconds`
 Expected: FAIL, preload dispara em `begin_current`.
 
-- [ ] **Step 3: implementar**
+- [x] **Step 3: implementar**
 
 `begin_current` para de chamar `preload()` direto. `pump()` chama `self.maybe_preload()` a cada iteração; `maybe_preload` calcula `remaining = total_frames - heard_frame` e só chama `preload()` se `remaining <= 30 s * rate`. Se `total_frames` for `None`, estimar pela duração do segmento × contagem (`dash.total_seconds()`); só cair no preload imediato se nem isso existir, e logar o caso.
 
-- [ ] **Step 4: rodar**
+- [x] **Step 4: rodar**
 
 Run: `cargo test -p talune-player player::tests::preload`
 Expected: PASS.
 
-- [ ] **Step 5: commit**
+- [x] **Step 5: commit**
 
 ```bash
 git add crates/talune-player/src/player.rs
@@ -501,7 +507,7 @@ impl DashManifest {
 
 `MAX_SEGMENTS` protege contra MPD com `$Number$` sem contagem (Syncify 500, claystudio 3000, frebergguru 10 000 são os limites vistos no corpus).
 
-- [ ] **Step 1: testes com manifesto de timeline fixa**
+- [x] **Step 1: testes com manifesto de timeline fixa**
 
 ```rust
 #[test]
@@ -516,7 +522,7 @@ fn maps_time_to_segment() {
 ```
 Usar um MPD de fixture já existente nos testes de `dash.rs`; se o `Segment.time` for 0 no `SegmentList`, `segment_start_seconds` soma `duration`.
 
-- [ ] **Step 1b: teste do MPD sem `SegmentTimeline`**
+- [x] **Step 1b: teste do MPD sem `SegmentTimeline`**
 
 ```rust
 #[test]
@@ -531,23 +537,23 @@ fn duration_template_without_timeline_expands_to_all_segments() {
 
 Hoje `dash.rs:363-371` colapsa esse caso em **um** segmento. Sem a correção, o streaming toca 4 s e emite `TrackEnded` falso.
 
-- [ ] **Step 2: rodar e ver falhar**
+- [x] **Step 2: rodar e ver falhar**
 
 Run: `cargo test -p talune-playback dash::tests::maps_time_to_segment`
 Expected: FAIL.
 
-- [ ] **Step 3: implementar**
+- [x] **Step 3: implementar**
 
 `total_seconds` usa `duration_seconds()` e, se ausente, soma `timeline[*].duration / timescale`. `segment_for_time` percorre a timeline acumulando duração. Índice fora do intervalo devolve `None`.
 
 `Mpd` passa a ler `MPD@mediaPresentationDuration` (formato ISO 8601, ex.: `PT419.0S`). Se `SegmentTemplate@duration` existir sem `SegmentTimeline`, gerar `ceil(mediaPresentationDuration / duration)` segmentos, limitado por `MAX_SEGMENTS`. Se a contagem passar do teto, `parse` devolve erro tipado, não trunca em silêncio.
 
-- [ ] **Step 4: rodar**
+- [x] **Step 4: rodar**
 
 Run: `cargo test -p talune-playback dash::`
 Expected: PASS.
 
-- [ ] **Step 5: commit**
+- [x] **Step 5: commit**
 
 ```bash
 git add crates/talune-playback/src/dash.rs
@@ -569,7 +575,7 @@ pub fn client() -> &'static reqwest::Client;
 ```
 Configuração: `connect_timeout(10 s)`, `read_timeout(20 s)`, sem timeout total, `pool_idle_timeout(90 s)`.
 
-- [ ] **Step 1: teste de identidade**
+- [x] **Step 1: teste de identidade**
 
 ```rust
 #[test]
@@ -578,30 +584,30 @@ fn http_client_is_shared() {
 }
 ```
 
-- [ ] **Step 2: rodar e ver falhar**
+- [x] **Step 2: rodar e ver falhar**
 
 Run: `cargo test -p talune-playback stream::http::tests::http_client_is_shared`
 Expected: FAIL.
 
-- [ ] **Step 3: implementar**
+- [x] **Step 3: implementar**
 
 `OnceLock<reqwest::Client>`. Não usar `unwrap` cego: se o builder falhar, cair em `Client::new()`.
 
-- [ ] **Step 4: rodar**
+- [x] **Step 4: rodar**
 
 Run: `cargo test -p talune-playback stream::http`
 Expected: PASS.
 
-- [ ] **Step 5: trocar o cliente do `prepare_inner`**
+- [x] **Step 5: trocar o cliente do `prepare_inner`**
 
 `prepare_inner` cria `reqwest::Client` com timeout **total** de 60 s (`lib.rs:42-44`). Usar `stream::http::client()` também ali. Isso remove o teto total que mata BTS grande e mantém keep-alive entre faixa e segmento.
 
-- [ ] **Step 6: rodar a suíte**
+- [x] **Step 6: rodar a suíte**
 
 Run: `cargo test -p talune-playback`
 Expected: 14 testes verdes, nenhum timeout alterado nos testes (eles usam servidor local).
 
-- [ ] **Step 7: commit**
+- [x] **Step 7: commit**
 
 ```bash
 git add crates/talune-playback/src/stream/http.rs crates/talune-playback/src/lib.rs
@@ -631,7 +637,7 @@ impl std::io::Read for SegmentReader { /* ... */ }
 impl std::io::Seek for SegmentReader { /* sempre Err(Unsupported) */ }
 ```
 
-- [ ] **Step 1: teste de três casos**
+- [x] **Step 1: teste de três casos**
 
 ```rust
 #[test]
@@ -650,12 +656,12 @@ fn reader_honours_cancel() {
 }
 ```
 
-- [ ] **Step 2: rodar e ver falhar**
+- [x] **Step 2: rodar e ver falhar**
 
 Run: `cargo test -p talune-playback --test stream_decode reader_`
 Expected: FAIL.
 
-- [ ] **Step 3: implementar**
+- [x] **Step 3: implementar**
 
 O reader mantém `init` como primeiro bloco lógico. `read`:
 1. se `current` tem bytes, copia;
@@ -669,12 +675,12 @@ O reader mantém `init` como primeiro bloco lógico. `read`:
 
 `Seek` devolve `Unsupported` sempre. `is_seekable` fica com o default do Symphonia a partir de `Seek`.
 
-- [ ] **Step 4: rodar**
+- [x] **Step 4: rodar**
 
 Run: `cargo test -p talune-playback --test stream_decode reader_`
 Expected: PASS.
 
-- [ ] **Step 5: commit**
+- [x] **Step 5: commit**
 
 ```bash
 git add crates/talune-playback/src/stream/reader.rs crates/talune-playback/tests/stream_decode.rs
@@ -711,7 +717,7 @@ pub fn decode_reader<R: symphonia::core::io::MediaSource>(
 ) -> anyhow::Result<Decoded>;
 ```
 
-- [ ] **Step 1: teste de equivalência**
+- [x] **Step 1: teste de equivalência**
 
 ```rust
 #[test]
@@ -725,12 +731,12 @@ fn decoder_reader_matches_file_decode() {
 }
 ```
 
-- [ ] **Step 2: rodar e ver falhar**
+- [x] **Step 2: rodar e ver falhar**
 
 Run: `cargo test -p talune-playback --test decode decoder_reader_matches_file_decode`
 Expected: FAIL.
 
-- [ ] **Step 3: mover o loop**
+- [x] **Step 3: mover o loop**
 
 Mover o corpo de `decode()` para `decode_reader`. `decode(path)` abre o `File`, monta o hint pela extensão e chama `decode_reader`. `PcmDecoder::next_chunk` devolve PCM intercalado no mesmo formato de saída atual (16 bits se fonte ≤16, 32 bits caso contrário).
 
@@ -738,12 +744,12 @@ Mover o corpo de `decode()` para `decode_reader`. `decode(path)` abre o `File`, 
 
 **Codec:** fase 1 aceita só DASH FLAC. DASH AAC cai em `Unsupported` e o resolver usa `Buffered`; seek por reabertura perde estado MDCT/SBR (lição de `from-nibly__tidal-forces`).
 
-- [ ] **Step 4: rodar os dois testes de decode**
+- [x] **Step 4: rodar os dois testes de decode**
 
 Run: `cargo test -p talune-playback --test decode`
 Expected: ambos PASS, hashes iguais.
 
-- [ ] **Step 5: commit**
+- [x] **Step 5: commit**
 
 ```bash
 git add crates/talune-playback/src/stream/decode.rs crates/talune-playback/src/lib.rs crates/talune-playback/tests/decode.rs
@@ -781,7 +787,7 @@ pub fn spawn_decoder<R: Read + Seek + Send + Sync + 'static>(
 ) -> std::thread::JoinHandle<()>;
 ```
 
-- [ ] **Step 1: teste de ring**
+- [x] **Step 1: teste de ring**
 
 ```rust
 #[test]
@@ -797,7 +803,7 @@ fn ring_applies_backpressure_and_returns_end() {
 }
 ```
 
-- [ ] **Step 2: teste de thread com fixture**
+- [x] **Step 2: teste de thread com fixture**
 
 ```rust
 #[test]
@@ -807,21 +813,21 @@ fn decoder_thread_produces_same_pcm_as_full_decode() {
 }
 ```
 
-- [ ] **Step 3: rodar e ver falhar**
+- [x] **Step 3: rodar e ver falhar**
 
 Run: `cargo test -p talune-playback --test stream_decode ring_ decoder_thread_`
 Expected: FAIL.
 
-- [ ] **Step 4: implementar**
+- [x] **Step 4: implementar**
 
 `PcmRing::push` espera no `Condvar` enquanto `buffered + frames > capacity`. `pull` copia até `max_frames`, remove chunks vazios. `close` marca fim; `fail` marca erro e acorda. A thread de decode: abre `PcmDecoder`, descarta `skip_frames` frames, depois empurra cada chunk; em erro, `ring.fail(SourceError::Decode(...))`; em fim, `ring.close()`.
 
-- [ ] **Step 5: rodar**
+- [x] **Step 5: rodar**
 
 Run: `cargo test -p talune-playback --test stream_decode`
 Expected: todos PASS, hash igual.
 
-- [ ] **Step 6: commit**
+- [x] **Step 6: commit**
 
 ```bash
 git add crates/talune-playback/src/stream/decode.rs crates/talune-playback/tests/stream_decode.rs
@@ -917,7 +923,7 @@ Para testar sem rede, os testes unitários de `source.rs` usam um fetcher fake i
 Run: `cargo test -p talune-playback --test stream_decode seek_ cancel_`
 Expected: FAIL.
 
-- [ ] **Step 3: implementar fetch**
+- [x] **Step 3: implementar fetch**
 
 `SegmentFetcher::spawn`:
 - tokio task; GET init, envia no canal;
@@ -931,7 +937,7 @@ Expected: FAIL.
 - teto de 64 MiB por segmento, checado em `Content-Length` antes de ler o corpo; acima disso, `FetchError::TooLarge`;
 - fecha o sender no `Drop` e no cancelamento.
 
-- [ ] **Step 4: implementar `StreamSource::open`**
+- [x] **Step 4: implementar `StreamSource::open`**
 
 1. `cache::find(track_id, quality)`; se existir arquivo completo, abrir `FileSource` e retornar sem rede.
 2. `playback_info`; `ensure_full_track`.
@@ -945,7 +951,7 @@ Expected: FAIL.
 10. `spawn_decoder` com esse reader e `skip_frames = 0`.
 11. `total_frames = total_seconds * rate`.
 
-- [ ] **Step 5: implementar `Source`**
+- [x] **Step 5: implementar `Source`**
 
 `pull` delega ao ring. `seek(frame)`:
 1. calcula `k = segment_for_time(frame / rate)`.
@@ -969,7 +975,7 @@ Expected: PASS, sem thread vazada.
 fn rebase_after_pause_resumes_at_heard_frame() { /* player exclusivo; pause, resume, compara primeiro frame */ }
 ```
 
-- [ ] **Step 8: commit**
+- [x] **Step 8: commit**
 
 ```bash
 git add crates/talune-playback/src/stream
@@ -1013,7 +1019,7 @@ async fn streaming_falls_back_to_buffered_for_bts() {
 Run: `cargo test -p talune-playback resolver::tests::streaming_falls_back`
 Expected: FAIL.
 
-- [ ] **Step 3: implementar**
+- [x] **Step 3: implementar**
 
 `open`:
 - `Buffered` → `self.load(...)` (default).
@@ -1022,12 +1028,12 @@ Expected: FAIL.
 
 `with_mode` consome e devolve `Self`, para encadear em `TidalResolver::new(...).with_mode(StreamMode::Streaming)`.
 
-- [ ] **Step 4: rodar**
+- [x] **Step 4: rodar**
 
 Run: `cargo test -p talune-playback resolver::`
 Expected: PASS.
 
-- [ ] **Step 5: commit**
+- [x] **Step 5: commit**
 
 ```bash
 git add crates/talune-playback/src/resolver.rs crates/talune-playback/src/stream/mod.rs
@@ -1058,7 +1064,7 @@ pub fn cleanup_parts(max_age: std::time::Duration) -> Result<usize>;
 
 O writer é sequencial e só commita se `escritos == esperados` e `valid == true`. Qualquer seek o invalida.
 
-- [ ] **Step 1: testes**
+- [x] **Step 1: testes**
 
 ```rust
 #[test]
@@ -1076,7 +1082,7 @@ fn cleanup_ignores_recent_and_live_parts() { /* .part de agora e de pid vivo fic
 Run: `cargo test -p talune-playback cache::tests::commit_`
 Expected: FAIL.
 
-- [ ] **Step 3: implementar**
+- [x] **Step 3: implementar**
 
 Reusar o padrão que `cache::store` já usa (`cache.rs:87-99`): arquivo oculto `.{key}.{pid}.{nanos}.part` no mesmo diretório, `fs::rename` atômico no commit e `prune_to(max_bytes())` depois.
 
@@ -1087,7 +1093,7 @@ Reusar o padrão que `cache::store` já usa (`cache.rs:87-99`): arquivo oculto `
 - `cleanup_parts(24 h)` remove apenas partes antigos de pid morto. **Nunca** apaga o `.part` em uso pela faixa atual ou pela próxima.
 - Não criar LRU novo: `cache.rs` já poda em 8 GiB por mtime.
 
-- [ ] **Step 4: teste do `.part` abortado**
+- [x] **Step 4: teste do `.part` abortado**
 
 ```rust
 #[test]
@@ -1096,12 +1102,12 @@ fn aborted_part_is_never_found_by_cache_find() {
 }
 ```
 
-- [ ] **Step 5: rodar**
+- [x] **Step 5: rodar**
 
 Run: `cargo test -p talune-playback cache::`
 Expected: PASS.
 
-- [ ] **Step 6: commit**
+- [x] **Step 6: commit**
 
 ```bash
 git add crates/talune-playback/src/cache.rs crates/talune-playback/src/stream/fetch.rs
@@ -1121,18 +1127,18 @@ git commit -m "feat(playback): write streaming cache to part file"
 **Interfaces:**
 - Consumes: `TidalResolver::with_mode(StreamMode::Streaming)`.
 
-- [ ] **Step 1: trocar o resolver do exemplo**
+- [x] **Step 1: trocar o resolver do exemplo**
 
 ```rust
 let resolver = TidalResolver::new(client, legacy).with_mode(StreamMode::Streaming);
 ```
 
-- [ ] **Step 2: compilar**
+- [x] **Step 2: compilar**
 
 Run: `cd talune-apple/native && cargo build --example tidal_track`
 Expected: compila.
 
-- [ ] **Step 3: teste em hardware**
+- [x] **Step 3: teste em hardware**
 
 Run:
 ```
@@ -1140,17 +1146,17 @@ TALUNE_TEST_QUALITY=HI_RES_LOSSLESS cargo run --example tidal_track -- 14234201
 ```
 Expected: primeiro som em ≤ 5 s; log mostra `192000 Hz 24/32`.
 
-- [ ] **Step 4: teste de seek**
+- [x] **Step 4: teste de seek**
 
 Adicionar ao exemplo `TALUNE_TEST_SEEK=<segundos>`; ao receber `TrackStarted`, chamar `player.seek(seconds)`.
 Expected: áudio muda de posição em ≤ 1,5 s.
 
-- [ ] **Step 5: teste de hog mode**
+- [x] **Step 5: teste de hog mode**
 
 Run: `TALUNE_TEST_EXCLUSIVE=1 ...`
 Expected: `exclusive` ou `fallback ... format_unsupported`, nunca panic.
 
-- [ ] **Step 6: commit**
+- [x] **Step 6: commit**
 
 ```bash
 cd talune-apple
@@ -1166,7 +1172,7 @@ git commit -m "test(native): play tracks through streaming source"
 - Modify: `talune-core/crates/talune-playback/examples/ttfs_bench.rs` (modo `--stream`)
 - Modify: `labs/playback-specs/bench-fase0.md`
 
-- [ ] **Step 0: adicionar `--stream` ao bench**
+- [x] **Step 0: adicionar `--stream` ao bench**
 
 O bench da Task 1 mede `prepare` + `decode`, não a feature. Adicionar modo `--stream` que:
 1. chama `StreamSource::open`;
@@ -1177,7 +1183,7 @@ O bench da Task 1 mede `prepare` + `decode`, não a feature. Adicionar modo `--s
 
 O aceite usa `t_track_started - t0`, não a soma do bench antigo.
 
-- [ ] **Step 1: rodar 10× em cache frio**
+- [x] **Step 1: rodar 10× em cache frio**
 
 Comando:
 ```
@@ -1186,21 +1192,21 @@ for i in $(seq 1 10); do cargo run --release --example ttfs_bench -- 14234201 HI
 ```
 Expected: p95 de `t_track_started` ≤ 5 s.
 
-- [ ] **Step 2: rodar 16/44,1**
+- [x] **Step 2: rodar 16/44,1**
 
 Expected: p95 ≤ 3 s.
 
-- [ ] **Step 3: medir memória**
+- [x] **Step 3: medir memória**
 
 Rodar o exemplo com `/usr/bin/time -l` e anotar `maximum resident set size`.
 Expected: ≤ 64 MB acima do baseline medido na fase 0.
 
-- [ ] **Step 4: comparar hash**
+- [x] **Step 4: comparar hash**
 
 O bench compara o PCM streamado com `decode()` da faixa em cache.
 Expected: hash igual.
 
-- [ ] **Step 5: registrar o resultado no lab**
+- [x] **Step 5: registrar o resultado no lab**
 
 Editar `labs/playback-specs/bench-fase0.md`. `labs/` não é versionado; não há `git add`.
 
@@ -1229,7 +1235,7 @@ pub fn next_lower(current: &str) -> Option<&'static str>;
 `["LOSSLESS", "HIGH"]`. Sem teto, devolve a escada completa a partir do pedido.
 `next_lower("HI_RES_LOSSLESS") == Some("LOSSLESS")`, `next_lower("HIGH") == None`.
 
-- [ ] **Step 1: testes da escada**
+- [x] **Step 1: testes da escada**
 
 ```rust
 #[test]
@@ -1250,11 +1256,11 @@ fn denial_walks_down_one_step() {
 Run: `cargo test -p talune-playback quality::`
 Expected: FAIL, módulo não existe.
 
-- [ ] **Step 3: implementar**
+- [x] **Step 3: implementar**
 
 `Quality` já tem `min` e ordem em `talune-api::quality`. `ladder` converte o pedido, aplica `ceiling.effective()` e devolve a sequência até `HIGH`. Se o pedido for `LOW`, a escada é só `LOW`; não subir qualidade.
 
-- [ ] **Step 4: ligar no resolver**
+- [x] **Step 4: ligar no resolver**
 
 `TidalResolver` ganha `with_ceiling(Ceiling)`. `open` usa `ladder(...)[0]`; em `PlaybackError` de recusa/preview, tenta o próximo degrau uma vez por degrau e registra a qualidade efetiva. `prepare` também passa a usar `ladder`, para o caminho `Buffered` não pedir acima do teto.
 
@@ -1268,12 +1274,12 @@ async fn denied_hi_res_falls_back_to_lossless() {
 }
 ```
 
-- [ ] **Step 6: rodar**
+- [x] **Step 6: rodar**
 
 Run: `cargo test -p talune-playback quality:: resolver::`
 Expected: PASS.
 
-- [ ] **Step 7: commit**
+- [x] **Step 7: commit**
 
 ```bash
 git add crates/talune-playback/src/quality.rs crates/talune-playback/src/resolver.rs crates/talune-playback/src/lib.rs
@@ -1309,7 +1315,7 @@ Expected: `TrackStarted` normal, sem erro.
 Servidor devolve `Retry-After: 2`; o fetcher espera ≥ 2 s e tenta de novo; segunda resposta 200.
 Expected: sucesso, sem `RATE_LIMITED`.
 
-- [ ] **Step 3: implementar**
+- [x] **Step 3: implementar**
 
 - 403/410 → `playback_info` novo; trocar URLs; recalcular `k` por tempo, nunca por índice; retry único.
 - 429 → respeitar `Retry-After` com teto de 10 s; vale para segmento **e** para `playback_info`. Para a API, `v1.rs` precisa ler o header antes de consumir o corpo.
@@ -1317,12 +1323,12 @@ Expected: sucesso, sem `RATE_LIMITED`.
 - 5xx/timeout/reset → retry 3× com backoff.
 - 404 → falha tipada com índice do segmento.
 
-- [ ] **Step 4: rodar**
+- [x] **Step 4: rodar**
 
 Run: `cargo test -p talune-playback --test stream_decode status_`
 Expected: PASS.
 
-- [ ] **Step 5: commit**
+- [x] **Step 5: commit**
 
 ```bash
 git add crates/talune-playback/src/stream/fetch.rs crates/talune-playback/src/stream/source.rs crates/talune-playback/tests/stream_decode.rs
