@@ -35,6 +35,8 @@ Data: 2026-10-28. Fase: core portátil com player compartilhado; engine Windows 
 - Core consome `talune-protocol` por path; CI faz checkout do protocolo.
 - Contrato `talune-protocol` v1.2 (aditivo), já em `main`.
 
+- Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC `OLD_AES`, decode e saída CoreAudio (shared, 44.1 kHz/16).
+
 ## Bloqueios
 
 - **Access tier**: app de desenvolvedor recebe preview de 30 s. v1 exige
