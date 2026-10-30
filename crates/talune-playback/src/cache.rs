@@ -406,6 +406,39 @@ mod tests {
     }
 
     #[test]
+    fn aborted_part_is_never_found_by_cache_find() {
+        let _guard = lock();
+        let track = -999_999_995i64;
+        let root = dir().unwrap();
+        fs::create_dir_all(&root).unwrap();
+        for entry in fs::read_dir(&root).unwrap().filter_map(|entry| entry.ok()) {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.contains(&format!("{track}-")))
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+        let mut writer = PartWriter::new(track, "LOSSLESS", 3).unwrap();
+        writer.append(b"init").unwrap();
+        writer.append(b"seg0").unwrap();
+        writer.invalidate();
+        assert!(find(track, "LOSSLESS").unwrap().is_none());
+        let leftovers = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.contains(&format!("{track}-")))
+            })
+            .count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[test]
     fn cleanup_ignores_recent_and_live_parts() {
         let _guard = lock();
         let root = dir().unwrap();

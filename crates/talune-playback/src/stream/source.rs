@@ -13,6 +13,7 @@ use std::time::Duration;
 use talune_api::V1Client;
 use talune_player::{AudioFormat, Pull, Source, SourceError};
 use tokio::runtime::Handle;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle as TaskHandle;
 
 enum Inner {
@@ -22,17 +23,29 @@ enum Inner {
 
 pub struct StreamSource {
     inner: Inner,
-    format: AudioFormat,
-    total_frames: Option<u64>,
 }
 
 struct StreamSetup {
     client: V1Client,
     track_id: i64,
-    quality: String,
     plan: FetchPlan,
     init: Vec<u8>,
     format: AudioFormat,
+    total_frames: Option<u64>,
+}
+
+enum Reload {
+    Idle,
+    Loading(oneshot::Receiver<Result<ReloadPlan, SourceError>>),
+    Failed(SourceError),
+}
+
+struct ReloadPlan {
+    init: Vec<u8>,
+    prefix: Vec<u8>,
+    segment: usize,
+    skip: u64,
+    plan: FetchPlan,
     total_frames: Option<u64>,
 }
 
@@ -40,7 +53,6 @@ struct StreamInner {
     runtime: Handle,
     client: V1Client,
     track_id: i64,
-    quality: String,
     plan: FetchPlan,
     init: Vec<u8>,
     format: AudioFormat,
@@ -51,8 +63,11 @@ struct StreamInner {
     decoder: Option<ThreadHandle<()>>,
     writer: Option<Arc<Mutex<Option<PartWriter>>>>,
     error_slot: Arc<Mutex<Option<FetchError>>>,
+    reload: Reload,
     refetched: bool,
     delivered: u64,
+    #[cfg(test)]
+    feed: Option<Arc<Vec<Vec<u8>>>>,
 }
 
 impl StreamSource {
@@ -126,7 +141,6 @@ impl StreamSource {
             StreamSetup {
                 client,
                 track_id,
-                quality: quality.to_string(),
                 plan,
                 init,
                 format,
@@ -138,30 +152,68 @@ impl StreamSource {
             .map_err(|error| anyhow!(error.to_string()))?;
         Ok(Self {
             inner: Inner::Stream(Box::new(inner)),
-            format,
-            total_frames,
         })
     }
 
     pub fn from_file(path: &std::path::Path) -> Result<Self> {
         let source = FileSource::open(path)?;
-        let format = source.format();
-        let total_frames = source.total_frames();
         Ok(Self {
             inner: Inner::File(Box::new(source)),
-            format,
-            total_frames,
         })
+    }
+
+    #[cfg(test)]
+    fn from_segments(
+        init: Vec<u8>,
+        segments: Arc<Vec<Vec<u8>>>,
+        starts: Vec<f64>,
+        format: AudioFormat,
+        total_frames: Option<u64>,
+    ) -> Self {
+        let mut inner = StreamInner::new(
+            Handle::current(),
+            StreamSetup {
+                client: V1Client::new("token".to_string(), "BR"),
+                track_id: 1,
+                plan: FetchPlan {
+                    init_url: "mem://init".to_string(),
+                    segment_urls: (0..segments.len())
+                        .map(|index| format!("mem://{index}"))
+                        .collect(),
+                    segment_starts: starts,
+                    total_seconds: None,
+                    actual_quality: "LOSSLESS".to_string(),
+                },
+                init: init.clone(),
+                format,
+                total_frames,
+            },
+        );
+        inner.feed = Some(segments.clone());
+        let mut prefix = init;
+        if let Some(first) = segments.first() {
+            prefix.extend_from_slice(first);
+        }
+        inner.start(1, prefix, 0, None).expect("start");
+        Self {
+            inner: Inner::Stream(Box::new(inner)),
+        }
     }
 }
 
 impl Source for StreamSource {
     fn format(&self) -> AudioFormat {
-        self.format
+        match &self.inner {
+            Inner::File(source) => source.format(),
+            Inner::Stream(source) => source.format,
+        }
     }
 
     fn total_frames(&self) -> Option<u64> {
-        self.total_frames
+        match &self.inner {
+            Inner::File(source) => source.total_frames(),
+            Inner::Stream(source) => source.total_frames,
+        }
     }
 
     fn pull(&mut self, out: &mut [u8], max_frames: usize) -> Pull {
@@ -192,7 +244,6 @@ impl StreamInner {
             runtime,
             client: setup.client,
             track_id: setup.track_id,
-            quality: setup.quality,
             plan: setup.plan,
             init: setup.init,
             format: setup.format,
@@ -203,8 +254,11 @@ impl StreamInner {
             decoder: None,
             writer: None,
             error_slot: Arc::new(Mutex::new(None)),
+            reload: Reload::Idle,
             refetched: false,
             delivered: 0,
+            #[cfg(test)]
+            feed: None,
         }
     }
 
@@ -219,13 +273,7 @@ impl StreamInner {
         self.writer = writer;
         self.cancel = Arc::new(AtomicBool::new(false));
         self.error_slot = Arc::new(Mutex::new(None));
-        let (rx, task) = SegmentFetcher::spawn(
-            &self.runtime,
-            self.plan.clone(),
-            segment,
-            self.writer.clone(),
-            self.cancel.clone(),
-        );
+        let (rx, task) = self.spawn_fetcher(segment);
         let reader = SegmentReader::new(prefix, rx, self.cancel.clone())
             .with_error_slot(self.error_slot.clone());
         let ring = PcmRing::new(3 * self.format.sample_rate as usize);
@@ -242,8 +290,46 @@ impl StreamInner {
         Ok(())
     }
 
+    #[cfg(not(test))]
+    fn spawn_fetcher(
+        &self,
+        segment: usize,
+    ) -> (mpsc::Receiver<Result<Vec<u8>, FetchError>>, TaskHandle<()>) {
+        SegmentFetcher::spawn(
+            &self.runtime,
+            self.plan.clone(),
+            segment,
+            self.writer.clone(),
+            self.cancel.clone(),
+        )
+    }
+
+    #[cfg(test)]
+    fn spawn_fetcher(
+        &self,
+        segment: usize,
+    ) -> (mpsc::Receiver<Result<Vec<u8>, FetchError>>, TaskHandle<()>) {
+        match &self.feed {
+            Some(feed) => SegmentFetcher::spawn_memory(
+                &self.runtime,
+                self.plan.clone(),
+                segment,
+                self.cancel.clone(),
+                feed.clone(),
+            ),
+            None => SegmentFetcher::spawn(
+                &self.runtime,
+                self.plan.clone(),
+                segment,
+                self.writer.clone(),
+                self.cancel.clone(),
+            ),
+        }
+    }
+
     fn stop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
+        self.reload = Reload::Idle;
         if let Some(task) = self.fetcher.take() {
             task.abort();
         }
@@ -261,17 +347,17 @@ impl StreamInner {
     }
 
     fn pull(&mut self, out: &mut [u8], max_frames: usize) -> Pull {
+        if let Some(pending) = self.poll_reload() {
+            return pending;
+        }
         match self.ring.pull(out, max_frames) {
             Pull::Frames(frames) => {
                 self.delivered = self.delivered.saturating_add(frames as u64);
                 Pull::Frames(frames)
             }
             Pull::Failed(error) => {
-                if !self.refetched && self.take_refetch_error() {
-                    self.refetched = true;
-                    if self.reload().is_ok() {
-                        return Pull::Pending;
-                    }
+                if self.begin_reload() {
+                    return Pull::Pending;
                 }
                 Pull::Failed(error)
             }
@@ -279,97 +365,76 @@ impl StreamInner {
         }
     }
 
-    fn take_refetch_error(&self) -> bool {
-        self.error_slot
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-            .is_some_and(|error| matches!(error, FetchError::Expired | FetchError::RateLimited(_)))
+    fn poll_reload(&mut self) -> Option<Pull> {
+        match std::mem::replace(&mut self.reload, Reload::Idle) {
+            Reload::Loading(mut rx) => match rx.try_recv() {
+                Ok(Ok(plan)) => match self.apply_reload(plan) {
+                    Ok(()) => Some(Pull::Pending),
+                    Err(error) => {
+                        self.reload = Reload::Failed(error.clone());
+                        Some(Pull::Failed(error))
+                    }
+                },
+                Ok(Err(error)) => {
+                    self.reload = Reload::Failed(error.clone());
+                    Some(Pull::Failed(error))
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    self.reload = Reload::Loading(rx);
+                    Some(Pull::Pending)
+                }
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    let error = SourceError::Network("refetch encerrado".to_string());
+                    self.reload = Reload::Failed(error.clone());
+                    Some(Pull::Failed(error))
+                }
+            },
+            Reload::Failed(error) => {
+                self.reload = Reload::Failed(error.clone());
+                Some(Pull::Failed(error))
+            }
+            Reload::Idle => None,
+        }
     }
 
-    fn reload(&mut self) -> Result<(), SourceError> {
+    fn begin_reload(&mut self) -> bool {
+        if self.refetched {
+            return false;
+        }
+        let Some(error) = self.error_slot.lock().ok().and_then(|mut slot| slot.take()) else {
+            return false;
+        };
+        if !matches!(error, FetchError::Expired | FetchError::RateLimited(_)) {
+            return false;
+        }
+        self.refetched = true;
+        let (tx, rx) = oneshot::channel();
         let client = self.client.clone();
         let track_id = self.track_id;
-        let quality = self.quality.clone();
-        let info = self
-            .runtime
-            .block_on(async move { client.playback_info(track_id, &quality).await })
-            .map_err(|error| SourceError::Network(error.to_string()))?;
-        ensure_full_track(&info).map_err(|error| SourceError::Network(error.to_string()))?;
-        if !info.is_dash() {
-            return Err(SourceError::Decode("manifesto não é DASH".to_string()));
-        }
-        let xml = String::from_utf8(
-            info.manifest_bytes()
-                .map_err(|error| SourceError::Network(error.to_string()))?,
-        )
-        .map_err(|error| SourceError::Decode(error.to_string()))?;
-        let dash =
-            DashManifest::parse(&xml).map_err(|error| SourceError::Decode(error.to_string()))?;
-        if dash
-            .sample_rate
-            .is_some_and(|rate| rate != self.format.sample_rate)
-        {
-            return Err(SourceError::Decode("taxa mudou no refetch".to_string()));
-        }
-        if dash
-            .bit_depth
-            .is_some_and(|bits| u32::from(bits) > u32::from(self.format.valid_bits))
-        {
-            return Err(SourceError::Decode(
-                "profundidade mudou no refetch".to_string(),
-            ));
-        }
-        let is_flac = dash
-            .codecs
-            .as_deref()
-            .map(|codecs| codecs.to_ascii_lowercase().contains("flac"))
-            .unwrap_or(false);
-        if !is_flac {
-            return Err(SourceError::Decode("codec não é FLAC".to_string()));
-        }
-        let urls = dash.segment_urls();
-        if urls.is_empty() {
-            return Err(SourceError::Decode("MPD sem segmentos".to_string()));
-        }
-        let starts = dash.segment_starts();
-        let init = self
-            .runtime
-            .block_on(fetch_bytes(&dash.init_url))
-            .map_err(|error| SourceError::Network(error.to_string()))?;
+        let quality = self.plan.actual_quality.clone();
+        let delivered = self.delivered;
         let rate = f64::from(self.format.sample_rate.max(1));
-        let seconds = self.delivered as f64 / rate;
-        let mut segment = 0usize;
-        for (index, start) in starts.iter().enumerate() {
-            if seconds >= *start {
-                segment = index;
-            } else {
-                break;
-            }
+        let format = self.format;
+        self.runtime.spawn(async move {
+            let result = reload_plan(client, track_id, &quality, delivered, rate, format).await;
+            let _ = tx.send(result);
+        });
+        self.reload = Reload::Loading(rx);
+        true
+    }
+
+    fn apply_reload(&mut self, plan: ReloadPlan) -> Result<(), SourceError> {
+        self.plan = plan.plan;
+        self.init = plan.init;
+        if let Some(total_frames) = plan.total_frames {
+            self.total_frames = Some(total_frames);
         }
-        if segment >= urls.len() {
-            return Err(SourceError::Decode("seek fora da faixa".to_string()));
-        }
-        let start_frame = (starts.get(segment).copied().unwrap_or(0.0) * rate) as u64;
-        let skip = self.delivered.saturating_sub(start_frame);
-        let total_seconds = dash.total_seconds();
-        self.total_frames =
-            total_seconds.map(|seconds| (seconds * f64::from(self.format.sample_rate)) as u64);
-        self.plan = FetchPlan {
-            init_url: dash.init_url,
-            segment_urls: urls,
-            segment_starts: starts,
-            total_seconds,
-            actual_quality: info.audio_quality.unwrap_or_else(|| self.quality.clone()),
-        };
-        self.init = init.clone();
-        self.start(segment, init, skip, None)?;
-        self.refetched = true;
-        Ok(())
+        self.start(plan.segment, plan.prefix, plan.skip, None)
     }
 
     fn seek(&mut self, frame: u64) -> Result<(), SourceError> {
         self.refetched = false;
+        self.reload = Reload::Idle;
         let frame = self
             .total_frames
             .map(|total| frame.min(total))
@@ -450,3 +515,214 @@ impl std::fmt::Display for StreamUnsupported {
 }
 
 impl std::error::Error for StreamUnsupported {}
+
+async fn reload_plan(
+    client: V1Client,
+    track_id: i64,
+    quality: &str,
+    delivered: u64,
+    rate: f64,
+    format: AudioFormat,
+) -> Result<ReloadPlan, SourceError> {
+    let info = client
+        .playback_info(track_id, quality)
+        .await
+        .map_err(network_error)?;
+    ensure_full_track(&info).map_err(network_error)?;
+    if !info.is_dash() {
+        return Err(SourceError::Decode("manifesto não é DASH".to_string()));
+    }
+    let xml = String::from_utf8(info.manifest_bytes().map_err(network_error)?)
+        .map_err(|error| SourceError::Decode(error.to_string()))?;
+    let dash = DashManifest::parse(&xml).map_err(decode_error)?;
+    let is_flac = dash
+        .codecs
+        .as_deref()
+        .map(|codecs| codecs.to_ascii_lowercase().contains("flac"))
+        .unwrap_or(false);
+    if !is_flac {
+        return Err(SourceError::Decode("codec não é FLAC".to_string()));
+    }
+    let urls = dash.segment_urls();
+    if urls.is_empty() {
+        return Err(SourceError::Decode("MPD sem segmentos".to_string()));
+    }
+    let starts = dash.segment_starts();
+    let seconds = delivered as f64 / rate;
+    let mut segment = 0usize;
+    for (index, start) in starts.iter().enumerate() {
+        if seconds >= *start {
+            segment = index;
+        } else {
+            break;
+        }
+    }
+    if segment >= urls.len() {
+        return Err(SourceError::Decode("seek fora da faixa".to_string()));
+    }
+    let init = fetch_bytes(&dash.init_url)
+        .await
+        .map_err(|error| SourceError::Network(error.to_string()))?;
+    let segment_url = urls
+        .get(segment)
+        .cloned()
+        .ok_or_else(|| SourceError::Decode("seek fora da faixa".to_string()))?;
+    let first = fetch_bytes(&segment_url)
+        .await
+        .map_err(|error| SourceError::Network(error.to_string()))?;
+    let mut prefix = init.clone();
+    prefix.extend_from_slice(&first);
+    let probed = probe_format(prefix.clone())?;
+    require_same_format(probed, format)?;
+    let total_seconds = dash.total_seconds();
+    let total_frames =
+        total_seconds.map(|seconds| (seconds * f64::from(format.sample_rate)) as u64);
+    if total_frames.is_some_and(|total| total < delivered) {
+        return Err(SourceError::Decode("duração mudou no refetch".to_string()));
+    }
+    let start_frame = (starts.get(segment).copied().unwrap_or(0.0) * rate) as u64;
+    Ok(ReloadPlan {
+        init,
+        prefix,
+        segment: segment + 1,
+        skip: delivered.saturating_sub(start_frame),
+        plan: FetchPlan {
+            init_url: dash.init_url,
+            segment_urls: urls,
+            segment_starts: starts,
+            total_seconds,
+            actual_quality: info.audio_quality.unwrap_or_else(|| quality.to_string()),
+        },
+        total_frames,
+    })
+}
+
+fn network_error(error: impl std::fmt::Display) -> SourceError {
+    SourceError::Network(error.to_string())
+}
+
+fn decode_error(error: impl std::fmt::Display) -> SourceError {
+    SourceError::Decode(error.to_string())
+}
+
+fn probe_format(prefix: Vec<u8>) -> Result<AudioFormat, SourceError> {
+    PcmDecoder::open(Cursor::new(prefix), Some("mp4"))
+        .map(|probe| probe.format())
+        .map_err(decode_error)
+}
+
+fn require_same_format(actual: AudioFormat, expected: AudioFormat) -> Result<(), SourceError> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(SourceError::Decode("formato mudou no refetch".to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn fixture() -> (Vec<u8>, Vec<u8>) {
+        (
+            include_bytes!("../../tests/fixtures/init.mp4").to_vec(),
+            include_bytes!("../../tests/fixtures/seg1.m4s").to_vec(),
+        )
+    }
+
+    fn fixture_format(init: &[u8], first: &[u8]) -> AudioFormat {
+        let mut prefix = init.to_vec();
+        prefix.extend_from_slice(first);
+        probe_format(prefix).expect("probe")
+    }
+
+    fn full_decode(name: &str) -> crate::Decoded {
+        let (init, first) = fixture();
+        let mut bytes = init;
+        bytes.extend_from_slice(&first);
+        let path =
+            std::env::temp_dir().join(format!("talune-source-{name}-{}.m4a", std::process::id()));
+        std::fs::write(&path, &bytes).expect("fixture");
+        let decoded = crate::decode(&path).expect("decode");
+        let _ = std::fs::remove_file(&path);
+        decoded
+    }
+
+    fn pull_some(source: &mut StreamSource, out: &mut [u8], frame_bytes: usize) -> usize {
+        for _ in 0..200 {
+            match source.pull(out, out.len() / frame_bytes) {
+                Pull::Frames(frames) if frames > 0 => return frames,
+                Pull::Pending | Pull::Frames(_) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                other => panic!("pull inesperado: {other:?}"),
+            }
+        }
+        panic!("sem frames");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn seek_rebuilds_decoder_and_drops_wrong_frames() {
+        let (init, first) = fixture();
+        let full = full_decode("seek");
+        let format = fixture_format(&init, &first);
+        let frame_bytes = usize::from(format.channels) * usize::from(format.bits / 8);
+        let mut source =
+            StreamSource::from_segments(init, Arc::new(vec![first]), vec![0.0], format, None);
+        let mut out = vec![0u8; 65_536];
+        let head = pull_some(&mut source, &mut out, frame_bytes);
+        assert_eq!(
+            &out[..head * frame_bytes],
+            &full.pcm[..head * frame_bytes],
+            "primeiro trecho fora de ordem"
+        );
+        let target = 10_000usize;
+        source.seek(target as u64).expect("seek");
+        let frames = pull_some(&mut source, &mut out, frame_bytes);
+        let start = target * frame_bytes;
+        assert_eq!(
+            &out[..frames * frame_bytes],
+            &full.pcm[start..start + frames * frame_bytes],
+            "seek não descartou os frames errados"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancel_stops_fetch_and_decode_threads() {
+        let (init, first) = fixture();
+        let format = fixture_format(&init, &first);
+        let source = StreamSource::from_segments(
+            init,
+            Arc::new(vec![first, Vec::new()]),
+            vec![0.0, 2.0],
+            format,
+            None,
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        let started = Instant::now();
+        drop(source);
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    #[test]
+    fn refetch_probe_rejects_a_changed_format() {
+        let (init, first) = fixture();
+        let mut prefix = init;
+        prefix.extend_from_slice(&first);
+        let actual = probe_format(prefix.clone()).expect("probe");
+        assert_eq!(actual.sample_rate, 44_100);
+        assert!(require_same_format(actual, actual).is_ok());
+        let mut changed = actual;
+        changed.sample_rate = 48_000;
+        assert!(require_same_format(actual, changed).is_err());
+        changed = actual;
+        changed.channels = 1;
+        assert!(require_same_format(actual, changed).is_err());
+        changed = actual;
+        changed.valid_bits = actual.valid_bits.saturating_sub(8);
+        assert!(require_same_format(actual, changed).is_err());
+        assert!(probe_format(b"nao e audio".to_vec()).is_err());
+    }
+}

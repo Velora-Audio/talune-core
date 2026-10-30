@@ -48,6 +48,14 @@ impl std::error::Error for FetchError {}
 
 pub struct SegmentFetcher;
 
+type FetchFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, FetchError>> + Send>>;
+type Fetcher = Arc<dyn Fn(String, Arc<AtomicBool>) -> FetchFuture + Send + Sync>;
+
+fn network_fetch(url: String, cancel: Arc<AtomicBool>) -> FetchFuture {
+    Box::pin(async move { fetch_with_retry(&url, &cancel).await })
+}
+
 impl SegmentFetcher {
     pub fn spawn(
         runtime: &tokio::runtime::Handle,
@@ -55,6 +63,50 @@ impl SegmentFetcher {
         start_index: usize,
         writer: Option<Arc<Mutex<Option<PartWriter>>>>,
         cancel: Arc<AtomicBool>,
+    ) -> (mpsc::Receiver<Result<Vec<u8>, FetchError>>, JoinHandle<()>) {
+        Self::spawn_with(
+            runtime,
+            plan,
+            start_index,
+            writer,
+            cancel,
+            Arc::new(network_fetch),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spawn_memory(
+        runtime: &tokio::runtime::Handle,
+        plan: FetchPlan,
+        start_index: usize,
+        cancel: Arc<AtomicBool>,
+        segments: Arc<Vec<Vec<u8>>>,
+    ) -> (mpsc::Receiver<Result<Vec<u8>, FetchError>>, JoinHandle<()>) {
+        let fetch: Fetcher = Arc::new(move |url, _cancel| {
+            let segments = segments.clone();
+            Box::pin(async move {
+                let index = url
+                    .rsplit('/')
+                    .next()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .ok_or(FetchError::Status(404))?;
+                match segments.get(index) {
+                    Some(bytes) if bytes.is_empty() => std::future::pending().await,
+                    Some(bytes) => Ok(bytes.clone()),
+                    None => Err(FetchError::Status(404)),
+                }
+            })
+        });
+        Self::spawn_with(runtime, plan, start_index, None, cancel, fetch)
+    }
+
+    fn spawn_with(
+        runtime: &tokio::runtime::Handle,
+        plan: FetchPlan,
+        start_index: usize,
+        writer: Option<Arc<Mutex<Option<PartWriter>>>>,
+        cancel: Arc<AtomicBool>,
+        fetch: Fetcher,
     ) -> (mpsc::Receiver<Result<Vec<u8>, FetchError>>, JoinHandle<()>) {
         let (tx, rx) = mpsc::channel(3);
         let task = runtime.spawn(async move {
@@ -68,7 +120,7 @@ impl SegmentFetcher {
                     completed = false;
                     break;
                 };
-                match fetch_with_retry(url, &cancel).await {
+                match fetch(url.clone(), cancel.clone()).await {
                     Ok(bytes) => {
                         if let Some(writer) = &writer {
                             if let Ok(mut guard) = writer.lock() {
