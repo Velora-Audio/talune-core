@@ -36,6 +36,44 @@ Final: minor (deferred): PcmRing::pull não tem deadline; cancel/close acorda, m
 Final: minor (deferred): seek durante download invalida o `.part` e a faixa deixa de ser cacheada; cache só fecha em reprodução linear.
 Final: fixed segment_frames for unknown duration before popping the front segment — cargo test → 90 passed.
 Final: fixed FileSource to decode cached files incrementally and ignore num_frames=0; Apple debug cache hit 192/24 abriu em 0,2 s — cargo test → 90 passed.
+Resume 2026-10-30: user directed one subagent at a time on deepseek-v4.1-flash#max; reconcile Tasks 1–18, then Task 19 → 20, Task 21 → 22, Task 23.
+Ruling: Tasks 1–18 stay complete; the first pass is review/fix of the existing branch, not reimplementation — avoids paying twice for finished work.
+Ruling: Tasks 19 and 20 reopen despite earlier skip; user explicitly ordered phase 2 — if wrong, revert the new commits only.
+Ruling: Task 21/22 run against a local fake Range server; real BTS URL is unavailable and phase 0 showed DASH for every tested quality — if real BTS differs, rework the adapter, not the Source contract.
+Ruling: Task 23 does not change the default without Windows/WASAPI validation; engine wiring may land, default stays Buffered — if wrong, the default flip is one line plus retest.
+Preflight 19–23:
+| Pair | Shared surface | Finding | Ruling |
+| --- | --- | --- | --- |
+| 18 → 19 | `talune-api/src/v1.rs`, `PlaybackError` | 19 consumes typed errors from 18 | proceed |
+| 19 → 20 | none | protocol field independent of auth | proceed |
+| 20 → core | `StatusSnapshot`, `event.rs` | protocol must commit before core | protocol first |
+| 21 → 22 | `stream/bts.rs` | 22 extends 21's BtsSource | 21 first |
+| 21/22 → 23 | `stream/mod.rs`, resolver | default flip depends on 21/22 | keep Buffered until Windows proof |
+| 23 → Cargo.toml | version bump | AGENTS says stop before Cargo.toml | defer tag/bump |
+Review 2026-10-30 (4d51ff8..8c60bb7): 2 Critical, 7 Important, 15 Minor; report at `.superpowers/sdd/2026-10-30-streaming-playback/task-18b-review-report.md`.
+Ruling: fix wave takes Critical 1–2 and Important 1–4 now, with tests for the touched seek/ring/refetch/completion paths — these block promoting Streaming beyond the Apple example.
+Ruling: Important 5 (API 429/Retry-After, CredentialRevoked, 404 index) lands with the Task 18 follow-up before Task 19 — it belongs to phase-2 robustness.
+Ruling: Important 7 (seek into fetched-but-undecoded channel) and Minor items defer to their task follow-ups or merge — they do not change the cold-start acceptance; if wrong, seek latency stays above 150 ms for forward seeks.
+Ruling: Task 18 stays complete for cold streaming but its API-side gap is tracked as open until the follow-up commit.
+Task 18b: fix round 1/5 (5 addressed, 3 open — Buffered URL leak, dead FileSource after-target guard, reload task not cancelled; commits 8c60bb7..89483b7)
+Task 18b: minor (deferred): reload state machine has no end-to-end test; fake playback_info seam lands with Task 18 follow-up.
+Task 18b: minor (deferred): PcmDecoder time-base fallback does not rescue formats that reject SeekTo::Time.
+Task 18b: minor (deferred): cache-hit m4a/AAC late seek has no test; FLAC only.
+Task 18b: complete (commits b7078d6..7eee374, review clean; API 429, revoked mapping, 404 index, validated base seam).
+Task 18b: minor (deferred): 403 spec row omits `Other`/400 mapping; harmless doc precision.
+Task 19: start
+Task 19: complete (commits 7eee374..6f77039, review approved; 0 Critical, 0 Important, 7 Minor deferred).
+Task 19: minor (deferred): concurrent refresh last-write-wins; failure test lacks refresh counter; get_json failure/no-source tests missing; 401 fallback interpolates raw body; assertion messages print raw request; auth spec code map omits v1.rs; recording_server reads once.
+Task 20: complete (protocol 76b0881 on feat/buffering-state; core 6f77039..81ca009, review clean; optional buffering field, 250 ms transition, resets covered).
+Task 20: blocked (CI): core CI checks out talune-protocol default branch; v1.3 is only on the local feat/buffering-state branch. Needs merge/tag/push authorization.
+Task 20: minor (deferred): different-format gapless clear branch has no dedicated test; 220 ms window only rejects 200 ms; stale plan line mentions a nonexistent docs/specs/protocol.md.
+Task 21: cancelled — ttfs_bench probe of 11344866, 14221362, 14230281 and 251380837 all returned application/dash+xml; no BTS URL exists to measure Range, and the plan makes this optional when LOSSLESS is DASH. If a BTS track appears, re-open.
+Task 22: cancelled — depends on Task 21's BtsSource; no BTS stream to attach OLD_AES range decryption to.
+Task 23: blocked — no Windows/WASAPI host to validate exclusive with Streaming; default stays Buffered. One-line flip remains for the Windows machine.
+Final review 2026-10-30: 1 Critical (MF-1 protocol branch not on CI main), 4 Important (MF-2 initial 403 refetch, MF-3 bench signed URL, MF-4 lazy preload bypass, MF-5 10 s network cut); report `.superpowers/sdd/2026-10-30-streaming-playback/final-review.md`.
+Ruling: fix MF-2..MF-5 in one wave; MF-1 waits for explicit merge/push authorization because it changes the shared protocol branch and CI.
+Ruling: MF-5 resolves toward the spec, not the plan: extend network retry to a bounded 10 s budget and keep 429/backoff behavior; if wrong, revert to the 3-attempt plan policy and amend spec §8.
+Ruling: deferred triage items marked Fix by the final review stay deferred until Streaming becomes default; they do not block the Buffered merge.
 Fix wave 2026-10-30 (8c60bb7..d9a4259): Critical 1–2 and Important 1–4 from the review, plus the seek/cancel/aborted-part acceptance tests.
 Final: fixed FetchError::Network strips the request URL with without_url — tests `send_error_strips_the_signed_query`, `body_error_strips_the_signed_query`.
 Final: fixed PcmRing::pull waits 50 ms and returns Pull::Pending when empty; a closed empty ring still returns End — test `empty_open_ring_returns_pending_without_blocking`.
@@ -45,7 +83,5 @@ Final: fixed refetch runs as an async task returning Pull::Pending; no Handle::b
 Final: fixed completed comes from natural end/boundary (true) and stop/skip (false) regardless of total_frames — tests `natural_end_with_unknown_duration_is_completed`, `user_stop_with_unknown_duration_is_not_completed`, `user_stop_after_playing_is_not_completed`.
 Final: added Task 12 tests `seek_rebuilds_decoder_and_drops_wrong_frames`, `cancel_stops_fetch_and_decode_threads` and Task 14 `aborted_part_is_never_found_by_cache_find`.
 Final: tests: cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test → 101 passed.
-Task 18b (API): complete (commits 1279dbb..dbb026a). `V1Client::with_base_url` seam for offline tests; `playback_info` retries 429 with `Retry-After` capped at 10 s (3 attempts); `CredentialRevoked` maps to `SourceError::Network("unauthorized")`; 404 carries the segment index; tests: cargo test → 116 passed.
-Task 18b (API): Ruling: the base-url seam is public and explicit so Task 19 can test token refresh against a loopback server without an environment variable.
-Task 18b (API) round 1: complete (commits b8bebbd..0305116, docs follow-up). `with_base_url` validates the base (https or loopback http, no userinfo/query/fragment, trailing slash stripped) and returns `Result`; `new` stays on `API_BASE`; dead playback-info fallback removed; segment fetcher does not sleep after the final 429; playback spec corrected for 401/403/429; cargo test → 122 passed.
-Task 19: complete (commits 7eee374..d40f16e). `TokenSource` em `talune-api`; o `V1Client` compartilha o token entre clones e renova uma vez sob 401 em `playback_info` e `get_json`; 401 persistente mantém `CredentialRevoked`; testes: cargo test → 129 passed.
+Task 18b (API): complete (commits 1279dbb..dbb026a, docs 82051bd). `V1Client::with_base_url`; playback_info 429 retry with Retry-After cap 10 s; CredentialRevoked → `SourceError::Network("unauthorized")`; 404 carries the segment index; cargo test → 116 passed.
+Task 18b (API) round 1: complete (commits b8bebbd..0305116, docs 7eee374). `with_base_url` validates scheme/host/userinfo/query/fragment and returns Result; `new` uses API_BASE directly; dead fallback removed; no sleep after final segment 429; spec error matrix corrected; cargo test → 122 passed.
