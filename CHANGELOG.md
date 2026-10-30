@@ -26,6 +26,16 @@ externo, escopos `r_usr w_usr`, sem secret.
 - `talune-playback`: parser DASH com `BaseURL`, `$Time$`, `$RepresentationID$`,
   `$Bandwidth$`, `SegmentList`, escolha de representação e recusa de
   `ContentProtection`.
+- `talune-player`: `Source` pull-based, `DecodedSource`, `FileSource` e fim por
+  `Pull::End`; `Resolver::open`.
+- `talune-playback`: `StreamSource` DASH FLAC por segmento, ring PCM de 3 s,
+  decode em thread, seek por segmento e cancelamento.
+- `talune-playback`: `PartWriter` e write-through de cache em `.part` com
+  commit atômico.
+- `talune-playback`: escada de qualidade com `Ceiling` e refetch de URLs
+  expiradas.
+- `ttfs_bench` para medir tempo até o primeiro som, probe não-seekable e hash
+  do PCM streamado.
 
 ### Changed
 
@@ -68,6 +78,13 @@ externo, escopos `r_usr w_usr`, sem secret.
 - `PREVIEW` de 30 s é recusado antes do download; cache hit não chama a API.
 - Qualidade devolvida pela API é usada na chave de cache.
 - DASH compara MIME exato e desfaz escape XML.
+- MPD com `@duration` sem `SegmentTimeline` expande todos os segmentos; antes
+  virava um único segmento e emitia `TrackEnded` falso.
+- `UnexpectedEof` no caminho streaming vira erro de rede, não fim de faixa.
+- Cancelamento do `SegmentReader` devolve `ConnectionAborted`, não
+  `Interrupted`, para o Symphonia não re-tentar para sempre.
+- Preload da próxima faixa só dispara nos últimos 30 s.
+- Cache `.part` só é promovido com `init` + todos os segmentos.
 - Cache e tokens não removem o destino antes do rename.
 - OAuth valida `state` antes do 200 e fecha conexão ociosa em 5 s.
 - `QueueState` não guarda mais nome de device.

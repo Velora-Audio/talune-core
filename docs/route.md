@@ -1,6 +1,6 @@
 # Rota do Talune Core
 
-Atualizado em 2026-10-28. Este repositório inicia um histórico novo.
+Atualizado em 2026-10-30. Este repositório inicia um histórico novo.
 
 Leia este arquivo antes de qualquer tarefa. Se código e documento divergirem,
 o código vence: corrija o documento antes de continuar.
@@ -24,6 +24,8 @@ o código vence: corrija o documento antes de continuar.
 | v2 search/track/manifest | `v2.rs` | feito |
 | BTS + OLD_AES | `manifest.rs`, `decryption.rs` | feito |
 | DASH/AAC-LC (`HIGH`) | `talune-playback/src/dash.rs` | feito; `LOW` HE-AAC fora |
+| DASH FLAC por segmento + ring PCM | `talune-playback/src/stream` | feito; `Streaming` opt-in |
+| Cache write-through `.part` | `talune-playback/src/cache.rs` | feito |
 | FLAC + AAC-LC (Symphonia 0.6.1) | `talune-playback/src/lib.rs` | feito |
 | WASAPI shared/exclusive + bit-perfect | `talune-windows/engine/src/win.rs` | feito |
 | Controller (pause/resume/seek/next) | `talune-windows/engine/src/player.rs` | feito; migração para `talune-player` pendente |
@@ -50,8 +52,7 @@ Não afirmar que existe:
 - UI Windows, macOS, Android, iOS ou TV.
 - Superfície FFI (`talune-ffi`).
 - Sinks Apple/Android nos repos de plataforma.
-- Streaming por range e ring buffer.
-- macOS compilado ou testado.
+- Streaming BTS por `Range` (DASH FLAC já existe).
 - Alertas, notificações e novidades personalizadas.
 - Gênero musical (a API não expõe).
 - Capa animada na UI.
@@ -71,14 +72,14 @@ Windows e CoreAudio já saíram do core:
 | `player.rs` | core | `talune-windows/engine` |
 | `mac.rs` | core | `talune-apple/native` |
 
-Pendente: validar CoreAudio em macOS real, criar `talune-ffi` e mover o
-transporte Unix/macOS.
+Pendente: criar `talune-ffi`, mover o transporte Unix/macOS e validar
+`StreamMode::Streaming` no WASAPI.
 
 ## 5. Próximos passos
 
 1. Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
 2. Criar `talune-ffi` e gerar bindings Swift e Kotlin.
-3. Validar `talune-apple-native` em macOS real.
+3. Validar `StreamMode::Streaming` no `talune-windows/engine`.
 4. Primeira tela Windows sobre `taluned-win`.
 5. Repos Apple e Android só quando houver fatia de UI.
 
@@ -120,7 +121,7 @@ cargo build --release -p talune-cli
 
 ```
 crates/talune-api       auth, v1/v2, manifests, cripto, sessão desktop
-crates/talune-playback  decode, DASH, fila e cache
+crates/talune-playback  decode, DASH, streaming por segmento, fila e cache
 crates/talune-library   SQLite, sync, filtros, labels, histórico, fila
 crates/talune-player    player compartilhado: fila, preload, gapless, recuperação
 crates/talune-cli       binário talune
@@ -139,5 +140,4 @@ workspace               manifesto e bootstrap dos repos irmãos
 - Realtek recusa 24/96 exclusivo (`UnsupportedFormat`).
 - `target/` e caches locais não entram no Git.
 - O controller é só Windows; comandos do CLI falham em outro SO.
-- `prepare` ainda baixa a faixa mesmo com cache existente.
 - Docs antigos podem citar clientes alternativos; a decisão vigente é ADR 0005.

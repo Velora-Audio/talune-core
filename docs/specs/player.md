@@ -48,12 +48,19 @@ app/engine ── Player (handle) ── canal de comandos ── thread do play
 
 `Resolver`:
 
-- `load(track_id, quality)` devolve `Decoded` (assíncrono);
+- `load(track_id, quality)` devolve `Decoded` (assíncrono, caminho buffered);
+- `open(track_id, quality)` devolve `Box<dyn Source>`; o default embrulha
+  `load` em `DecodedSource` e `TidalResolver` pode devolver `StreamSource`
+  (DASH segmentado);
 - `radio(seed)` devolve ids de faixas para autoplay (opcional; padrão vazio).
 
+`Source` é pull-based: `format`, `total_frames`, `pull(out, max_frames)`,
+`seek(frame)` e `buffered_frames`. `Pull` devolve `Frames(n)`, `Pending`,
+`End` ou `Failed(SourceError)`.
+
 Implementação TIDAL: `talune_playback::resolver::TidalResolver`, com
-`prepare`, `decode_cached` e `track_radio` (limite 20). O flag legado continua
-no resolver.
+`prepare`, `decode_cached`, `track_radio` (limite 20), `with_mode`
+(`Buffered`/`Streaming`) e `with_ceiling`. O flag legado continua no resolver.
 
 ## 3. Comandos
 
@@ -107,7 +114,7 @@ no resolver.
 
 ## 7. Preload e gapless
 
-- O preload da faixa seguinte começa quando a faixa atual começa.
+- O preload da faixa seguinte começa nos últimos 30 s da faixa atual.
 - Mudança de fila, repeat ou shuffle, `play` e `jump` cancelam o preload
   (task abortada) e descartam carga com geração antiga.
 - Mesmo formato: a faixa seguinte é escrita na mesma saída, sem drain e sem
@@ -144,8 +151,7 @@ no resolver.
   não toca.
 - Volume de software só em shared.
 - Volume de hardware e release explícito de device não existem.
-- Streaming por range e ring buffer não existem; a carga ainda é arquivo
-  completo.
+- DASH FLAC usa `StreamSource`; BTS legado continua baixando a faixa inteira.
 - HE-AAC/SBR (`LOW`) não é suportado.
 
 ## 12. Testes
@@ -157,7 +163,10 @@ Testes de integração com saída e resolver falsos (`crates/talune-player/tests
 - formato diferente reabre a saída;
 - queda de device recupera a partir da posição ouvida;
 - preload obsoleto é cancelado;
+- preload só dispara nos últimos 30 s;
 - `max_seconds` conta áudio ouvido;
+- `Pull::End`, `Pending` e seek da source;
+- `Repeat::One` reabre a faixa.
 - exclusivo recusado cai para shared;
 - evento igual ao fixture do protocolo.
 

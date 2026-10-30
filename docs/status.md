@@ -1,6 +1,6 @@
 # Status
 
-Data: 2026-10-28. Fase: core portátil com player compartilhado; engine Windows e CoreAudio fora do core; UI não iniciada.
+Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
 
 ## Feito
 
@@ -19,11 +19,23 @@ Data: 2026-10-28. Fase: core portátil com player compartilhado; engine Windows 
 - WASAPI shared/exclusive, seleção de dispositivo, retry e bit-perfect.
 - Player compartilhado em `talune-player`: fila, repeat, shuffle da cauda,
   autoplay por rádio, preload e eventos tipados.
+- `Source` pull-based (`DecodedSource`, `FileSource`, `StreamSource`) e fim por
+  `Pull::End`; `Pull::Pending` não avança o frame escrito.
+- Preload da próxima faixa só nos últimos 30 s.
+- Streaming DASH FLAC por segmento: `init` + segmento 0 antes do play, fetcher
+  em série, decode incremental em thread, ring PCM de 3 s, seek por segmento
+  com atalho dentro da janela e cancelamento.
+- Write-through de cache em `.part` com commit só depois de todos os segmentos,
+  incluindo `init` + segmento 0.
+- `Ceiling` ligado à escada HI_RES → LOSSLESS → HIGH.
+- TTFS medido: p95 397 ms em 16/44 e 1,212 s em 24/192; hash do PCM streamado
+  igual ao `decode()` do arquivo em cache.
 - Gapless no mesmo formato, sem drain e sem padding; formato diferente reabre a saída.
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 57 testes no core, incluindo 8 de integração do player com saída e resolver falsos.
+- 90 testes no core, incluindo 13 de integração do player com saída e resolver
+  falsos e 11 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
   `taluned-win`.
 - Biblioteca SQLite com favoritos, downloads, labels e fila.
@@ -36,6 +48,8 @@ Data: 2026-10-28. Fase: core portátil com player compartilhado; engine Windows 
 - Contrato `talune-protocol` v1.2 (aditivo), já em `main`.
 
 - Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC `OLD_AES`, decode e saída CoreAudio (shared, 44.1 kHz/16).
+- Streaming DASH validado em macOS em 2026-10-30: 16/44, 96/24 e 192/24,
+  primeiro som em 0,2–1,2 s, seek de 30 s, fallback exclusive → shared.
 
 ## Bloqueios
 
@@ -44,9 +58,11 @@ Data: 2026-10-28. Fase: core portátil com player compartilhado; engine Windows 
   [specs/credentials.md](specs/credentials.md) e ADR 0008; seleção ainda não
   implementada.
 - **Modo legado**: token expira em ~4 h e não tem refresh.
-- **Áudio**: download completo, decode em RAM, sem ring buffer.
+- **Áudio**: DASH FLAC usa streaming por segmento; BTS legado ainda baixa a
+  faixa inteira e não tem `Range`.
 - **HE-AAC**: `LOW` não tem SBR no Symphonia; não prometer áudio correto.
-- **Plataforma**: CoreAudio ainda não compila/validado em macOS; sinks Android/Linux não existem.
+- **Plataforma**: CoreAudio validado em macOS; WASAPI ainda precisa validar
+  `StreamMode::Streaming`. Sinks Android/Linux não existem.
 - **UI**: nenhuma tela.
 
 ## Pendências
@@ -58,7 +74,7 @@ Data: 2026-10-28. Fase: core portátil com player compartilhado; engine Windows 
 - Cache com expiração por idade e criptografia.
 - Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
 - Volume de hardware e release device explícito.
-- Streaming por range.
+- Streaming BTS por `Range` e validação WASAPI com `StreamMode::Streaming`.
 - Implementar `credential.rs`, seleção por candidato e medição de teto.
 
 ## Critério para a primeira UI

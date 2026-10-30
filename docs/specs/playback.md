@@ -9,14 +9,33 @@ Detalhes de saída de áudio em [audio-engine](audio-engine.md).
 Reproduzir faixas TIDAL com qualidade verificável e indicação honesta de
 bit-perfect, sem contornar DRM.
 
-## 2. Fluxo implementado (legado experimental, ADR 0002)
+## 2. Fluxos implementados
+
+### 2.1 DASH segmentado (streaming)
+
+```
+cache hit? devolve arquivo e encerra
+  → playbackinfo
+  → recusa PREVIEW
+  → manifest DASH FLAC em fMP4
+  → GET init + segmento 0
+  → probe Symphonia no buffer
+  → fetcher em série a partir do segmento 1
+  → decode em thread própria → ring PCM de 3 s
+  → player puxa PCM → CoreAudio/WASAPI
+  → write-through do init + segmentos em .part
+```
+
+O primeiro som sai depois de `init` + primeiro segmento. `StreamMode::Buffered`
+continua o default até a validação de Windows; o app Apple ativa
+`StreamMode::Streaming` explicitamente.
+
+### 2.2 BTS legado (experimental, ADR 0002)
 
 ```
 sessão do desktop oficial (sync-token / import-token)
   → cache hit? devolve o arquivo e encerra
   → GET /v1/tracks/{id}/playbackinfopostpaywall
-  → playbackinfo
-  → recusa PREVIEW
   → manifest BTS (base64)
   → download completo da primeira URL
   → se keyId: deriva chave OLD_AES e decifra
@@ -82,22 +101,24 @@ criptografada.
 
 ## 6. Decode
 
-- Symphonia 0.6.1 (features `flac`, `aac`, `isomp4`), full decode em memória.
-  Detalhes em [decoding](decoding.md).
+- Symphonia 0.6.1 (features `flac`, `aac`, `isomp4`).
+- DASH FLAC: decode incremental por pacote em `PcmDecoder`; a thread de decode
+  enche o ring PCM e o player puxa por `Source`.
+- BTS/cache hit: `decode_reader` decodifica o arquivo inteiro em memória
+  quando o caminho buffered é usado.
 - Saída: PCM little-endian empacotado, `S16`/`S32`.
 - S16, S32 e F32 do decoder são convertidos para o store bits definido, sem
   resample.
-- Cache do arquivo decodificado não existe: cada `prepare` sem cache hit baixa
-  e decifra a faixa inteira antes de tocar (ver limitações em
-  [audio-engine](audio-engine.md)).
+- O caminho DASH não trata `UnexpectedEof` como fim de faixa; erro de rede vira
+  `Pull::Failed`, não `TrackEnded`.
+- Fase 1 aceita DASH FLAC. DASH AAC (`HIGH`/`LOW`) cai em `Buffered`.
 
 ## 7. Fila
 
 O core planeja a fila em `queue.rs`; o engine Windows executa em
 `talune-windows/engine/src/player.rs`.
 
-- Prefetch: a faixa `i+1` é baixada/decodificada em background enquanto a
-  faixa `i` toca.
+- Prefetch: a faixa `i+1` é aberta nos últimos 30 s da faixa `i`.
 - Se o formato da próxima faixa é igual, o `Output` não é reaberto; escreve
   direto, sem reabrir o dispositivo.
 - Se o formato muda, o output atual faz drain e abre novo.
@@ -140,3 +161,4 @@ difere do formato decodificado; não há conversão (ver [audio-engine](audio-en
 ## 11. Fora de escopo
 
 - Atmos, MQA, vídeo, Widevine/FairPlay, offline, letras sincronizadas.
+- Streaming BTS por `Range` (só DASH em fMP4 na fase 1).
