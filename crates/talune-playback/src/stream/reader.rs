@@ -1,7 +1,7 @@
 use crate::stream::fetch::FetchError;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use symphonia::core::io::MediaSource;
 use tokio::sync::mpsc;
@@ -11,6 +11,7 @@ pub struct SegmentReader {
     position: usize,
     rx: mpsc::Receiver<Result<Vec<u8>, FetchError>>,
     cancel: Arc<AtomicBool>,
+    error_slot: Option<Arc<Mutex<Option<FetchError>>>>,
     closed: bool,
 }
 
@@ -25,8 +26,14 @@ impl SegmentReader {
             position: 0,
             rx,
             cancel,
+            error_slot: None,
             closed: false,
         }
+    }
+
+    pub fn with_error_slot(mut self, slot: Arc<Mutex<Option<FetchError>>>) -> Self {
+        self.error_slot = Some(slot);
+        self
     }
 }
 
@@ -60,10 +67,15 @@ impl Read for SegmentReader {
                     self.position = 0;
                 }
                 Ok(Err(error)) => {
+                    if let Some(slot) = &self.error_slot {
+                        if let Ok(mut slot) = slot.lock() {
+                            *slot = Some(error.clone());
+                        }
+                    }
                     return Err(io::Error::new(
                         io::ErrorKind::ConnectionAborted,
                         error.to_string(),
-                    ))
+                    ));
                 }
                 Err(mpsc::error::TryRecvError::Empty) => {
                     std::thread::sleep(Duration::from_millis(5));

@@ -118,6 +118,11 @@ async fn fetch_with_retry(url: &str, cancel: &AtomicBool) -> Result<Vec<u8>, Fet
         }
         match fetch_once(url).await {
             Ok(bytes) => return Ok(bytes),
+            Err(FetchError::RateLimited(seconds)) => {
+                last = FetchError::RateLimited(seconds);
+                let wait = seconds.unwrap_or(1).min(10);
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+            }
             Err(error @ (FetchError::Network(_) | FetchError::Status(500..=599))) => {
                 last = error;
                 let backoff = 250u64 << attempt;

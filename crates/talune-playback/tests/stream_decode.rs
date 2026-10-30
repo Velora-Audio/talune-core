@@ -53,6 +53,18 @@ fn reader_surfaces_network_error_as_connection_aborted() {
 }
 
 #[test]
+fn reader_records_fetch_error_for_refetch() {
+    let (tx, rx) = channel();
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let mut reader = SegmentReader::new(Vec::new(), rx, Arc::new(AtomicBool::new(false)))
+        .with_error_slot(slot.clone());
+    tx.try_send(Err(FetchError::Expired)).unwrap();
+    let mut out = [0u8; 8];
+    assert!(reader.read(&mut out).is_err());
+    assert_eq!(*slot.lock().unwrap(), Some(FetchError::Expired));
+}
+
+#[test]
 fn reader_honours_cancel() {
     let (_tx, rx) = channel();
     let mut reader = SegmentReader::new(Vec::new(), rx, Arc::new(AtomicBool::new(true)));
