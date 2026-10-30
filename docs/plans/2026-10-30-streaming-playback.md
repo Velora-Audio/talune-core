@@ -10,8 +10,7 @@
 
 **Spec:** `labs/playback-specs/plano-final-streaming.md`
 
-> **Estado 2026-10-30:** Tasks 1–18 aplicadas. Tasks 19–23 não executadas:
-> auth opcional, protocolo de buffering, BTS sem URL real e Windows indisponível.
+> **Estado 2026-10-30:** Tasks 1–20 concluídas; Tasks 21–22 canceladas (todas as faixas medidas usam DASH, sem URL BTS); Task 23 bloqueada (sem Windows/WASAPI).
 > Caixa sem tick marca teste/etapa que não foi feita, mesmo quando o código existe.
 > Pós-plano: `FileSource` virou incremental; cache hit de 192/24 abriu em 0,2 s.
 
@@ -1305,12 +1304,12 @@ git commit -m "feat(playback): apply quality ceiling and fallback ladder"
 - `StreamSource` guarda `client: V1Client` para refazer `playback_info`.
 - `talune-api` expõe `PlaybackError` já tipado (`v1.rs:50`), não status cru.
 
-- [ ] **Step 1: teste com servidor fake**
+- [x] **Step 1: teste com servidor fake**
 
 Servidor local que responde 403 na primeira rodada e 200 na segunda; `StreamSource` deve refazer `playback_info` uma vez e continuar.
 Expected: `TrackStarted` normal, sem erro.
 
-- [ ] **Step 2: teste 429**
+- [x] **Step 2: teste 429**
 
 Servidor devolve `Retry-After: 2`; o fetcher espera ≥ 2 s e tenta de novo; segunda resposta 200.
 Expected: sucesso, sem `RATE_LIMITED`.
@@ -1356,21 +1355,21 @@ pub trait TokenSource: Send + Sync {
 ```
 `V1Client::with_token_source(...)`; `V1Client` mantém `new(token, country)` para compatibilidade.
 
-- [ ] **Step 1: teste de retry único**
+- [x] **Step 1: teste de retry único**
 
 Mock de `TokenSource` que devolve token velho e depois novo; servidor fake responde 401 na primeira e 200 na segunda.
 Expected: uma chamada de refresh, uma repetição, sucesso.
 
-- [ ] **Step 2: implementar**
+- [x] **Step 2: implementar**
 
 `V1Client` guarda `Option<Arc<dyn TokenSource>>`. Em 401: refresh uma vez, troca o token, repete. Se repetir 401, devolve `DenialReason`/erro atual.
 
-- [ ] **Step 3: rodar**
+- [x] **Step 3: rodar**
 
 Run: `cargo test -p talune-api token_source`
 Expected: PASS.
 
-- [ ] **Step 4: commit**
+- [x] **Step 4: commit**
 
 ```bash
 git add crates/talune-api/src/v1.rs crates/talune-api/src/auth.rs
@@ -1388,7 +1387,7 @@ git commit -m "feat(api): refresh token once on unauthorized"
 - Test: `talune-protocol/tests/...`
 
 **Interfaces:**
-- Produces: campo opcional `buffering: Option<bool>` em `StatusSnapshot` e em `PlaybackState` (`playback.state`); sem evento `playback.buffering`.
+- Produces: campo opcional `buffering: Option<bool>` em `StatusSnapshot` e `PlaybackState`; sem evento `playback.buffering` separado.
 
 - [x] **Step 1: spec e schema primeiro**
 
@@ -1414,6 +1413,8 @@ cd ../talune-core && git commit -m "feat(player): report buffering state"
 ## Fase 3 — BTS, Windows e default
 
 ### Task 21: BTS por `Range`
+
+> **Cancelada em 2026-10-30:** `ttfs_bench --probe-only` em 11344866, 14221362, 14230281 e 251380837 devolveu `application/dash+xml`; não há URL BTS para medir `Range`. O plano torna a task opcional quando LOSSLESS é DASH. Reabrir se uma faixa BTS aparecer.
 
 **Files:**
 - Create: `talune-core/crates/talune-playback/src/stream/bts.rs`
@@ -1443,6 +1444,8 @@ Se a fase 0 mostrar que LOSSLESS usa DASH, esta tarefa vira opcional e é marcad
 
 ### Task 22: OLD_AES em stream
 
+> **Cancelada em 2026-10-30:** depende do `BtsSource` da Task 21; não há stream BTS para ligar o decrypt por range.
+
 **Files:**
 - Modify: `talune-core/crates/talune-api/src/decryption.rs`
 - Modify: `talune-core/crates/talune-playback/src/stream/bts.rs`
@@ -1467,6 +1470,8 @@ git commit -m "feat(playback): stream legacy encrypted audio"
 ---
 
 ### Task 23: Windows em streaming e default
+
+> **Bloqueada em 2026-10-30:** não há host Windows/WASAPI para validar exclusive com `Streaming`; o default continua `Buffered` até essa prova.
 
 **Files:**
 - Modify: `talune-windows/engine` (resolver)

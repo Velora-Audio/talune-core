@@ -23,6 +23,11 @@ externo, escopos `r_usr w_usr`, sem secret.
 - `talune-api`: `Ceiling` mede e aplica o teto real de qualidade.
 - `talune-api`: `PlaybackError` com mapeamento de `subStatus`
   (`4005`, `4010`, `4032`, `4033`, `4035`, `11001..=11003`).
+- `talune-api`: `TokenSource` e refresh único em 401 para `playback_info` e
+  chamadas JSON; token compartilhado entre clones.
+- `talune-playback`: BTS por `Range` e OLD_AES em stream ficam opcionais;
+  as faixas medidas (11344866, 14221362, 14230281, 251380837) usam DASH FLAC,
+  então não há URL BTS para validar o caminho.
 - `talune-playback`: parser DASH com `BaseURL`, `$Time$`, `$RepresentationID$`,
   `$Bandwidth$`, `SegmentList`, escolha de representação e recusa de
   `ContentProtection`.
