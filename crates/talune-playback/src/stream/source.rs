@@ -16,7 +16,7 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle as TaskHandle;
 
 enum Inner {
-    File(FileSource),
+    File(Box<FileSource>),
     Stream(Box<StreamInner>),
 }
 
@@ -148,7 +148,7 @@ impl StreamSource {
         let format = source.format();
         let total_frames = source.total_frames();
         Ok(Self {
-            inner: Inner::File(source),
+            inner: Inner::File(Box::new(source)),
             format,
             total_frames,
         })

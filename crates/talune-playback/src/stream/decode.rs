@@ -17,6 +17,7 @@ pub struct PcmDecoder {
     track_id: u32,
     audio: AudioFormat,
     output_bits: u16,
+    total_frames: Option<u64>,
     samples16: Vec<i16>,
     samples32: Vec<i32>,
 }
@@ -77,6 +78,7 @@ impl PcmDecoder {
                 valid_bits,
             },
             output_bits,
+            total_frames: track.num_frames.filter(|frames| *frames > 0),
             samples16: Vec::new(),
             samples32: Vec::new(),
         })
@@ -84,6 +86,10 @@ impl PcmDecoder {
 
     pub fn format(&self) -> AudioFormat {
         self.audio
+    }
+
+    pub fn total_frames(&self) -> Option<u64> {
+        self.total_frames
     }
 
     pub fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
