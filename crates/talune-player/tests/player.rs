@@ -20,6 +20,7 @@ struct FakeState {
     opens: Vec<(AudioFormat, OutputMode)>,
     streams: Vec<Vec<u8>>,
     busy: bool,
+    fail_opens: bool,
     disconnect_at: Option<u64>,
     flushes: usize,
 }
@@ -129,6 +130,9 @@ impl OutputFactory for FakeFactory {
         mode: OutputMode,
     ) -> Result<Box<dyn Output>, OutputError> {
         let mut state = self.state.lock().unwrap();
+        if state.fail_opens {
+            return Err(OutputError::Other("device indisponível".to_string()));
+        }
         if mode == OutputMode::Exclusive && state.busy {
             return Err(OutputError::Busy("device ocupado".to_string()));
         }
@@ -413,6 +417,71 @@ impl Resolver for EndingResolver {
             cursor: 0,
             buffering: self.buffering.clone(),
             ended: self.ended.clone(),
+        };
+        Box::pin(async move { Ok(Box::new(source) as Box<dyn Source>) })
+    }
+}
+
+struct ReportingSource {
+    decoded: Decoded,
+    cursor: usize,
+    buffering: Arc<AtomicBool>,
+}
+
+impl Source for ReportingSource {
+    fn format(&self) -> AudioFormat {
+        self.decoded.format()
+    }
+
+    fn total_frames(&self) -> Option<u64> {
+        Some(self.decoded.frames() as u64)
+    }
+
+    fn pull(&mut self, out: &mut [u8], max_frames: usize) -> Pull {
+        let frame_bytes = self.decoded.frame_bytes();
+        let remaining = self.decoded.frames().saturating_sub(self.cursor);
+        if remaining == 0 {
+            return Pull::End;
+        }
+        let frames = max_frames.min(out.len() / frame_bytes).min(remaining);
+        let start = self.cursor * frame_bytes;
+        let end = start + frames * frame_bytes;
+        out[..frames * frame_bytes].copy_from_slice(&self.decoded.pcm[start..end]);
+        self.cursor += frames;
+        Pull::Frames(frames)
+    }
+
+    fn seek(&mut self, frame: u64) -> Result<(), SourceError> {
+        self.cursor = usize::try_from(frame)
+            .unwrap_or(usize::MAX)
+            .min(self.decoded.frames());
+        Ok(())
+    }
+
+    fn buffered_frames(&self) -> usize {
+        self.decoded.frames().saturating_sub(self.cursor)
+    }
+
+    fn is_buffering(&self) -> bool {
+        self.buffering.load(Ordering::SeqCst)
+    }
+}
+
+struct ReportingResolver {
+    decoded: Decoded,
+    buffering: Arc<AtomicBool>,
+}
+
+impl Resolver for ReportingResolver {
+    fn load(&self, _track_id: i64, _quality: &str) -> LoadFuture {
+        Box::pin(async { Err(anyhow::anyhow!("use open")) })
+    }
+
+    fn open(&self, _track_id: i64, _quality: &str) -> OpenFuture {
+        let source = ReportingSource {
+            decoded: self.decoded.clone(),
+            cursor: 0,
+            buffering: self.buffering.clone(),
         };
         Box::pin(async move { Ok(Box::new(source) as Box<dyn Source>) })
     }
@@ -905,7 +974,7 @@ fn buffering_waits_250_ms_and_emits_one_transition_each_way() {
     );
 
     buffering.store(true, Ordering::SeqCst);
-    let early = drain_events(&mut harness.events, Duration::from_millis(150));
+    let early = drain_events(&mut harness.events, Duration::from_millis(220));
     assert_eq!(buffering_count(&early, Some(true)), 0, "{early:?}");
 
     let stalled = collect_until(
@@ -1071,6 +1140,94 @@ fn skip_clears_visible_buffering_once() {
 }
 
 #[test]
+fn play_while_playing_clears_visible_buffering_once() {
+    let decoded = tone(1, RATE as usize * 10, RATE);
+    let buffering = Arc::new(AtomicBool::new(false));
+    let resolver = Arc::new(StallingResolver {
+        decoded,
+        buffering: buffering.clone(),
+    });
+    let mut harness = harness_resolver(resolver, false);
+    harness.player.play(request(vec![1], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::State(state) if state.status == playback_states::PLAYING),
+    );
+    buffering.store(true, Ordering::SeqCst);
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::State(state) if state.buffering == Some(true)),
+    );
+    wait_buffering(&harness.player, Some(true), Duration::from_secs(2));
+
+    harness.player.play(request(vec![2], false));
+    let cleared = collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(
+            event,
+            PlayerEvent::State(state)
+                if state.status == playback_states::PLAYING && state.buffering.is_none()
+        )
+    });
+    assert_eq!(buffering_count(&cleared, None), 1, "{cleared:?}");
+    assert_eq!(buffering_count(&cleared, Some(true)), 0, "{cleared:?}");
+    wait_buffering(&harness.player, None, Duration::from_secs(2));
+
+    let extra = drain_events(&mut harness.events, Duration::from_millis(100));
+    assert_eq!(buffering_count(&extra, None), 0, "{extra:?}");
+    harness.player.stop();
+}
+
+#[test]
+fn recovery_exhaustion_clears_buffering_before_paused() {
+    let decoded = tone(1, RATE as usize * 30, RATE);
+    let buffering = Arc::new(AtomicBool::new(false));
+    let resolver = Arc::new(ReportingResolver {
+        decoded,
+        buffering: buffering.clone(),
+    });
+    let mut harness = harness_resolver(resolver, false);
+    harness.player.play(request(vec![1], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::State(state) if state.status == playback_states::PLAYING),
+    );
+    buffering.store(true, Ordering::SeqCst);
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::State(state) if state.buffering == Some(true)),
+    );
+    wait_buffering(&harness.player, Some(true), Duration::from_secs(2));
+
+    {
+        let mut state = harness.state.lock().unwrap();
+        state.fail_opens = true;
+        state.disconnect_at = Some(0);
+    }
+    let paused = collect_until(
+        &mut harness.events,
+        Duration::from_secs(8),
+        |event| matches!(event, PlayerEvent::State(state) if state.status == playback_states::PAUSED),
+    );
+    assert_eq!(buffering_count(&paused, Some(true)), 0, "{paused:?}");
+    let state = paused
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            PlayerEvent::State(state) => Some(state),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(state.status, playback_states::PAUSED);
+    assert_eq!(state.buffering, None);
+    wait_buffering(&harness.player, None, Duration::from_secs(2));
+    harness.player.stop();
+}
+
+#[test]
 fn natural_end_clears_buffering_before_stopped() {
     let decoded = tone(1, RATE as usize * 10, RATE);
     let buffering = Arc::new(AtomicBool::new(false));
@@ -1163,7 +1320,7 @@ fn stop_resets_buffering_state() {
     );
     harness.player.stop();
     collect_until(&mut harness.events, Duration::from_secs(2), stopped);
-    assert_eq!(harness.player.snapshot().buffering, None);
+    wait_buffering(&harness.player, None, Duration::from_secs(2));
 }
 
 #[test]

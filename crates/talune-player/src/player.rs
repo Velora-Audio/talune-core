@@ -1571,6 +1571,9 @@ impl Engine {
 
     fn set_status(&mut self, status: Status) {
         if self.status != status {
+            if status != Status::Playing {
+                self.reset_buffering();
+            }
             self.status = status;
             self.emit_state();
         }
