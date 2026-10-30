@@ -68,7 +68,6 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 ## Pendências
 
 - Expor `talune-ffi`.
-- Validar CoreAudio em macOS real.
 - Fixtures de conformidade no CI.
 - Decisão sobre HE-AAC (`LOW`).
 - Cache com expiração por idade e criptografia.
