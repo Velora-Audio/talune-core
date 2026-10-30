@@ -113,17 +113,16 @@ fn empty_open_ring_returns_pending_without_blocking() {
 }
 
 #[test]
-fn ring_reports_empty_and_closed_state() {
+fn ring_reports_buffering_only_while_empty_and_open() {
     let ring = PcmRing::new(4);
-    assert!(ring.is_empty());
-    assert!(!ring.is_closed());
+    assert!(ring.is_buffering());
     assert!(ring.try_push(vec![0u8; 8], 2));
-    assert!(!ring.is_empty());
+    assert!(!ring.is_buffering());
     ring.close();
-    assert!(ring.is_closed());
+    assert!(!ring.is_buffering());
     let mut out = vec![0u8; 16];
     assert!(matches!(ring.pull(&mut out, 4), Pull::Frames(2)));
-    assert!(ring.is_empty());
+    assert!(!ring.is_buffering());
 }
 
 #[test]

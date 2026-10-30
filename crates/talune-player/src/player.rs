@@ -385,6 +385,7 @@ struct Engine {
     fallback_reason: Option<String>,
     buffering: Option<bool>,
     buffering_since: Option<Instant>,
+    buffering_dirty: bool,
     last_position: Instant,
     scratch: Vec<u8>,
     pending: Vec<u8>,
@@ -441,6 +442,7 @@ impl Engine {
             fallback_reason: None,
             buffering: None,
             buffering_since: None,
+            buffering_dirty: false,
             last_position: Instant::now(),
             scratch: Vec::new(),
             pending: Vec::new(),
@@ -477,6 +479,7 @@ impl Engine {
             }
             self.advance_heard();
             self.emit_position();
+            self.flush_buffering();
             self.poll_buffering();
             self.publish();
         }
@@ -975,6 +978,7 @@ impl Engine {
             _ => return false,
         };
         self.next = NextSlot::Idle;
+        self.reset_buffering();
         self.pending.clear();
         self.back_ended = false;
         self.segments.push_back(Segment {
@@ -1015,6 +1019,7 @@ impl Engine {
             if let Some(front) = self.segments.front() {
                 self.index = front.index;
             }
+            self.reset_buffering();
             self.emit_started();
         }
         if let Some(limit) = self.limit_ms {
@@ -1053,6 +1058,7 @@ impl Engine {
         match (ready, following) {
             (Some(loaded), _) => {
                 self.next = NextSlot::Idle;
+                self.reset_buffering();
                 self.finish(&front, self.segment_frames(&front), true);
                 self.close_output();
                 self.segments.clear();
@@ -1100,6 +1106,7 @@ impl Engine {
                 self.close_output();
                 self.segments.clear();
                 self.pending.clear();
+                self.reset_buffering();
                 self.set_status(Status::Stopped);
             }
         }
@@ -1570,8 +1577,17 @@ impl Engine {
     }
 
     fn reset_buffering(&mut self) {
+        if self.buffering.is_some() {
+            self.buffering_dirty = true;
+        }
         self.buffering = None;
         self.buffering_since = None;
+    }
+
+    fn flush_buffering(&mut self) {
+        if self.buffering_dirty {
+            self.emit_state();
+        }
     }
 
     fn poll_buffering(&mut self) {
@@ -1600,7 +1616,8 @@ impl Engine {
         }
     }
 
-    fn emit_state(&self) {
+    fn emit_state(&mut self) {
+        self.buffering_dirty = false;
         self.emit(PlayerEvent::State(PlaybackState {
             status: self.status.as_str().to_string(),
             buffering: self.buffering,

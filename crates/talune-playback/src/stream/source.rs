@@ -521,7 +521,7 @@ impl StreamInner {
     }
 
     fn is_buffering(&self) -> bool {
-        self.ring.is_empty() && !self.ring.is_closed()
+        self.ring.is_buffering()
     }
 }
 

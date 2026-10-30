@@ -330,15 +330,11 @@ impl PcmRing {
         self.state.lock().map(|state| state.buffered).unwrap_or(0)
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub fn is_buffering(&self) -> bool {
         self.state
             .lock()
-            .map(|state| state.buffered == 0)
-            .unwrap_or(true)
-    }
-
-    pub fn is_closed(&self) -> bool {
-        self.state.lock().map(|state| state.closed).unwrap_or(true)
+            .map(|state| state.buffered == 0 && !state.closed)
+            .unwrap_or(false)
     }
 
     pub fn close(&self) {
