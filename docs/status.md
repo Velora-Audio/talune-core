@@ -27,6 +27,9 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 - Streaming DASH FLAC por segmento: `init` + segmento 0 antes do play, fetcher
   em série, decode incremental em thread, ring PCM de 3 s, seek por segmento
   com atalho dentro da janela e cancelamento.
+- Rebuffer no streaming: `StreamSource` reporta ring PCM vazio e aberto; o
+  player espera 250 ms, emite `playback.state` com `buffering` e publica o
+  campo no snapshot `status` (protocolo v1.3).
 - Write-through de cache em `.part` com commit só depois de todos os segmentos,
   incluindo `init` + segmento 0.
 - `Ceiling` ligado à escada HI_RES → LOSSLESS → HIGH.
@@ -36,8 +39,8 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 122 testes no core, incluindo 13 de integração do player com saída e resolver
-  falsos e 11 de streaming/reader/ring.
+- 137 testes no core, incluindo 18 de integração do player com saída e
+  resolver falsos e 14 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
   `taluned-win`.
 - Biblioteca SQLite com favoritos, downloads, labels e fila.
@@ -47,7 +50,7 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
 - Core consome `talune-protocol` por path; CI faz checkout do protocolo.
-- Contrato `talune-protocol` v1.2 (aditivo), já em `main`.
+- Contrato `talune-protocol` v1.3 (aditivo), branch `feat/buffering-state`.
 
 - Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC `OLD_AES`, decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em macOS em 2026-10-30: 16/44, 96/24 e 192/24,

@@ -239,6 +239,13 @@ impl Source for StreamSource {
             Inner::Stream(source) => source.buffered_frames(),
         }
     }
+
+    fn is_buffering(&self) -> bool {
+        match &self.inner {
+            Inner::File(_) => false,
+            Inner::Stream(source) => source.is_buffering(),
+        }
+    }
 }
 
 impl StreamInner {
@@ -511,6 +518,10 @@ impl StreamInner {
 
     fn buffered_frames(&self) -> usize {
         self.ring.buffered_frames()
+    }
+
+    fn is_buffering(&self) -> bool {
+        self.ring.is_empty() && !self.ring.is_closed()
     }
 }
 

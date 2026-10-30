@@ -113,6 +113,20 @@ fn empty_open_ring_returns_pending_without_blocking() {
 }
 
 #[test]
+fn ring_reports_empty_and_closed_state() {
+    let ring = PcmRing::new(4);
+    assert!(ring.is_empty());
+    assert!(!ring.is_closed());
+    assert!(ring.try_push(vec![0u8; 8], 2));
+    assert!(!ring.is_empty());
+    ring.close();
+    assert!(ring.is_closed());
+    let mut out = vec![0u8; 16];
+    assert!(matches!(ring.pull(&mut out, 4), Pull::Frames(2)));
+    assert!(ring.is_empty());
+}
+
+#[test]
 fn decoder_thread_matches_full_decode() {
     let init = include_bytes!("fixtures/init.mp4");
     let first = include_bytes!("fixtures/seg1.m4s");

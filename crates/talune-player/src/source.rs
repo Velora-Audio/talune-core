@@ -10,6 +10,9 @@ pub trait Source: Send {
     fn pull(&mut self, out: &mut [u8], max_frames: usize) -> Pull;
     fn seek(&mut self, frame: u64) -> Result<(), SourceError>;
     fn buffered_frames(&self) -> usize;
+    fn is_buffering(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,5 +128,11 @@ mod tests {
         assert_eq!(source.buffered_frames(), 6);
         let mut out = vec![0u8; 8];
         assert!(matches!(source.pull(&mut out, 2), Pull::Frames(2)));
+    }
+
+    #[test]
+    fn decoded_source_never_buffers() {
+        let source = DecodedSource::new(Arc::new(fixture_decoded(10)));
+        assert!(!source.is_buffering());
     }
 }

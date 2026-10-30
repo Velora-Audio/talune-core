@@ -330,6 +330,17 @@ impl PcmRing {
         self.state.lock().map(|state| state.buffered).unwrap_or(0)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.state
+            .lock()
+            .map(|state| state.buffered == 0)
+            .unwrap_or(true)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.state.lock().map(|state| state.closed).unwrap_or(true)
+    }
+
     pub fn close(&self) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.closed = true;

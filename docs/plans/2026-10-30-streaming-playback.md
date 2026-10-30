@@ -1390,19 +1390,19 @@ git commit -m "feat(api): refresh token once on unauthorized"
 **Interfaces:**
 - Produces: campo opcional `buffering: Option<bool>` em `StatusSnapshot`; evento `playback.buffering` só se o campo for aceito.
 
-- [ ] **Step 1: spec e schema primeiro**
+- [x] **Step 1: spec e schema primeiro**
 
 Adicionar o campo opcional em `talune-protocol`, regenerar fixtures e atualizar `docs/specs/protocol.md`.
 
-- [ ] **Step 2: teste de compatibilidade**
+- [x] **Step 2: teste de compatibilidade**
 
 Payload antigo sem `buffering` continua válido; payload novo com `true` também.
 
-- [ ] **Step 3: implementar no core**
+- [x] **Step 3: implementar no core**
 
 `StreamSource` expõe `is_buffering()`; player emite `State` com `buffering=true` quando o ring está vazio por > 250 ms e `false` ao retomar.
 
-- [ ] **Step 4: commitar nos dois repos, protocolo primeiro**
+- [x] **Step 4: commitar nos dois repos, protocolo primeiro**
 
 ```bash
 cd talune-protocol && git commit -m "feat(protocol): add optional buffering state"

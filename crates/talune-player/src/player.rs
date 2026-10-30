@@ -26,6 +26,7 @@ const RECOVERY_ATTEMPTS: u32 = 5;
 const RECOVERY_BACKOFF: Duration = Duration::from_millis(500);
 const WRITE_CHUNK_FRAMES: usize = 4096;
 const PRELOAD_REMAINING_SECONDS: f64 = 30.0;
+const BUFFERING_DELAY: Duration = Duration::from_millis(250);
 const EVENT_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -277,6 +278,7 @@ fn empty_snapshot() -> StatusSnapshot {
         device_id: None,
         mode: None,
         fallback_reason: None,
+        buffering: None,
     }
 }
 
@@ -381,6 +383,8 @@ struct Engine {
     device_name: Option<String>,
     mode: Option<OutputMode>,
     fallback_reason: Option<String>,
+    buffering: Option<bool>,
+    buffering_since: Option<Instant>,
     last_position: Instant,
     scratch: Vec<u8>,
     pending: Vec<u8>,
@@ -435,6 +439,8 @@ impl Engine {
             device_name: None,
             mode: None,
             fallback_reason: None,
+            buffering: None,
+            buffering_since: None,
             last_position: Instant::now(),
             scratch: Vec::new(),
             pending: Vec::new(),
@@ -471,6 +477,7 @@ impl Engine {
             }
             self.advance_heard();
             self.emit_position();
+            self.poll_buffering();
             self.publish();
         }
         self.close_output();
@@ -531,6 +538,7 @@ impl Engine {
             self.report(error_codes::QUEUE_EMPTY, "fila vazia");
             return;
         }
+        self.reset_buffering();
         self.queue = request.tracks;
         self.quality = request.quality;
         self.device = request.device;
@@ -555,6 +563,7 @@ impl Engine {
         let Some(track_id) = self.queue.get(index).copied() else {
             return;
         };
+        self.reset_buffering();
         let ready = match std::mem::replace(&mut self.next, NextSlot::Idle) {
             NextSlot::Ready(loaded) if loaded.index == index && loaded.track_id == track_id => {
                 Some(loaded.source)
@@ -1184,6 +1193,7 @@ impl Engine {
         if self.status != Status::Playing {
             return;
         }
+        self.reset_buffering();
         if let Some(recovery) = self.recovery.take() {
             self.paused_frame = Some(recovery.frame);
             self.set_status(Status::Paused);
@@ -1249,6 +1259,7 @@ impl Engine {
 
     fn clear_playback(&mut self) {
         self.generation += 1;
+        self.reset_buffering();
         self.reset_next();
         self.segments.clear();
         self.pending.clear();
@@ -1265,6 +1276,7 @@ impl Engine {
         let Some(front) = self.segments.front().cloned() else {
             return;
         };
+        self.reset_buffering();
         let frame = self.heard_frame().unwrap_or(0);
         match self.following(front.index) {
             Some(target) => {
@@ -1286,9 +1298,11 @@ impl Engine {
         let Some(front) = self.segments.front() else {
             return;
         };
-        let frame = seconds_to_frames(seconds, front.format.sample_rate);
-        let frame = front
-            .total_frames
+        let sample_rate = front.format.sample_rate;
+        let total_frames = front.total_frames;
+        self.reset_buffering();
+        let frame = seconds_to_frames(seconds, sample_rate);
+        let frame = total_frames
             .map(|total| (frame as u64).min(total))
             .unwrap_or(frame as u64) as usize;
         if !self.rebase_or_fail(frame) {
@@ -1551,10 +1565,46 @@ impl Engine {
     fn set_status(&mut self, status: Status) {
         if self.status != status {
             self.status = status;
-            self.emit(PlayerEvent::State(PlaybackState {
-                status: status.as_str().to_string(),
-            }));
+            self.emit_state();
         }
+    }
+
+    fn reset_buffering(&mut self) {
+        self.buffering = None;
+        self.buffering_since = None;
+    }
+
+    fn poll_buffering(&mut self) {
+        let source_buffers = match self.segments.front() {
+            Some(front) => match front.source.lock() {
+                Ok(source) => source.is_buffering(),
+                Err(_) => false,
+            },
+            None => false,
+        };
+        if !source_buffers {
+            self.buffering_since = None;
+            if self.buffering == Some(true) {
+                self.buffering = Some(false);
+                self.emit_state();
+            }
+            return;
+        }
+        if self.status != Status::Playing || self.output.is_none() {
+            return;
+        }
+        let since = *self.buffering_since.get_or_insert_with(Instant::now);
+        if self.buffering != Some(true) && since.elapsed() >= BUFFERING_DELAY {
+            self.buffering = Some(true);
+            self.emit_state();
+        }
+    }
+
+    fn emit_state(&self) {
+        self.emit(PlayerEvent::State(PlaybackState {
+            status: self.status.as_str().to_string(),
+            buffering: self.buffering,
+        }));
     }
 
     fn emit_started(&self) {
@@ -1634,6 +1684,7 @@ impl Engine {
             device_id: self.device_id.clone(),
             mode: self.mode.map(|mode| mode.as_str().to_string()),
             fallback_reason: self.fallback_reason.clone(),
+            buffering: self.buffering,
         };
         if let Ok(mut shared) = self.shared.snapshot.lock() {
             *shared = snapshot;
