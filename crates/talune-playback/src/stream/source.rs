@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle as ThreadHandle;
 use std::time::Duration;
-use talune_api::V1Client;
+use talune_api::{PlaybackError, V1Client};
 use talune_player::{AudioFormat, Pull, Source, SourceError};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
@@ -542,7 +542,7 @@ async fn reload_plan(
     let info = client
         .playback_info(track_id, quality)
         .await
-        .map_err(network_error)?;
+        .map_err(playback_error)?;
     ensure_full_track(&info).map_err(network_error)?;
     if !info.is_dash() {
         return Err(SourceError::Decode("manifesto não é DASH".to_string()));
@@ -616,6 +616,13 @@ fn network_error(error: impl std::fmt::Display) -> SourceError {
     SourceError::Network(error.to_string())
 }
 
+fn playback_error(error: PlaybackError) -> SourceError {
+    match error {
+        PlaybackError::CredentialRevoked => SourceError::Network("unauthorized".to_string()),
+        other => SourceError::Network(other.to_string()),
+    }
+}
+
 fn decode_error(error: impl std::fmt::Display) -> SourceError {
     SourceError::Decode(error.to_string())
 }
@@ -637,6 +644,9 @@ fn require_same_format(actual: AudioFormat, expected: AudioFormat) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
     fn fixture() -> (Vec<u8>, Vec<u8>) {
@@ -807,5 +817,103 @@ mod tests {
         changed.valid_bits = actual.valid_bits.saturating_sub(8);
         assert!(require_same_format(actual, changed).is_err());
         assert!(probe_format(b"nao e audio".to_vec()).is_err());
+    }
+
+    fn unauthorized_server() -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buffer = [0u8; 1024];
+                let _ = stream.read(&mut buffer);
+                let body = r#"{"subStatus":11003}"#;
+                let response = format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (port, hits)
+    }
+
+    #[tokio::test]
+    async fn revoked_credential_maps_to_unauthorized() {
+        let (port, hits) = unauthorized_server();
+        let client = V1Client::with_base_url(
+            "token-secreto".to_string(),
+            "BR",
+            format!("http://127.0.0.1:{port}"),
+        );
+        let (init, first) = fixture();
+        let error = match reload_plan(
+            client,
+            7,
+            "LOSSLESS",
+            0,
+            44_100.0,
+            fixture_format(&init, &first),
+        )
+        .await
+        {
+            Ok(_) => panic!("401 virou plano"),
+            Err(error) => error,
+        };
+        assert_eq!(error, SourceError::Network("unauthorized".to_string()));
+        let text = error.to_string();
+        assert!(!text.contains("http"), "{text}");
+        assert!(!text.contains("token-secreto"), "{text}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn segment_status_does_not_start_a_refetch() {
+        let mut source = stream_fixture();
+        let inner = match &mut source.inner {
+            Inner::Stream(inner) => inner,
+            Inner::File(_) => panic!("fixture de arquivo"),
+        };
+        *inner.error_slot.lock().expect("slot") = Some(FetchError::Status {
+            status: 404,
+            segment: Some(3),
+        });
+        assert!(!inner.begin_reload());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expired_segment_starts_one_refetch() {
+        let (port, hits) = unauthorized_server();
+        let mut source = stream_fixture();
+        let inner = match &mut source.inner {
+            Inner::Stream(inner) => inner,
+            Inner::File(_) => panic!("fixture de arquivo"),
+        };
+        inner.client = V1Client::with_base_url(
+            "token-secreto".to_string(),
+            "BR",
+            format!("http://127.0.0.1:{port}"),
+        );
+        *inner.error_slot.lock().expect("slot") = Some(FetchError::Expired);
+        assert!(inner.begin_reload());
+        assert!(!inner.begin_reload(), "refetch duplicado");
+        let mut failed = None;
+        for _ in 0..200 {
+            match inner.poll_reload() {
+                Some(Pull::Pending) => std::thread::sleep(Duration::from_millis(5)),
+                Some(Pull::Failed(error)) => {
+                    failed = Some(error);
+                    break;
+                }
+                other => panic!("reload inesperado: {other:?}"),
+            }
+        }
+        assert_eq!(
+            failed,
+            Some(SourceError::Network("unauthorized".to_string()))
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }
