@@ -1,8 +1,9 @@
+use crate::quality::{ladder, next_lower};
 use crate::stream::{StreamMode, StreamSource, StreamUnsupported};
 use crate::{decode_cached, prepare, prepare_legacy};
 use anyhow::anyhow;
 use std::sync::Arc;
-use talune_api::V1Client;
+use talune_api::{Ceiling, PlaybackError, V1Client};
 use talune_player::{DecodedSource, LoadFuture, OpenFuture, RadioFuture, Resolver, Source};
 
 const RADIO_LIMIT: u32 = 20;
@@ -11,6 +12,7 @@ pub struct TidalResolver {
     client: V1Client,
     legacy: bool,
     mode: StreamMode,
+    ceiling: Option<Ceiling>,
 }
 
 impl TidalResolver {
@@ -19,6 +21,7 @@ impl TidalResolver {
             client,
             legacy,
             mode: StreamMode::Buffered,
+            ceiling: None,
         }
     }
 
@@ -26,12 +29,21 @@ impl TidalResolver {
         self.mode = mode;
         self
     }
+
+    pub fn with_ceiling(mut self, ceiling: Ceiling) -> Self {
+        self.ceiling = Some(ceiling);
+        self
+    }
 }
 
 impl Resolver for TidalResolver {
     fn load(&self, track_id: i64, quality: &str) -> LoadFuture {
         let client = self.client.clone();
-        let quality = quality.to_string();
+        let quality = ladder(quality, self.ceiling.as_ref())
+            .first()
+            .copied()
+            .unwrap_or(quality)
+            .to_string();
         let legacy = self.legacy;
         Box::pin(async move {
             let path = if legacy {
@@ -47,19 +59,37 @@ impl Resolver for TidalResolver {
 
     fn open(&self, track_id: i64, quality: &str) -> OpenFuture {
         let client = self.client.clone();
-        let quality = quality.to_string();
+        let mut current = ladder(quality, self.ceiling.as_ref())
+            .first()
+            .copied()
+            .unwrap_or(quality)
+            .to_string();
         let legacy = self.legacy;
         let mode = self.mode;
         Box::pin(async move {
-            if mode == StreamMode::Buffered {
-                return buffered_open(client, legacy, track_id, &quality).await;
-            }
-            match StreamSource::open(client.clone(), track_id, &quality, legacy).await {
-                Ok(source) => Ok(Box::new(source) as Box<dyn Source>),
-                Err(error) if error.downcast_ref::<StreamUnsupported>().is_some() => {
-                    buffered_open(client, legacy, track_id, &quality).await
+            loop {
+                let result = if mode == StreamMode::Buffered {
+                    buffered_open(client.clone(), legacy, track_id, &current).await
+                } else {
+                    match StreamSource::open(client.clone(), track_id, &current, legacy).await {
+                        Ok(source) => Ok(Box::new(source) as Box<dyn Source>),
+                        Err(error) if error.downcast_ref::<StreamUnsupported>().is_some() => {
+                            buffered_open(client.clone(), legacy, track_id, &current).await
+                        }
+                        Err(error) => Err(error),
+                    }
+                };
+                match result {
+                    Ok(source) => return Ok(source),
+                    Err(error) if denied(&error) => {
+                        if let Some(next) = next_lower(&current) {
+                            current = next.to_string();
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                    Err(error) => return Err(error),
                 }
-                Err(error) => Err(error),
             }
         })
     }
@@ -85,6 +115,13 @@ async fn buffered_open(
         .await
         .map_err(|error| anyhow!("decode: {error}"))??;
     Ok(Box::new(DecodedSource::new(Arc::new(decoded))))
+}
+
+fn denied(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<PlaybackError>(),
+        Some(PlaybackError::Preview | PlaybackError::TierTooLow)
+    )
 }
 
 #[cfg(test)]

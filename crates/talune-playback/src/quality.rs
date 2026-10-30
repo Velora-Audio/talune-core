@@ -1,0 +1,61 @@
+use talune_api::quality::parse_quality;
+use talune_api::Ceiling;
+
+pub fn ladder(requested: &str, ceiling: Option<&Ceiling>) -> Vec<&'static str> {
+    let Some(requested) = parse_quality(requested) else {
+        return Vec::new();
+    };
+    let capped = ceiling
+        .map(|ceiling| ceiling.clamp(requested))
+        .unwrap_or(requested);
+    if capped.as_str() == "LOW" {
+        return vec!["LOW"];
+    }
+    let mut steps = Vec::new();
+    for value in ["HI_RES_LOSSLESS", "LOSSLESS", "HIGH"] {
+        if let Some(quality) = parse_quality(value) {
+            if quality <= capped {
+                steps.push(value);
+            }
+        }
+    }
+    steps
+}
+
+pub fn next_lower(current: &str) -> Option<&'static str> {
+    match current.trim().to_ascii_uppercase().as_str() {
+        "HI_RES" | "HI_RES_LOSSLESS" => Some("LOSSLESS"),
+        "LOSSLESS" => Some("HIGH"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ceiling(value: &str) -> Ceiling {
+        Ceiling::new(parse_quality(value))
+    }
+
+    #[test]
+    fn ceiling_skips_hi_res() {
+        let cap = ceiling("LOSSLESS");
+        assert_eq!(
+            ladder("HI_RES_LOSSLESS", Some(&cap)),
+            vec!["LOSSLESS", "HIGH"]
+        );
+    }
+
+    #[test]
+    fn low_request_stays_low() {
+        assert_eq!(ladder("LOW", None), vec!["LOW"]);
+    }
+
+    #[test]
+    fn denial_walks_down_one_step() {
+        assert_eq!(next_lower("HI_RES_LOSSLESS"), Some("LOSSLESS"));
+        assert_eq!(next_lower("LOSSLESS"), Some("HIGH"));
+        assert_eq!(next_lower("HIGH"), None);
+    }
+}

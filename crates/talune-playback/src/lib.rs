@@ -6,6 +6,7 @@ use talune_api::{BtsManifest, PlaybackInfo, V1Client};
 
 pub mod cache;
 pub mod dash;
+pub mod quality;
 pub mod queue;
 pub mod resolver;
 pub mod stream;
