@@ -25,6 +25,7 @@ const OPEN_RETRY: Duration = Duration::from_millis(80);
 const RECOVERY_ATTEMPTS: u32 = 5;
 const RECOVERY_BACKOFF: Duration = Duration::from_millis(500);
 const WRITE_CHUNK_FRAMES: usize = 4096;
+const PRELOAD_REMAINING_SECONDS: f64 = 30.0;
 const EVENT_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -691,12 +692,10 @@ impl Engine {
         if self.status == Status::Paused {
             self.paused_frame = Some(frame as usize);
             self.emit_started();
-            self.preload();
             return;
         }
         if self.open_for_front() {
             self.emit_started();
-            self.preload();
         }
     }
 
@@ -751,6 +750,25 @@ impl Engine {
             _ if index + 1 < self.queue.len() => Some(index + 1),
             Repeat::All => Some(0),
             Repeat::Off => None,
+        }
+    }
+
+    fn maybe_preload(&mut self) {
+        if self.segments.len() != 1 {
+            return;
+        }
+        let Some(back) = self.segments.back() else {
+            return;
+        };
+        let Some(total) = back.total_frames else {
+            self.preload();
+            return;
+        };
+        let heard = self.heard_frame().unwrap_or(0) as u64;
+        let remaining = total.saturating_sub(heard);
+        let threshold = (PRELOAD_REMAINING_SECONDS * f64::from(back.format.sample_rate)) as u64;
+        if remaining <= threshold {
+            self.preload();
         }
     }
 
@@ -847,6 +865,7 @@ impl Engine {
             std::thread::sleep(STARVED_WAIT);
             return;
         };
+        self.maybe_preload();
         if !self.back_ended || !self.pending.is_empty() {
             match self.write_from(&back) {
                 WriteOutcome::Wrote(0) | WriteOutcome::Pending => {

@@ -3,8 +3,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use talune_player::{
-    AudioFormat, Decoded, Fallback, LoadFuture, OpenFuture, Output, OutputError, OutputFactory,
-    OutputMode, PlayRequest, Player, PlayerEvent, Pull, Repeat, Resolver, Source, SourceError,
+    AudioFormat, Decoded, DecodedSource, Fallback, LoadFuture, OpenFuture, Output, OutputError,
+    OutputFactory, OutputMode, PlayRequest, Player, PlayerEvent, Pull, Repeat, Resolver, Source,
+    SourceError,
 };
 use talune_protocol::payloads::{DeviceInfo, OutputFallback};
 use talune_protocol::{error_codes, output_modes, playback_states, Message};
@@ -156,6 +157,7 @@ impl OutputFactory for FakeFactory {
 #[derive(Default)]
 struct FakeResolver {
     tracks: HashMap<i64, (Decoded, Duration)>,
+    openings: Arc<AtomicUsize>,
 }
 
 impl Resolver for FakeResolver {
@@ -165,6 +167,15 @@ impl Resolver for FakeResolver {
             let (decoded, delay) = entry.ok_or_else(|| anyhow::anyhow!("faixa ausente"))?;
             tokio::time::sleep(delay).await;
             Ok(decoded)
+        })
+    }
+
+    fn open(&self, track_id: i64, quality: &str) -> OpenFuture {
+        self.openings.fetch_add(1, Ordering::SeqCst);
+        let future = self.load(track_id, quality);
+        Box::pin(async move {
+            let decoded = future.await?;
+            Ok(Box::new(DecodedSource::new(Arc::new(decoded))) as Box<dyn Source>)
         })
     }
 }
@@ -486,6 +497,35 @@ fn busy_exclusive_device_falls_back_to_shared() {
     assert_eq!(harness.state.lock().unwrap().opens[0].1, OutputMode::Shared);
     collect_until(&mut harness.events, Duration::from_secs(2), stopped);
     assert!(!harness.player.snapshot().bit_perfect);
+}
+
+#[test]
+fn preload_waits_until_last_30_seconds() {
+    let mut resolver = FakeResolver::default();
+    resolver
+        .tracks
+        .insert(1, (tone(1, 120 * RATE as usize, RATE), Duration::ZERO));
+    resolver
+        .tracks
+        .insert(2, (tone(2, 400, RATE), Duration::ZERO));
+    let openings = resolver.openings.clone();
+    let mut harness = harness_resolver(Arc::new(resolver), false);
+    harness.player.play(request(vec![1, 2], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(openings.load(Ordering::SeqCst), 1);
+    harness.player.seek(91.0);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        openings.load(Ordering::SeqCst) >= 2,
+        "preload não disparou: {}",
+        openings.load(Ordering::SeqCst)
+    );
+    harness.player.stop();
 }
 
 #[test]
