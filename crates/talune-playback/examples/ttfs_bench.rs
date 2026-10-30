@@ -20,6 +20,7 @@ fn main() -> Result<()> {
     let quality = args.next().unwrap_or_else(|| "LOSSLESS".to_string());
     let mut probe_only = false;
     let mut stream = false;
+    let mut drain = false;
     let mut seek = None;
     let mut dump_dir: Option<PathBuf> = None;
     let mut legacy = false;
@@ -27,6 +28,7 @@ fn main() -> Result<()> {
         match flag.as_str() {
             "--probe-only" => probe_only = true,
             "--stream" => stream = true,
+            "--drain" => drain = true,
             "--seek" => {
                 let value = args
                     .next()
@@ -48,7 +50,7 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
     runtime.block_on(run(
-        track_id, &quality, probe_only, dump_dir, legacy, stream, seek,
+        track_id, &quality, probe_only, dump_dir, legacy, stream, seek, drain,
     ))
 }
 
@@ -61,6 +63,7 @@ async fn run(
     legacy: bool,
     stream: bool,
     seek: Option<f64>,
+    drain: bool,
 ) -> Result<()> {
     let config = Config::from_env()?;
     let tokens = Auth::new(config.clone()).valid_tokens().await?;
@@ -86,25 +89,61 @@ async fn run(
             );
         }
         let mut out = vec![0u8; 65_536];
-        let first = loop {
+        let frame_bytes =
+            usize::from(source.format().channels) * usize::from(source.format().bits / 8);
+        let mut first_frames = 0usize;
+        let mut first_ms = 0.0;
+        let mut total_frames = 0u64;
+        let mut hash = 0xcbf29ce484222325u64;
+        loop {
             match source.pull(&mut out, 16_384) {
-                Pull::Frames(frames) => {
-                    if frames > 0 {
-                        break frames;
+                Pull::Frames(frames) if frames > 0 => {
+                    if first_frames == 0 {
+                        first_frames = frames;
+                        first_ms = started.elapsed().as_secs_f64() * 1000.0;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    total_frames += frames as u64;
+                    for byte in &out[..frames * frame_bytes] {
+                        hash ^= u64::from(*byte);
+                        hash = hash.wrapping_mul(0x100000001b3);
+                    }
+                    if !drain {
+                        break;
+                    }
                 }
-                Pull::Pending => std::thread::sleep(std::time::Duration::from_millis(2)),
-                Pull::End => return Err(anyhow!("stream terminou antes do primeiro PCM")),
+                Pull::Frames(_) | Pull::Pending => {
+                    std::thread::sleep(std::time::Duration::from_millis(2))
+                }
+                Pull::End => break,
                 Pull::Failed(error) => return Err(anyhow!("stream falhou: {error}")),
             }
-        };
-        let first_ms = started.elapsed().as_secs_f64() * 1000.0;
+        }
+        if first_frames == 0 {
+            return Err(anyhow!("stream terminou antes do primeiro PCM"));
+        }
         println!(
-            "stream open_ms={open_ms:.1} first_pcm_ms={first_ms:.1} frames={first} rate={} bits={}",
+            "stream open_ms={open_ms:.1} first_pcm_ms={first_ms:.1} frames={first_frames} rate={} bits={} total_frames={total_frames} fnv={hash:016x}",
             source.format().sample_rate,
             source.format().bits
         );
+        drop(source);
+        if drain {
+            if let Some(path) = talune_playback::cache::find(track_id, quality)? {
+                let full = talune_playback::decode(&path)?;
+                let mut full_hash = 0xcbf29ce484222325u64;
+                for byte in &full.pcm {
+                    full_hash ^= u64::from(*byte);
+                    full_hash = full_hash.wrapping_mul(0x100000001b3);
+                }
+                println!(
+                    "drain hash_match={} cache={}",
+                    full_hash == hash,
+                    path.display()
+                );
+            } else {
+                println!("drain cache=miss");
+            }
+        }
         return Ok(());
     }
 
