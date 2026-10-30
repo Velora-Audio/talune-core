@@ -6,6 +6,7 @@ pub mod desktop_session;
 pub mod manifest;
 pub mod quality;
 pub mod search;
+pub mod secret;
 pub mod store;
 pub mod v1;
 pub mod v2;

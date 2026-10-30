@@ -9,6 +9,10 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- Auth: device code (`login --device`) e PKCE com redirect externo (`login --paste`).
+- Auth: token no cofre do SO (Keychain no macOS) com migração do JSON em claro.
+- Auth: `DEFAULT_CLIENT_ID` de device quando `TIDAL_CLIENT_ID` não existe.
+
 - `talune-api`: `Credential`/`Candidates` para resolver client OAuth por env,
   com lista ordenada e rotação.
 - `talune-api`: `Ceiling` mede e aplica o teto real de qualidade.

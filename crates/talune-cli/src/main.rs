@@ -14,7 +14,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    Login,
+    Login {
+        #[arg(long)]
+        device: bool,
+        #[arg(long)]
+        paste: bool,
+    },
     Logout,
     Status,
     SyncToken,
@@ -214,8 +219,15 @@ async fn main() -> Result<()> {
     let auth = Auth::new(config.clone());
 
     match cli.command {
-        Command::Login => {
-            let tokens = auth.login().await?;
+        Command::Login { device, paste } => {
+            let tokens = if device {
+                auth.login_device().await?
+            } else if paste {
+                let redirect = config.redirect_uri.clone();
+                auth.login_external(&redirect).await?
+            } else {
+                auth.login().await?
+            };
             println!(
                 "login ok · client={} · expira em {}s",
                 tokens.client_id,

@@ -36,29 +36,40 @@ pub fn token_path() -> Result<PathBuf> {
     Ok(base.join("Talune").join("tokens.json"))
 }
 
+const ACCOUNT: &str = "tokens";
+
 pub fn load_tokens() -> Result<Option<StoredTokens>> {
+    let store = crate::secret::default_store();
+    if let Some(raw) = store.load(ACCOUNT)? {
+        if let Ok(tokens) = serde_json::from_str::<StoredTokens>(&raw) {
+            return Ok(Some(tokens));
+        }
+    }
     let path = token_path()?;
     if !path.exists() {
         return Ok(None);
     }
     let raw = fs::read_to_string(&path).context("ler tokens")?;
-    let tokens = serde_json::from_str(&raw).context("parse tokens")?;
+    let tokens: StoredTokens = serde_json::from_str(&raw).context("parse tokens")?;
+    if store.save(ACCOUNT, &raw).is_ok() {
+        let _ = fs::remove_file(&path);
+    }
     Ok(Some(tokens))
 }
 
 pub fn save_tokens(tokens: &StoredTokens) -> Result<()> {
+    let raw = serde_json::to_string(tokens)?;
+    let store = crate::secret::default_store();
+    store.save(ACCOUNT, &raw)?;
     let path = token_path()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).context("criar config dir")?;
+    if path.exists() {
+        let _ = fs::remove_file(&path);
     }
-    let raw = serde_json::to_string_pretty(tokens)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, raw).context("gravar tokens temporário")?;
-    fs::rename(&tmp, &path).context("renomear tokens")?;
     Ok(())
 }
 
 pub fn clear_tokens() -> Result<()> {
+    crate::secret::default_store().clear(ACCOUNT)?;
     let path = token_path()?;
     if path.exists() {
         fs::remove_file(path).context("remover tokens")?;

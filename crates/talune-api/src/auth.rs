@@ -5,6 +5,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::distributions::Alphanumeric;
 use rand::Rng;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io::Write;
@@ -16,6 +17,22 @@ use url::{Host, Url};
 const AUTH_URL: &str = "https://login.tidal.com/authorize";
 const TOKEN_URL: &str = "https://auth.tidal.com/v1/oauth2/token";
 const API_BASE: &str = "https://api.tidal.com/v1";
+const DEVICE_URL: &str = "https://auth.tidal.com/v1/oauth2/device_authorization";
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceAuthorization {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    #[serde(default)]
+    verification_uri_complete: Option<String>,
+    #[serde(default)]
+    expires_in: Option<u64>,
+    #[serde(default)]
+    interval: Option<u64>,
+}
 
 #[derive(Clone)]
 pub struct Auth {
@@ -184,10 +201,20 @@ impl Auth {
     }
 
     async fn exchange_code(&self, code: &str, verifier: &str) -> Result<StoredTokens> {
+        self.exchange_code_with(code, verifier, &self.config.redirect_uri.clone())
+            .await
+    }
+
+    async fn exchange_code_with(
+        &self,
+        code: &str,
+        verifier: &str,
+        redirect: &str,
+    ) -> Result<StoredTokens> {
         let mut form = vec![
             ("grant_type", "authorization_code".to_string()),
             ("code", code.to_string()),
-            ("redirect_uri", self.config.redirect_uri.clone()),
+            ("redirect_uri", redirect.to_string()),
             ("code_verifier", verifier.to_string()),
         ];
         if let Some(key) = &self.config.client_unique_key {
@@ -208,6 +235,142 @@ impl Auth {
         }
         let response = request.form(&form).send().await.context("token endpoint")?;
         self.parse_token_response(response).await
+    }
+
+    pub async fn login_external(&self, redirect: &str) -> Result<StoredTokens> {
+        let verifier = random_string(64);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let state = random_string(24);
+
+        let mut authorize = Url::parse(AUTH_URL)?;
+        {
+            let mut q = authorize.query_pairs_mut();
+            q.append_pair("response_type", "code");
+            q.append_pair("client_id", &self.config.client_id);
+            q.append_pair("redirect_uri", redirect);
+            q.append_pair("code_challenge_method", "S256");
+            q.append_pair("code_challenge", &challenge);
+            q.append_pair("state", &state);
+            if !self.config.scopes.is_empty() {
+                q.append_pair("scope", &self.config.scopes);
+            }
+        }
+
+        println!("Abra a URL, autorize e cole aqui a URL final do navegador:");
+        println!("{authorize}");
+        let _ = webbrowser::open(authorize.as_str());
+
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .context("ler URL de retorno")?;
+        let line = line.trim();
+        if line.is_empty() {
+            return Err(anyhow!("URL de retorno vazia"));
+        }
+        let callback = Url::parse(line).context("URL de retorno inválida")?;
+        let mut code = None;
+        let mut returned_state = None;
+        for (key, value) in callback.query_pairs() {
+            match key.as_ref() {
+                "code" => code = Some(value.to_string()),
+                "state" => returned_state = Some(value.to_string()),
+                _ => {}
+            }
+        }
+        if returned_state.as_deref() != Some(state.as_str()) {
+            return Err(anyhow!("state inválido"));
+        }
+        let code = code.ok_or_else(|| anyhow!("URL sem code"))?;
+        let tokens = self
+            .exchange_code_with(code.as_str(), &verifier, redirect)
+            .await?;
+        save_tokens(&tokens)?;
+        Ok(tokens)
+    }
+
+    pub async fn login_device(&self) -> Result<StoredTokens> {
+        let mut form = vec![("client_id", self.config.client_id.clone())];
+        if !self.config.scopes.is_empty() {
+            form.push(("scope", self.config.scopes.clone()));
+        }
+        let mut request = self.http.post(DEVICE_URL);
+        if let Some(secret) = &self.config.client_secret {
+            request = request.basic_auth(&self.config.client_id, Some(secret));
+        }
+        let response = request
+            .form(&form)
+            .send()
+            .await
+            .context("device authorization")?;
+        let status = response.status();
+        let text = response.text().await.context("ler device authorization")?;
+        if !status.is_success() {
+            return Err(anyhow!("device authorization {status}: {text}"));
+        }
+        let device: DeviceAuthorization =
+            serde_json::from_str(&text).context("parse device authorization")?;
+
+        println!(
+            "Autorize em {} com o código {}",
+            device.verification_uri, device.user_code
+        );
+        if let Some(complete) = &device.verification_uri_complete {
+            println!("Ou abra direto: {complete}");
+            let _ = webbrowser::open(complete);
+        } else {
+            let _ = webbrowser::open(&device.verification_uri);
+        }
+
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_secs(device.expires_in.unwrap_or(300));
+        let mut interval = Duration::from_secs(device.interval.unwrap_or(5));
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(anyhow!("device code expirou"));
+            }
+            tokio::time::sleep(interval).await;
+            let mut form = vec![
+                ("grant_type", DEVICE_GRANT.to_string()),
+                ("device_code", device.device_code.clone()),
+            ];
+            let mut request = self.http.post(TOKEN_URL);
+            match &self.config.client_secret {
+                Some(secret) => {
+                    request = request.basic_auth(&self.config.client_id, Some(secret));
+                }
+                None => form.push(("client_id", self.config.client_id.clone())),
+            }
+            let response = request.form(&form).send().await.context("device token")?;
+            let status = response.status();
+            let body = response.text().await.context("ler device token")?;
+            if status.is_success() {
+                let tokens = self.parse_token_text(&body)?;
+                save_tokens(&tokens)?;
+                return Ok(tokens);
+            }
+            if body.contains("authorization_pending") {
+                continue;
+            }
+            if body.contains("slow_down") {
+                interval += Duration::from_secs(5);
+                continue;
+            }
+            return Err(anyhow!("device token {status}: {body}"));
+        }
+    }
+
+    fn parse_token_text(&self, text: &str) -> Result<StoredTokens> {
+        let parsed: TokenResponse = serde_json::from_str(text).context("parse token response")?;
+        let expires_in = parsed.expires_in.unwrap_or(3600);
+        Ok(StoredTokens {
+            access_token: parsed.access_token,
+            refresh_token: parsed.refresh_token,
+            expires_at: now_secs() + expires_in,
+            token_type: parsed.token_type.unwrap_or_else(|| "Bearer".to_string()),
+            scope: parsed.scope,
+            client_id: self.config.client_id.clone(),
+        })
     }
 
     pub async fn refresh(&self, tokens: &StoredTokens) -> Result<StoredTokens> {

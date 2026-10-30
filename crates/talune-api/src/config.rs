@@ -1,8 +1,9 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::env;
 
 pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:8788/callback";
 pub const DEFAULT_COUNTRY: &str = "BR";
+pub const DEFAULT_CLIENT_ID: &str = "fX2JxdmntZWK0ixT";
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -16,7 +17,8 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let client_id = env::var("TIDAL_CLIENT_ID").context("TIDAL_CLIENT_ID ausente")?;
+        let client_id =
+            env::var("TIDAL_CLIENT_ID").unwrap_or_else(|_| DEFAULT_CLIENT_ID.to_string());
         let client_secret = env::var("TIDAL_CLIENT_SECRET")
             .ok()
             .filter(|value| !value.is_empty());

@@ -166,3 +166,56 @@ O redirect URI precisa estar registrado no TIDAL Developer.
 - Token expirado sem refresh gera erro claro, não crash.
 - `logout` remove tokens do disco.
 - Nenhum segredo em `git status`.
+
+## 2.6 Device code (padrão de mercado)
+
+`Auth::login_device` implementa RFC 8628:
+
+```
+POST https://auth.tidal.com/v1/oauth2/device_authorization
+  client_id=<cliente de device>
+  scope=r_usr w_usr w_sub
+
+→ device_code, user_code, verificationUri, verificationUriComplete, expiresIn, interval
+```
+
+O usuário aprova em `link.tidal.com/<código>`; o app faz polling no token
+endpoint com `grant_type=urn:ietf:params:oauth:grant-type:device_code`,
+tratando `authorization_pending`, `slow_down` e expiração.
+
+Limite conhecido: o cliente de device não recebe o escopo `playback`; o
+`playbackinfo` v1 exige `playback r_usr`. Use device para catálogo e validação
+de sessão, não para tocar.
+
+## 2.7 PKCE com redirect externo (colar URL)
+
+`Auth::login_external(redirect)`:
+
+1. Gera `code_verifier`/`code_challenge` S256 e `state`.
+2. Abre `login.tidal.com/authorize` com o `redirect_uri` do client.
+3. O usuário autoriza e cola a URL final (`...?code=...&state=...`).
+4. Valida `state`, extrai `code` e troca no token endpoint com o mesmo
+   `redirect_uri` e o `code_verifier`.
+
+Existe porque clientes mobile registram redirect em `tidal.com/android/login/auth`
+e não aceitam loopback. É o caminho usado por `tidash`, `riptide` e `mare`.
+
+CLI: `talune login --paste` com `TIDAL_REDIRECT_URI` do client.
+
+## 2.8 Cofre do token
+
+`secret::SecretStore`:
+
+| Plataforma | Backend |
+| --- | --- |
+| macOS | Keychain via `security` (`add/find/delete-generic-password`, serviço `Talune`) |
+| outros | arquivo `tokens.secret` com permissão `0600` |
+
+`store::load_tokens` lê o cofre primeiro e migra token antigo em JSON para lá,
+apagando o arquivo em claro. `save_tokens` grava só no cofre.
+
+## 2.9 Client id padrão
+
+Sem `TIDAL_CLIENT_ID`, o core usa o client de device conhecido
+(`DEFAULT_CLIENT_ID`). É identificador, não segredo; sobrescreva por env para
+usar app próprio ou de outro fluxo.

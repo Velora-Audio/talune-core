@@ -89,7 +89,9 @@ Pré-requisitos: `TIDAL_CLIENT_ID` no `.env` (PKCE público, sem secret) e uma
 conta com assinatura.
 
 ```bash
-cargo run --release -p talune-cli -- login          # abre o navegador, PKCE
+cargo run --release -p talune-cli -- login          # PKCE com loopback (app próprio)
+cargo run --release -p talune-cli -- login --device # device code (link.tidal.com)
+cargo run --release -p talune-cli -- login --paste  # PKCE com redirect externo
 cargo run --release -p talune-cli -- status         # confirma sessão e validade
 cargo run --release -p talune-cli -- probe 251380837 --quality LOSSLESS
 cargo run --release -p talune-cli -- playback 251380837 --quality LOSSLESS
