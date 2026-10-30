@@ -51,7 +51,7 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
 - Core consome `talune-protocol` por path; CI faz checkout do protocolo.
-- Contrato `talune-protocol` v1.3 (aditivo), branch `feat/buffering-state`.
+- Contrato `talune-protocol` v1.3 (aditivo), tag `v1.3.0` na `main`.
 
 - Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC `OLD_AES`, decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em macOS em 2026-10-30: 16/44, 96/24 e 192/24,

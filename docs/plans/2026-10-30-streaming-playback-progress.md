@@ -74,6 +74,12 @@ Final review 2026-10-30: 1 Critical (MF-1 protocol branch not on CI main), 4 Imp
 Ruling: fix MF-2..MF-5 in one wave; MF-1 waits for explicit merge/push authorization because it changes the shared protocol branch and CI.
 Ruling: MF-5 resolves toward the spec, not the plan: extend network retry to a bounded 10 s budget and keep 429/backoff behavior; if wrong, revert to the 3-attempt plan policy and amend spec §8.
 Ruling: deferred triage items marked Fix by the final review stay deferred until Streaming becomes default; they do not block the Buffered merge.
+Final fix wave: MF-2, MF-3, MF-4 and MF-5 fixed (commits 8d64ab0..04e2ffe); scoped re-review PASS, no new Critical/Important.
+Process: final fix added `base64` as a talune-playback dev-dependency and changed Cargo.toml/lock without the §8 stop-and-ask; authorization pending. The dependency already exists in the workspace and is test-only.
+MF-1 remains open pending authorization to merge/push protocol `feat/buffering-state` and tag v1.3, or to push it and pin CI temporarily.
+MF-1 resolved 2026-10-30: fast-forwarded protocol `main` to 76b0881, tagged `v1.3.0`, pushed main and tag. Core CI now sees protocol v1.3.
+Ruling: base64 dev-dependency authorized by user; test-only, already in the workspace, and refs use base64 without special handling.
+Final branch state: core `feat/streaming-playback` local at 6f9a1f7 (not pushed); protocol main/tag pushed.
 Fix wave 2026-10-30 (8c60bb7..d9a4259): Critical 1–2 and Important 1–4 from the review, plus the seek/cancel/aborted-part acceptance tests.
 Final: fixed FetchError::Network strips the request URL with without_url — tests `send_error_strips_the_signed_query`, `body_error_strips_the_signed_query`.
 Final: fixed PcmRing::pull waits 50 ms and returns Pull::Pending when empty; a closed empty ring still returns End — test `empty_open_ring_returns_pending_without_blocking`.
