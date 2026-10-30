@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::path::PathBuf;
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -7,6 +8,16 @@ fn fnv1a(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash
+}
+
+#[test]
+fn decoder_reader_matches_file_decode() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.flac");
+    let file = File::open(&path).unwrap();
+    let streamed = talune_playback::decode_reader(file, Some("flac")).unwrap();
+    let full = talune_playback::decode(&path).unwrap();
+    assert_eq!(fnv1a(&streamed.pcm), fnv1a(&full.pcm));
+    assert_eq!(streamed.format(), full.format());
 }
 
 #[test]
