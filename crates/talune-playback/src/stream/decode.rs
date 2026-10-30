@@ -7,15 +7,17 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::{Time, TimeBase, Timestamp};
 use talune_player::{AudioFormat, Pull, SourceError};
 
 pub struct PcmDecoder {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
+    time_base: TimeBase,
     audio: AudioFormat,
     output_bits: u16,
     total_frames: Option<u64>,
@@ -72,6 +74,7 @@ impl PcmDecoder {
             format,
             decoder,
             track_id: track.id,
+            time_base: track.time_base.unwrap_or_default(),
             audio: AudioFormat {
                 sample_rate,
                 channels,
@@ -91,6 +94,30 @@ impl PcmDecoder {
 
     pub fn total_frames(&self) -> Option<u64> {
         self.total_frames
+    }
+
+    pub fn seek_to(&mut self, frame: u64) -> Result<u64> {
+        let rate = u64::from(self.audio.sample_rate.max(1));
+        let seconds = frame / rate;
+        let nanos = ((frame % rate) as f64 / rate as f64 * 1e9) as u32;
+        let time = Time::try_new(seconds as i64, nanos.min(999_999_999))
+            .ok_or_else(|| anyhow!("tempo de seek inválido"))?;
+        let seeked = self.format.seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time,
+                track_id: Some(self.track_id),
+            },
+        )?;
+        self.decoder.reset();
+        Ok(self.frames_at(seeked.actual_ts).min(frame))
+    }
+
+    fn frames_at(&self, timestamp: Timestamp) -> u64 {
+        let time_base = self.time_base;
+        let seconds = timestamp.get().max(0) as f64 * f64::from(time_base.numer.get())
+            / f64::from(time_base.denom.get());
+        (seconds * f64::from(self.audio.sample_rate)) as u64
     }
 
     pub fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {

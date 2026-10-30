@@ -215,6 +215,35 @@ async fn file_source_seeks_to_requested_frame() {
     let _ = fs::remove_file(path);
 }
 
+#[tokio::test]
+async fn file_source_late_seek_matches_full_decode() {
+    let track_id = -999_999_994i64;
+    let tone =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.flac");
+    let bytes = fs::read(&tone).unwrap();
+    let path = cache::store(track_id, "LOSSLESS", "flac", &bytes).unwrap();
+    let client = V1Client::new("token-invalido".to_string(), "BR");
+    let full = talune_playback::decode(&tone).unwrap();
+    let frames = full.pcm.len() / 4;
+    assert!(frames > 1_000);
+    let target = (frames - 200) as u64;
+    let mut source = StreamSource::open(client, track_id, "LOSSLESS", false)
+        .await
+        .expect("cache hit");
+    assert_eq!(source.total_frames(), Some(frames as u64));
+    source.seek(target).unwrap();
+    let mut out = vec![0u8; 65_536];
+    let Pull::Frames(pulled) = source.pull(&mut out, 16_384) else {
+        panic!("sem frames");
+    };
+    assert!(pulled > 0);
+    assert_eq!(
+        &out[..pulled * 4],
+        &full.pcm[target as usize * 4..target as usize * 4 + pulled * 4]
+    );
+    let _ = fs::remove_file(path);
+}
+
 fn drain(ring: &PcmRing) -> Vec<u8> {
     let mut pcm = Vec::new();
     let mut out = vec![0u8; 65_536];

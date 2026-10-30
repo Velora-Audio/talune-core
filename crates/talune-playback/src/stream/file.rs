@@ -1,12 +1,11 @@
 use crate::stream::decode::PcmDecoder;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use talune_player::audio::frame_bytes;
 use talune_player::{AudioFormat, Pull, Source, SourceError};
 
 pub struct FileSource {
-    path: PathBuf,
     decoder: PcmDecoder,
     format: AudioFormat,
     total_frames: Option<u64>,
@@ -33,7 +32,6 @@ impl FileSource {
         let format = decoder.format();
         let total_frames = decoder.total_frames();
         Ok(Self {
-            path: path.to_path_buf(),
             decoder,
             format,
             total_frames,
@@ -45,35 +43,6 @@ impl FileSource {
 
     fn frame_bytes(&self) -> usize {
         frame_bytes(&self.format)
-    }
-
-    fn reopen(&self, frame: u64) -> Result<(PcmDecoder, Vec<u8>)> {
-        let file = File::open(&self.path)?;
-        let extension = self.path.extension().and_then(|value| value.to_str());
-        let mut decoder = PcmDecoder::open(file, extension)?;
-        let frame_bytes = frame_bytes(&self.format);
-        if frame_bytes == 0 {
-            return Err(anyhow!("formato sem frames"));
-        }
-        let mut skipped = 0u64;
-        let mut pending = Vec::new();
-        while skipped < frame {
-            let Some(chunk) = decoder.next_chunk()? else {
-                break;
-            };
-            let frames = (chunk.len() / frame_bytes) as u64;
-            if frames == 0 {
-                continue;
-            }
-            if skipped + frames <= frame {
-                skipped += frames;
-                continue;
-            }
-            let drop_frames = (frame - skipped) as usize;
-            pending.extend_from_slice(&chunk[drop_frames * frame_bytes..]);
-            skipped = frame;
-        }
-        Ok((decoder, pending))
     }
 }
 
@@ -125,13 +94,40 @@ impl Source for FileSource {
             .total_frames
             .map(|total| frame.min(total))
             .unwrap_or(frame);
-        let (decoder, pending) = self
-            .reopen(frame)
+        let actual = self
+            .decoder
+            .seek_to(frame)
             .map_err(|error| SourceError::Decode(error.to_string()))?;
-        self.decoder = decoder;
-        self.pending = pending;
+        if actual > frame {
+            return Err(SourceError::Decode("seek além do alvo".to_string()));
+        }
+        let frame_bytes = self.frame_bytes();
+        if frame_bytes == 0 {
+            return Err(SourceError::Decode("formato sem frames".to_string()));
+        }
+        self.pending.clear();
         self.pending_position = 0;
-        self.cursor = frame;
+        let mut remaining = frame - actual;
+        while remaining > 0 {
+            let Some(chunk) = self
+                .decoder
+                .next_chunk()
+                .map_err(|error| SourceError::Decode(error.to_string()))?
+            else {
+                break;
+            };
+            let frames = (chunk.len() / frame_bytes) as u64;
+            if frames == 0 {
+                continue;
+            }
+            if frames <= remaining {
+                remaining -= frames;
+                continue;
+            }
+            self.pending = chunk[remaining as usize * frame_bytes..].to_vec();
+            remaining = 0;
+        }
+        self.cursor = frame.saturating_sub(remaining);
         Ok(())
     }
 
