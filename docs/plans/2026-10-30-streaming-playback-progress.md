@@ -21,3 +21,9 @@ Task 15: complete (talune-apple commit b1ad7a5, tests: cargo build --example tid
 Task 16: complete (talune-core commit 23ae59f, tests: cargo run --release --example ttfs_bench -- 14234201 HI_RES_LOSSLESS --stream → p95 1,212 s em 10 execuções; LOSSLESS p95 397 ms; hash do drain igual ao decode; RSS 14,7 MB no primeiro PCM)
 Task 17: complete (commits 23ae59f..82f46c4, tests: /usr/bin/env PATH=/Users/gusmunix/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin cargo test -p talune-playback quality:: → test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s)
 Task 18: complete (commits 82f46c4..e9e5635, tests: /usr/bin/env PATH=/Users/gusmunix/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin cargo test -p talune-playback --test stream_decode → test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s)
+Task 18: Ruling: o refetch roda `Handle::block_on` a partir do thread do player, que não é um runtime Tokio; um `pull` dentro de runtime Tokio não pode usar esse caminho.
+Task 19: skipped — dívida de auth; o 401 não bloqueia a fase 1 porque `valid_tokens` já renova antes do open. Fica para o plano de auth.
+Task 20: skipped — `buffering` no protocolo não é necessário para o streaming funcionar; o estado de underrun ainda é interno do player.
+Task 21: cancelled — a fase 0 mostrou DASH em LOSSLESS, HI_RES, HIGH e LOW; não houve URL BTS para testar `Range`.
+Task 22: cancelled — depende do BTS por `Range` (Task 21).
+Task 23: blocked — sem máquina Windows/WASAPI para validar exclusive com `Streaming`; o default continua `Buffered` por decisão.
