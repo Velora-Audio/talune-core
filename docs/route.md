@@ -41,7 +41,7 @@ o código vence: corrija o documento antes de continuar.
 | Shared com fallback + valid bits + volume | `engine/src/win.rs`, `player.rs` | feito |
 | DAC por ID, retry, polling, pausa libera | `engine/src/win.rs`, `player.rs` | feito |
 | `taluned-win` named pipe + JSON Lines | `talune-windows/engine` | feito |
-| Contrato de mensagens | `talune-protocol` | v1.1 |
+| Contrato de mensagens | `talune-protocol` | v1.2 |
 
 ## 3. Não implementado
 

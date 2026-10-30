@@ -23,7 +23,7 @@ Data: 2026-10-28. Fase: core portátil com player compartilhado; engine Windows 
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 39 testes no core, incluindo 8 de integração do player com saída e resolver falsos.
+- 57 testes no core, incluindo 8 de integração do player com saída e resolver falsos.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
   `taluned-win`.
 - Biblioteca SQLite com favoritos, downloads, labels e fila.
@@ -33,7 +33,7 @@ Data: 2026-10-28. Fase: core portátil com player compartilhado; engine Windows 
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
 - Core consome `talune-protocol` por path; CI faz checkout do protocolo.
-- Contrato `talune-protocol` v1.1 (aditivo), na branch do protocolo.
+- Contrato `talune-protocol` v1.2 (aditivo), já em `main`.
 
 ## Bloqueios
 
