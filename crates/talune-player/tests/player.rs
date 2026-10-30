@@ -23,6 +23,7 @@ struct FakeState {
     fail_opens: bool,
     disconnect_at: Option<u64>,
     flushes: usize,
+    frozen: Arc<AtomicBool>,
 }
 
 struct FakeOutput {
@@ -33,6 +34,7 @@ struct FakeOutput {
     written: u64,
     played_base: u64,
     running_since: Option<Instant>,
+    frozen: Arc<AtomicBool>,
 }
 
 impl FakeOutput {
@@ -95,6 +97,9 @@ impl Output for FakeOutput {
     }
 
     fn played_frames(&self) -> u64 {
+        if self.frozen.load(Ordering::SeqCst) {
+            return self.played_base;
+        }
         let running = self
             .running_since
             .map(|since| {
@@ -146,6 +151,7 @@ impl OutputFactory for FakeFactory {
             written: 0,
             played_base: 0,
             running_since: None,
+            frozen: state.frozen.clone(),
         }))
     }
 
@@ -277,6 +283,26 @@ impl Resolver for SourceResolver {
             MemorySource::new(self.decoded.clone(), self.pending_once, self.seeks.clone());
         source.unknown_total = self.unknown_total;
         Box::pin(async move { Ok(Box::new(source) as Box<dyn Source>) })
+    }
+}
+
+type SeekLog = Arc<Mutex<Vec<u64>>>;
+
+struct TrackSeekResolver {
+    tracks: HashMap<i64, (Decoded, SeekLog)>,
+}
+
+impl Resolver for TrackSeekResolver {
+    fn load(&self, _track_id: i64, _quality: &str) -> LoadFuture {
+        Box::pin(async { Err(anyhow::anyhow!("use open")) })
+    }
+
+    fn open(&self, track_id: i64, _quality: &str) -> OpenFuture {
+        let entry = self.tracks.get(&track_id).cloned();
+        Box::pin(async move {
+            let (decoded, seeks) = entry.ok_or_else(|| anyhow::anyhow!("faixa ausente"))?;
+            Ok(Box::new(MemorySource::new(decoded, false, seeks)) as Box<dyn Source>)
+        })
     }
 }
 
@@ -660,6 +686,24 @@ fn wait_buffering(player: &Player, expected: Option<bool>, timeout: Duration) {
     }
 }
 
+fn wait_output_bytes(state: &Arc<Mutex<FakeState>>, bytes: usize) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let filled = state
+            .lock()
+            .unwrap()
+            .streams
+            .first()
+            .map(|stream| stream.len())
+            .unwrap_or(0);
+        if filled >= bytes {
+            return;
+        }
+        assert!(Instant::now() < deadline, "saída encheu {filled} bytes");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn started_ids(events: &[PlayerEvent]) -> Vec<i64> {
     events
         .iter()
@@ -920,6 +964,36 @@ fn rebase_moves_source_cursor() {
     harness.player.stop();
     let seeks = seeks.lock().unwrap();
     assert!(seeks.iter().any(|frame| *frame > 0), "{seeks:?}");
+}
+
+#[test]
+fn rebase_resets_the_partially_buffered_next_track() {
+    let first = tone(1, 200, RATE);
+    let second = tone(2, 800, RATE);
+    let second_seeks = Arc::new(Mutex::new(Vec::new()));
+    let mut tracks = HashMap::new();
+    tracks.insert(1, (first.clone(), Arc::new(Mutex::new(Vec::new()))));
+    tracks.insert(2, (second.clone(), second_seeks.clone()));
+    let resolver = TrackSeekResolver { tracks };
+    let mut harness = harness_resolver(Arc::new(resolver), false);
+    let frozen = harness.state.lock().unwrap().frozen.clone();
+    frozen.store(true, Ordering::SeqCst);
+    harness.player.play(request(vec![1, 2], true));
+    wait_output_bytes(&harness.state, CAPACITY_FRAMES as usize * 2);
+    harness.player.pause();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        *second_seeks.lock().unwrap(),
+        vec![0],
+        "faixa 2 não voltou ao frame 0"
+    );
+    frozen.store(false, Ordering::SeqCst);
+    harness.player.resume();
+    collect_until(&mut harness.events, Duration::from_secs(3), stopped);
+    let mut expected = first.pcm.clone();
+    expected.extend_from_slice(&second.pcm);
+    let state = harness.state.lock().unwrap();
+    assert_eq!(state.streams.last(), Some(&expected));
 }
 
 #[test]

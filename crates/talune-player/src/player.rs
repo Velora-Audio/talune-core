@@ -1155,6 +1155,13 @@ impl Engine {
             return Ok(());
         };
         if let Some(later) = self.segments.pop_front() {
+            {
+                let mut source = later
+                    .source
+                    .lock()
+                    .map_err(|_| SourceError::Decode("source indisponível".to_string()))?;
+                source.seek(0)?;
+            }
             self.replace_next(NextSlot::Ready(Loaded {
                 index: later.index,
                 track_id: later.track_id,
