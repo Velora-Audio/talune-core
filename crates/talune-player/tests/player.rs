@@ -1,9 +1,10 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use talune_player::{
-    AudioFormat, Decoded, Fallback, LoadFuture, Output, OutputError, OutputFactory, OutputMode,
-    PlayRequest, Player, PlayerEvent, Resolver,
+    AudioFormat, Decoded, Fallback, LoadFuture, OpenFuture, Output, OutputError, OutputFactory,
+    OutputMode, PlayRequest, Player, PlayerEvent, Pull, Repeat, Resolver, Source, SourceError,
 };
 use talune_protocol::payloads::{DeviceInfo, OutputFallback};
 use talune_protocol::{error_codes, output_modes, playback_states, Message};
@@ -168,6 +169,93 @@ impl Resolver for FakeResolver {
     }
 }
 
+struct MemorySource {
+    decoded: Decoded,
+    cursor: usize,
+    pending_once: bool,
+    seeks: Arc<Mutex<Vec<u64>>>,
+}
+
+impl MemorySource {
+    fn new(decoded: Decoded, pending_once: bool, seeks: Arc<Mutex<Vec<u64>>>) -> Self {
+        Self {
+            decoded,
+            cursor: 0,
+            pending_once,
+            seeks,
+        }
+    }
+}
+
+impl Source for MemorySource {
+    fn format(&self) -> AudioFormat {
+        self.decoded.format()
+    }
+
+    fn total_frames(&self) -> Option<u64> {
+        Some(self.decoded.frames() as u64)
+    }
+
+    fn pull(&mut self, out: &mut [u8], max_frames: usize) -> Pull {
+        if self.pending_once {
+            self.pending_once = false;
+            return Pull::Pending;
+        }
+        let frame_bytes = self.decoded.frame_bytes();
+        let remaining = self.decoded.frames().saturating_sub(self.cursor);
+        if remaining == 0 {
+            return Pull::End;
+        }
+        let frames = max_frames.min(out.len() / frame_bytes).min(remaining);
+        let start = self.cursor * frame_bytes;
+        let end = start + frames * frame_bytes;
+        out[..frames * frame_bytes].copy_from_slice(&self.decoded.pcm[start..end]);
+        self.cursor += frames;
+        Pull::Frames(frames)
+    }
+
+    fn seek(&mut self, frame: u64) -> Result<(), SourceError> {
+        let frame = usize::try_from(frame).unwrap_or(usize::MAX);
+        self.cursor = frame.min(self.decoded.frames());
+        self.seeks.lock().unwrap().push(frame as u64);
+        Ok(())
+    }
+
+    fn buffered_frames(&self) -> usize {
+        self.decoded.frames().saturating_sub(self.cursor)
+    }
+}
+
+struct SourceResolver {
+    decoded: Decoded,
+    pending_once: bool,
+    seeks: Arc<Mutex<Vec<u64>>>,
+    openings: Arc<AtomicUsize>,
+}
+
+impl SourceResolver {
+    fn new(decoded: Decoded) -> Self {
+        Self {
+            decoded,
+            pending_once: false,
+            seeks: Arc::new(Mutex::new(Vec::new())),
+            openings: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl Resolver for SourceResolver {
+    fn load(&self, _track_id: i64, _quality: &str) -> LoadFuture {
+        Box::pin(async { Err(anyhow::anyhow!("use open")) })
+    }
+
+    fn open(&self, _track_id: i64, _quality: &str) -> OpenFuture {
+        self.openings.fetch_add(1, Ordering::SeqCst);
+        let source = MemorySource::new(self.decoded.clone(), self.pending_once, self.seeks.clone());
+        Box::pin(async move { Ok(Box::new(source) as Box<dyn Source>) })
+    }
+}
+
 fn tone(value: i16, frames: usize, sample_rate: u32) -> Decoded {
     let mut pcm = Vec::with_capacity(frames * 2);
     for _ in 0..frames {
@@ -190,6 +278,16 @@ struct Harness {
 }
 
 fn harness(tracks: Vec<(i64, Decoded, u64)>, busy: bool) -> Harness {
+    let mut resolver = FakeResolver::default();
+    for (id, decoded, delay) in tracks {
+        resolver
+            .tracks
+            .insert(id, (decoded, Duration::from_millis(delay)));
+    }
+    harness_resolver(Arc::new(resolver), busy)
+}
+
+fn harness_resolver(resolver: Arc<dyn Resolver>, busy: bool) -> Harness {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -199,17 +297,11 @@ fn harness(tracks: Vec<(i64, Decoded, u64)>, busy: bool) -> Harness {
         busy,
         ..FakeState::default()
     }));
-    let mut resolver = FakeResolver::default();
-    for (id, decoded, delay) in tracks {
-        resolver
-            .tracks
-            .insert(id, (decoded, Duration::from_millis(delay)));
-    }
     let player = Player::new(
         Box::new(FakeFactory {
             state: state.clone(),
         }),
-        Arc::new(resolver),
+        resolver,
         runtime.handle().clone(),
     )
     .unwrap();
@@ -394,6 +486,79 @@ fn busy_exclusive_device_falls_back_to_shared() {
     assert_eq!(harness.state.lock().unwrap().opens[0].1, OutputMode::Shared);
     collect_until(&mut harness.events, Duration::from_secs(2), stopped);
     assert!(!harness.player.snapshot().bit_perfect);
+}
+
+#[test]
+fn track_ends_when_source_returns_end() {
+    let source = SourceResolver::new(tone(1, 10, RATE));
+    let mut harness = harness_resolver(Arc::new(source), false);
+    harness.player.play(request(vec![1], false));
+    let events = collect_until(&mut harness.events, Duration::from_secs(2), stopped);
+    let ended = events
+        .iter()
+        .find_map(|event| match event {
+            PlayerEvent::TrackEnded(ended) => Some(ended),
+            _ => None,
+        })
+        .expect("TrackEnded");
+    assert!(ended.completed);
+    let expected = 10.0 / f64::from(RATE);
+    assert!((ended.seconds - expected).abs() < 0.001, "{ended:?}");
+}
+
+#[test]
+fn pending_source_retries_without_losing_frames() {
+    let track = tone(1, 800, RATE);
+    let mut source = SourceResolver::new(track.clone());
+    source.pending_once = true;
+    let mut harness = harness_resolver(Arc::new(source), false);
+    harness.player.play(request(vec![1], false));
+    collect_until(&mut harness.events, Duration::from_secs(3), stopped);
+    let state = harness.state.lock().unwrap();
+    assert_eq!(state.streams[0], track.pcm);
+}
+
+#[test]
+fn rebase_moves_source_cursor() {
+    let track = tone(1, 2400, RATE);
+    let source = SourceResolver::new(track);
+    let seeks = source.seeks.clone();
+    let mut harness = harness_resolver(Arc::new(source), false);
+    harness.player.play(request(vec![1], true));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    std::thread::sleep(Duration::from_millis(120));
+    harness.player.pause();
+    std::thread::sleep(Duration::from_millis(30));
+    harness.player.resume();
+    std::thread::sleep(Duration::from_millis(60));
+    harness.player.stop();
+    let seeks = seeks.lock().unwrap();
+    assert!(seeks.iter().any(|frame| *frame > 0), "{seeks:?}");
+}
+
+#[test]
+fn repeat_one_reopens_the_same_track() {
+    let source = SourceResolver::new(tone(1, 400, RATE));
+    let openings = source.openings.clone();
+    let mut harness = harness_resolver(Arc::new(source), false);
+    harness.player.set_repeat(Repeat::One);
+    harness.player.play(request(vec![1], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    harness.player.stop();
+    assert!(
+        openings.load(Ordering::SeqCst) >= 2,
+        "abriu {} vezes",
+        openings.load(Ordering::SeqCst)
+    );
 }
 
 #[test]

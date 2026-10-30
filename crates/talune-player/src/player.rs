@@ -1,7 +1,8 @@
-use crate::audio::{apply_volume, AudioFormat, Decoded};
+use crate::audio::{apply_volume, frame_bytes, AudioFormat};
 use crate::event::PlayerEvent;
 use crate::output::{Output, OutputError, OutputFactory, OutputMode};
 use crate::resolver::Resolver;
+use crate::source::{Pull, Source, SourceError, SourceHandle};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -282,7 +283,9 @@ fn empty_snapshot() -> StatusSnapshot {
 struct Segment {
     index: usize,
     track_id: i64,
-    decoded: Arc<Decoded>,
+    source: SourceHandle,
+    format: AudioFormat,
+    total_frames: Option<u64>,
     start: u64,
     offset: usize,
 }
@@ -291,7 +294,9 @@ struct Segment {
 struct Loaded {
     index: usize,
     track_id: i64,
-    decoded: Arc<Decoded>,
+    source: SourceHandle,
+    format: AudioFormat,
+    total_frames: Option<u64>,
 }
 
 enum NextSlot {
@@ -302,6 +307,13 @@ enum NextSlot {
         task: TaskHandle<()>,
     },
     Ready(Loaded),
+}
+
+enum WriteOutcome {
+    Wrote(usize),
+    Pending,
+    Ended,
+    Failed(String),
 }
 
 enum LoadKind {
@@ -315,7 +327,7 @@ enum Loader {
         kind: LoadKind,
         index: usize,
         track_id: i64,
-        result: anyhow::Result<Decoded>,
+        result: anyhow::Result<Box<dyn Source>>,
     },
     Radio {
         generation: u64,
@@ -370,6 +382,8 @@ struct Engine {
     fallback_reason: Option<String>,
     last_position: Instant,
     scratch: Vec<u8>,
+    pending: Vec<u8>,
+    back_ended: bool,
 }
 
 impl Engine {
@@ -422,6 +436,8 @@ impl Engine {
             fallback_reason: None,
             last_position: Instant::now(),
             scratch: Vec::new(),
+            pending: Vec::new(),
+            back_ended: false,
         }
     }
 
@@ -540,7 +556,7 @@ impl Engine {
         };
         let ready = match std::mem::replace(&mut self.next, NextSlot::Idle) {
             NextSlot::Ready(loaded) if loaded.index == index && loaded.track_id == track_id => {
-                Some(loaded.decoded)
+                Some(loaded.source)
             }
             NextSlot::Loading { task, .. } => {
                 task.abort();
@@ -548,12 +564,6 @@ impl Engine {
             }
             _ => None,
         };
-        let reuse = ready.or_else(|| {
-            self.segments
-                .iter()
-                .find(|segment| segment.track_id == track_id)
-                .map(|segment| segment.decoded.clone())
-        });
         self.close_output();
         self.generation += 1;
         self.segments.clear();
@@ -563,8 +573,8 @@ impl Engine {
         self.error = None;
         self.next_failed = false;
         self.set_status(Status::Playing);
-        match reuse {
-            Some(decoded) => self.begin_current(index, track_id, decoded, start_seconds),
+        match ready {
+            Some(source) => self.begin_current(index, track_id, source, start_seconds),
             None => {
                 self.loading_current = true;
                 self.spawn_track(LoadKind::Current { start_seconds }, index, track_id);
@@ -578,7 +588,7 @@ impl Engine {
         let tx = self.loads_tx.clone();
         let generation = self.generation;
         self.runtime.spawn(async move {
-            let result = resolver.load(track_id, &quality).await;
+            let result = resolver.open(track_id, &quality).await;
             let _ = tx.send(Loader::Track {
                 generation,
                 kind,
@@ -606,10 +616,10 @@ impl Engine {
                         LoadKind::Current { start_seconds } => {
                             self.loading_current = false;
                             match result {
-                                Ok(decoded) => self.begin_current(
+                                Ok(source) => self.begin_current(
                                     index,
                                     track_id,
-                                    Arc::new(decoded),
+                                    std::sync::Arc::new(std::sync::Mutex::new(source)),
                                     start_seconds,
                                 ),
                                 Err(error) => {
@@ -633,27 +643,53 @@ impl Engine {
         &mut self,
         index: usize,
         track_id: i64,
-        decoded: Arc<Decoded>,
+        source: SourceHandle,
         start_seconds: f64,
     ) {
         self.loading_current = false;
-        if decoded.frames() == 0 {
+        let (format, total_frames, seek_error) = match source.lock() {
+            Ok(mut source) => {
+                let format = source.format();
+                let total_frames = source.total_frames();
+                let frame = seconds_to_frames(start_seconds, format.sample_rate);
+                let frame = total_frames
+                    .map(|total| (frame as u64).min(total))
+                    .unwrap_or(frame as u64);
+                let error = source.seek(frame).err();
+                (format, total_frames, error)
+            }
+            Err(_) => {
+                self.fail(error_codes::PLAYBACK_FAILED, "source indisponível");
+                return;
+            }
+        };
+        if let Some(error) = seek_error {
+            self.fail(error_codes::PLAYBACK_FAILED, &error.to_string());
+            return;
+        }
+        if total_frames == Some(0) {
             self.fail(error_codes::DECODE_FAILED, "faixa sem amostras");
             return;
         }
-        let frame = seconds_to_frames(start_seconds, decoded.sample_rate).min(decoded.frames());
+        let frame = total_frames
+            .map(|total| (seconds_to_frames(start_seconds, format.sample_rate) as u64).min(total))
+            .unwrap_or(seconds_to_frames(start_seconds, format.sample_rate) as u64);
         self.segments.clear();
+        self.pending.clear();
+        self.back_ended = false;
         self.segments.push_back(Segment {
             index,
             track_id,
-            decoded,
+            source,
+            format,
+            total_frames,
             start: 0,
-            offset: frame,
+            offset: frame as usize,
         });
-        self.write_frame = frame;
+        self.write_frame = frame as usize;
         self.index = index;
         if self.status == Status::Paused {
-            self.paused_frame = Some(frame);
+            self.paused_frame = Some(frame as usize);
             self.emit_started();
             self.preload();
             return;
@@ -664,7 +700,12 @@ impl Engine {
         }
     }
 
-    fn next_loaded(&mut self, index: usize, track_id: i64, result: anyhow::Result<Decoded>) {
+    fn next_loaded(
+        &mut self,
+        index: usize,
+        track_id: i64,
+        result: anyhow::Result<Box<dyn Source>>,
+    ) {
         let expected = matches!(
             &self.next,
             NextSlot::Loading { index: slot, track_id: id, .. } if *slot == index && *id == track_id
@@ -673,17 +714,25 @@ impl Engine {
             return;
         }
         match result {
-            Ok(decoded) if decoded.frames() > 0 => {
+            Ok(source) => {
+                let (format, total_frames) = {
+                    let format = source.as_ref().format();
+                    let total = source.as_ref().total_frames();
+                    (format, total)
+                };
+                if total_frames == Some(0) {
+                    self.next = NextSlot::Idle;
+                    self.next_failed = true;
+                    self.report(error_codes::DECODE_FAILED, "faixa sem amostras");
+                    return;
+                }
                 self.next = NextSlot::Ready(Loaded {
                     index,
                     track_id,
-                    decoded: Arc::new(decoded),
+                    source: std::sync::Arc::new(std::sync::Mutex::new(source)),
+                    format,
+                    total_frames,
                 });
-            }
-            Ok(_) => {
-                self.next = NextSlot::Idle;
-                self.next_failed = true;
-                self.report(error_codes::DECODE_FAILED, "faixa sem amostras");
             }
             Err(error) => {
                 self.next = NextSlot::Idle;
@@ -725,15 +774,6 @@ impl Engine {
                 ..
             } if *index == target && *id == track_id => return,
             _ => {}
-        }
-        if back.track_id == track_id {
-            let loaded = Loaded {
-                index: target,
-                track_id,
-                decoded: back.decoded.clone(),
-            };
-            self.replace_next(NextSlot::Ready(loaded));
-            return;
         }
         let task = self.spawn_track(LoadKind::Next, target, track_id);
         self.replace_next(NextSlot::Loading {
@@ -807,9 +847,19 @@ impl Engine {
             std::thread::sleep(STARVED_WAIT);
             return;
         };
-        if self.write_frame < back.decoded.frames() {
-            self.write_from(&back);
-            return;
+        if !self.back_ended || !self.pending.is_empty() {
+            match self.write_from(&back) {
+                WriteOutcome::Wrote(0) | WriteOutcome::Pending => {
+                    std::thread::sleep(STARVED_WAIT);
+                    return;
+                }
+                WriteOutcome::Wrote(_) => return,
+                WriteOutcome::Ended => self.back_ended = true,
+                WriteOutcome::Failed(message) => {
+                    self.fail(error_codes::PLAYBACK_FAILED, &message);
+                    return;
+                }
+            }
         }
         if self.try_append_next(&back) {
             return;
@@ -825,29 +875,61 @@ impl Engine {
         std::thread::sleep(STARVED_WAIT);
     }
 
-    fn write_from(&mut self, back: &Segment) {
-        let frame_bytes = back.decoded.frame_bytes();
-        let end = (self.write_frame + WRITE_CHUNK_FRAMES).min(back.decoded.frames());
-        let range = self.write_frame * frame_bytes..end * frame_bytes;
-        let scaled =
-            self.mode == Some(OutputMode::Shared) && (self.volume - 1.0).abs() > f32::EPSILON;
-        let Some(output) = self.output.as_mut() else {
-            return;
+    fn write_from(&mut self, back: &Segment) -> WriteOutcome {
+        if !self.pending.is_empty() {
+            return self.write_pending(back);
+        }
+        let frame_bytes = frame_bytes(&back.format);
+        if frame_bytes == 0 {
+            return WriteOutcome::Failed("formato sem bytes por frame".to_string());
+        }
+        let capacity = WRITE_CHUNK_FRAMES * frame_bytes;
+        if self.scratch.len() < capacity {
+            self.scratch.resize(capacity, 0);
+        }
+        let pulled = match back.source.lock() {
+            Ok(mut source) => source.pull(&mut self.scratch, WRITE_CHUNK_FRAMES),
+            Err(_) => return WriteOutcome::Failed("source indisponível".to_string()),
         };
-        let result = if scaled {
-            self.scratch.clear();
-            self.scratch.extend_from_slice(&back.decoded.pcm[range]);
-            apply_volume(&mut self.scratch, back.decoded.bits, self.volume);
-            output.write(&self.scratch)
-        } else {
-            output.write(&back.decoded.pcm[range])
-        };
-        match result {
-            Ok(frames) => {
-                self.write_frame += frames;
-                self.enqueued += frames as u64;
+        match pulled {
+            Pull::Frames(0) => WriteOutcome::Wrote(0),
+            Pull::Frames(frames) => {
+                self.pending
+                    .extend_from_slice(&self.scratch[..frames * frame_bytes]);
+                if self.mode == Some(OutputMode::Shared) && (self.volume - 1.0).abs() > f32::EPSILON
+                {
+                    apply_volume(&mut self.pending, back.format.bits, self.volume);
+                }
+                self.write_pending(back)
             }
-            Err(error) => self.output_failed(error),
+            Pull::Pending => WriteOutcome::Pending,
+            Pull::End => WriteOutcome::Ended,
+            Pull::Failed(error) => WriteOutcome::Failed(error.to_string()),
+        }
+    }
+
+    fn write_pending(&mut self, back: &Segment) -> WriteOutcome {
+        let frame_bytes = frame_bytes(&back.format);
+        if frame_bytes == 0 || self.pending.len() < frame_bytes {
+            self.pending.clear();
+            return WriteOutcome::Wrote(0);
+        }
+        let frames = self.pending.len() / frame_bytes;
+        let Some(output) = self.output.as_mut() else {
+            return WriteOutcome::Pending;
+        };
+        match output.write(&self.pending[..frames * frame_bytes]) {
+            Ok(0) => WriteOutcome::Wrote(0),
+            Ok(written) => {
+                self.pending.drain(..written * frame_bytes);
+                self.write_frame += written;
+                self.enqueued += written as u64;
+                WriteOutcome::Wrote(written)
+            }
+            Err(error) => {
+                self.output_failed(error);
+                WriteOutcome::Wrote(0)
+            }
         }
     }
 
@@ -859,18 +941,20 @@ impl Engine {
             return false;
         };
         let loaded = match &self.next {
-            NextSlot::Ready(loaded)
-                if loaded.index == target && loaded.decoded.format() == back.decoded.format() =>
-            {
+            NextSlot::Ready(loaded) if loaded.index == target && loaded.format == back.format => {
                 loaded.clone()
             }
             _ => return false,
         };
         self.next = NextSlot::Idle;
+        self.pending.clear();
+        self.back_ended = false;
         self.segments.push_back(Segment {
             index: loaded.index,
             track_id: loaded.track_id,
-            decoded: loaded.decoded,
+            source: loaded.source,
+            format: loaded.format,
+            total_frames: loaded.total_frames,
             start: self.enqueued,
             offset: 0,
         });
@@ -887,13 +971,17 @@ impl Engine {
         self.last_played = played;
         if delta > 0 {
             if let Some(front) = self.segments.front() {
-                let rate = u64::from(front.decoded.sample_rate.max(1));
+                let rate = u64::from(front.format.sample_rate.max(1));
                 self.heard_ms += delta * 1000 / rate;
             }
         }
         while self.segments.len() >= 2 && played >= self.segments[1].start {
             if let Some(front) = self.segments.pop_front() {
-                self.finish(&front, front.decoded.frames(), true);
+                let frames = front
+                    .total_frames
+                    .map(|total| total as usize)
+                    .unwrap_or(front.offset);
+                self.finish(&front, frames, true);
             }
             if let Some(front) = self.segments.front() {
                 self.index = front.index;
@@ -907,9 +995,10 @@ impl Engine {
             }
         }
         let finished = match self.segments.back() {
-            Some(back) => {
+            Some(_) => {
                 self.segments.len() == 1
-                    && self.write_frame >= back.decoded.frames()
+                    && self.back_ended
+                    && self.pending.is_empty()
                     && played >= self.enqueued
             }
             None => false,
@@ -935,13 +1024,17 @@ impl Engine {
         match (ready, following) {
             (Some(loaded), _) => {
                 self.next = NextSlot::Idle;
-                self.finish(&front, front.decoded.frames(), true);
+                self.finish(&front, front.total_frames.unwrap_or(0) as usize, true);
                 self.close_output();
                 self.segments.clear();
+                self.pending.clear();
+                self.back_ended = false;
                 self.segments.push_back(Segment {
                     index: loaded.index,
                     track_id: loaded.track_id,
-                    decoded: loaded.decoded,
+                    source: loaded.source,
+                    format: loaded.format,
+                    total_frames: loaded.total_frames,
                     start: 0,
                     offset: 0,
                 });
@@ -953,7 +1046,7 @@ impl Engine {
                 }
             }
             (None, Some(target)) if self.next_failed => {
-                self.finish(&front, front.decoded.frames(), true);
+                self.finish(&front, front.total_frames.unwrap_or(0) as usize, true);
                 self.start_track(target, 0.0);
             }
             (None, Some(_)) => {
@@ -968,19 +1061,23 @@ impl Engine {
                     }
                     return;
                 }
-                self.finish(&front, front.decoded.frames(), true);
+                let frames = self
+                    .heard_frame()
+                    .unwrap_or(front.total_frames.unwrap_or(0) as usize);
+                self.finish(&front, frames, true);
                 if let Some(output) = self.output.as_mut() {
                     output.drain();
                 }
                 self.close_output();
                 self.segments.clear();
+                self.pending.clear();
                 self.set_status(Status::Stopped);
             }
         }
     }
 
     fn finish(&mut self, segment: &Segment, frames: usize, completed: bool) {
-        let rate = f64::from(segment.decoded.sample_rate.max(1));
+        let rate = f64::from(segment.format.sample_rate.max(1));
         let seconds = frames as f64 / rate;
         self.emit(PlayerEvent::TrackEnded(TrackEnded {
             track_id: segment.track_id,
@@ -1004,26 +1101,56 @@ impl Engine {
             .map(|output| output.played_frames())
             .unwrap_or(front.start);
         let heard = played.saturating_sub(front.start) as usize;
-        Some((front.offset + heard).min(front.decoded.frames()))
+        let frame = front.offset + heard;
+        Some(match front.total_frames {
+            Some(total) => frame.min(total as usize),
+            None => frame,
+        })
     }
 
-    fn rebase(&mut self, frame: usize) {
+    fn rebase(&mut self, frame: usize) -> Result<(), SourceError> {
         let Some(mut front) = self.segments.pop_front() else {
-            return;
+            return Ok(());
         };
         if let Some(later) = self.segments.pop_front() {
             self.replace_next(NextSlot::Ready(Loaded {
                 index: later.index,
                 track_id: later.track_id,
-                decoded: later.decoded,
+                source: later.source,
+                format: later.format,
+                total_frames: later.total_frames,
             }));
         }
         self.segments.clear();
+        self.pending.clear();
+        self.back_ended = false;
         front.start = 0;
-        front.offset = frame.min(front.decoded.frames());
+        let frame = match front.total_frames {
+            Some(total) => (frame as u64).min(total),
+            None => frame as u64,
+        };
+        {
+            let mut source = front
+                .source
+                .lock()
+                .map_err(|_| SourceError::Decode("source indisponível".to_string()))?;
+            source.seek(frame)?;
+        }
+        front.offset = frame as usize;
         self.write_frame = front.offset;
         self.index = front.index;
         self.segments.push_back(front);
+        Ok(())
+    }
+
+    fn rebase_or_fail(&mut self, frame: usize) -> bool {
+        match self.rebase(frame) {
+            Ok(()) => true,
+            Err(error) => {
+                self.fail(error_codes::PLAYBACK_FAILED, &error.to_string());
+                false
+            }
+        }
     }
 
     fn pause(&mut self) {
@@ -1049,7 +1176,9 @@ impl Engine {
             }
             self.paused_frame = None;
         } else if let Some(frame) = frame {
-            self.rebase(frame);
+            if !self.rebase_or_fail(frame) {
+                return;
+            }
             self.close_output();
             self.paused_frame = Some(frame);
         }
@@ -1075,14 +1204,20 @@ impl Engine {
             .take()
             .or_else(|| self.heard_frame())
             .unwrap_or(0);
-        self.rebase(frame);
+        if !self.rebase_or_fail(frame) {
+            return;
+        }
         self.open_for_front();
     }
 
     fn stop(&mut self) {
         if let (Some(front), Some(frame)) = (self.segments.front().cloned(), self.heard_frame()) {
             if frame > 0 {
-                self.finish(&front, frame, frame >= front.decoded.frames());
+                let total = front
+                    .total_frames
+                    .map(|total| total as usize)
+                    .unwrap_or(frame);
+                self.finish(&front, frame, frame >= total);
             }
         }
         self.clear_playback();
@@ -1093,6 +1228,8 @@ impl Engine {
         self.generation += 1;
         self.reset_next();
         self.segments.clear();
+        self.pending.clear();
+        self.back_ended = false;
         self.close_output();
         self.recovery = None;
         self.paused_frame = None;
@@ -1126,9 +1263,14 @@ impl Engine {
         let Some(front) = self.segments.front() else {
             return;
         };
-        let frame =
-            seconds_to_frames(seconds, front.decoded.sample_rate).min(front.decoded.frames());
-        self.rebase(frame);
+        let frame = seconds_to_frames(seconds, front.format.sample_rate);
+        let frame = front
+            .total_frames
+            .map(|total| (frame as u64).min(total))
+            .unwrap_or(frame as u64) as usize;
+        if !self.rebase_or_fail(frame) {
+            return;
+        }
         self.close_output();
         if self.status == Status::Playing {
             self.open_for_front();
@@ -1143,7 +1285,9 @@ impl Engine {
             return;
         }
         let frame = self.heard_frame().unwrap_or(0);
-        self.rebase(frame);
+        if !self.rebase_or_fail(frame) {
+            return;
+        }
         self.close_output();
         if self.status == Status::Playing && self.recovery.is_none() {
             self.open_for_front();
@@ -1198,7 +1342,7 @@ impl Engine {
     }
 
     fn open_for_front(&mut self) -> bool {
-        let Some(format) = self.segments.front().map(|front| front.decoded.format()) else {
+        let Some(format) = self.segments.front().map(|front| front.format) else {
             return false;
         };
         let device = self.device.clone();
@@ -1296,7 +1440,9 @@ impl Engine {
             OutputError::Disconnected(_) => {
                 let frame = self.heard_frame().unwrap_or(0);
                 let device_id = self.device_id.clone();
-                self.rebase(frame);
+                if !self.rebase_or_fail(frame) {
+                    return;
+                }
                 self.close_output();
                 self.emit(PlayerEvent::DeviceLost(DeviceLost { device_id }));
                 self.recovery = Some(Recovery {
@@ -1318,7 +1464,7 @@ impl Engine {
         }
         let attempt = recovery.attempt;
         let frame = recovery.frame;
-        let Some(format) = self.segments.front().map(|front| front.decoded.format()) else {
+        let Some(format) = self.segments.front().map(|front| front.format) else {
             self.recovery = None;
             return;
         };
@@ -1330,7 +1476,9 @@ impl Engine {
         match self.open_output(format, device.as_deref()) {
             Ok(output) => {
                 self.recovery = None;
-                self.rebase(frame);
+                if !self.rebase_or_fail(frame) {
+                    return;
+                }
                 self.install(output);
                 let mode = self
                     .mode
@@ -1393,7 +1541,7 @@ impl Engine {
         self.emit(PlayerEvent::TrackStarted(TrackStarted {
             track_id: front.track_id,
             index: front.index,
-            format: front.decoded.format(),
+            format: front.format,
             bit_perfect: self.bit_perfect,
             device: self.device_name.clone(),
             device_id: self.device_id.clone(),
@@ -1422,7 +1570,7 @@ impl Engine {
     fn position(&self) -> Position {
         let (position_ms, duration_ms) = match self.segments.front() {
             Some(front) => {
-                let rate = u64::from(front.decoded.sample_rate.max(1));
+                let rate = u64::from(front.format.sample_rate.max(1));
                 let frame = self
                     .paused_frame
                     .filter(|_| self.output.is_none())
@@ -1430,7 +1578,7 @@ impl Engine {
                     .unwrap_or(0) as u64;
                 (
                     frame * 1000 / rate,
-                    front.decoded.frames() as u64 * 1000 / rate,
+                    front.total_frames.unwrap_or(0) * 1000 / rate,
                 )
             }
             None => (0, 0),
@@ -1450,9 +1598,7 @@ impl Engine {
             index: self.index,
             position_ms: position.position_ms,
             duration_ms: position.duration_ms,
-            format: front
-                .map(|front| front.decoded.format())
-                .unwrap_or_default(),
+            format: front.map(|front| front.format).unwrap_or_default(),
             device: self.device_name.clone(),
             bit_perfect: self.bit_perfect && self.output.is_some(),
             autoplay: self.autoplay,
