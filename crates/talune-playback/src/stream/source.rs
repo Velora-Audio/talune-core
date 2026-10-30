@@ -36,7 +36,10 @@ struct StreamSetup {
 
 enum Reload {
     Idle,
-    Loading(oneshot::Receiver<Result<ReloadPlan, SourceError>>),
+    Loading {
+        rx: oneshot::Receiver<Result<ReloadPlan, SourceError>>,
+        task: TaskHandle<()>,
+    },
     Failed(SourceError),
 }
 
@@ -329,7 +332,7 @@ impl StreamInner {
 
     fn stop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
-        self.reload = Reload::Idle;
+        self.abort_reload();
         if let Some(task) = self.fetcher.take() {
             task.abort();
         }
@@ -367,23 +370,28 @@ impl StreamInner {
 
     fn poll_reload(&mut self) -> Option<Pull> {
         match std::mem::replace(&mut self.reload, Reload::Idle) {
-            Reload::Loading(mut rx) => match rx.try_recv() {
-                Ok(Ok(plan)) => match self.apply_reload(plan) {
-                    Ok(()) => Some(Pull::Pending),
-                    Err(error) => {
-                        self.reload = Reload::Failed(error.clone());
-                        Some(Pull::Failed(error))
+            Reload::Loading { mut rx, task } => match rx.try_recv() {
+                Ok(Ok(plan)) => {
+                    task.abort();
+                    match self.apply_reload(plan) {
+                        Ok(()) => Some(Pull::Pending),
+                        Err(error) => {
+                            self.reload = Reload::Failed(error.clone());
+                            Some(Pull::Failed(error))
+                        }
                     }
-                },
+                }
                 Ok(Err(error)) => {
+                    task.abort();
                     self.reload = Reload::Failed(error.clone());
                     Some(Pull::Failed(error))
                 }
                 Err(oneshot::error::TryRecvError::Empty) => {
-                    self.reload = Reload::Loading(rx);
+                    self.reload = Reload::Loading { rx, task };
                     Some(Pull::Pending)
                 }
                 Err(oneshot::error::TryRecvError::Closed) => {
+                    task.abort();
                     let error = SourceError::Network("refetch encerrado".to_string());
                     self.reload = Reload::Failed(error.clone());
                     Some(Pull::Failed(error))
@@ -394,6 +402,12 @@ impl StreamInner {
                 Some(Pull::Failed(error))
             }
             Reload::Idle => None,
+        }
+    }
+
+    fn abort_reload(&mut self) {
+        if let Reload::Loading { task, .. } = std::mem::replace(&mut self.reload, Reload::Idle) {
+            task.abort();
         }
     }
 
@@ -415,15 +429,16 @@ impl StreamInner {
         let delivered = self.delivered;
         let rate = f64::from(self.format.sample_rate.max(1));
         let format = self.format;
-        self.runtime.spawn(async move {
+        let task = self.runtime.spawn(async move {
             let result = reload_plan(client, track_id, &quality, delivered, rate, format).await;
             let _ = tx.send(result);
         });
-        self.reload = Reload::Loading(rx);
+        self.reload = Reload::Loading { rx, task };
         true
     }
 
     fn apply_reload(&mut self, plan: ReloadPlan) -> Result<(), SourceError> {
+        self.abort_reload();
         self.plan = plan.plan;
         self.init = plan.init;
         if let Some(total_frames) = plan.total_frames {
@@ -434,7 +449,7 @@ impl StreamInner {
 
     fn seek(&mut self, frame: u64) -> Result<(), SourceError> {
         self.refetched = false;
-        self.reload = Reload::Idle;
+        self.abort_reload();
         let frame = self
             .total_frames
             .map(|total| frame.min(total))
@@ -704,6 +719,74 @@ mod tests {
         drop(source);
         let elapsed = started.elapsed();
         assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    impl StreamInner {
+        fn begin_stalled_reload(&mut self) -> oneshot::Receiver<()> {
+            let (tx, rx) = oneshot::channel();
+            let (dropped_tx, dropped_rx) = oneshot::channel();
+            let task = self.runtime.spawn(async move {
+                let _hold = tx;
+                let _dropped = dropped_tx;
+                std::future::pending::<()>().await;
+            });
+            self.reload = Reload::Loading { rx, task };
+            dropped_rx
+        }
+    }
+
+    fn stream_fixture() -> StreamSource {
+        let (init, first) = fixture();
+        let format = fixture_format(&init, &first);
+        StreamSource::from_segments(
+            init,
+            Arc::new(vec![first, Vec::new()]),
+            vec![0.0, 2.0],
+            format,
+            None,
+        )
+    }
+
+    async fn assert_reload_cancelled(dropped: oneshot::Receiver<()>) {
+        let result = tokio::time::timeout(Duration::from_secs(1), dropped).await;
+        assert!(result.is_ok(), "reload não abortou");
+        assert!(result.expect("timeout").is_err(), "reload ainda vivo");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_aborts_a_stalled_reload() {
+        let mut source = stream_fixture();
+        let dropped = match &mut source.inner {
+            Inner::Stream(inner) => inner.begin_stalled_reload(),
+            Inner::File(_) => panic!("fixture de arquivo"),
+        };
+        match &mut source.inner {
+            Inner::Stream(inner) => inner.stop(),
+            Inner::File(_) => panic!("fixture de arquivo"),
+        }
+        assert_reload_cancelled(dropped).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn seek_aborts_a_stalled_reload() {
+        let mut source = stream_fixture();
+        let dropped = match &mut source.inner {
+            Inner::Stream(inner) => inner.begin_stalled_reload(),
+            Inner::File(_) => panic!("fixture de arquivo"),
+        };
+        source.seek(1_000).expect("seek");
+        assert_reload_cancelled(dropped).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drop_aborts_a_stalled_reload() {
+        let mut source = stream_fixture();
+        let dropped = match &mut source.inner {
+            Inner::Stream(inner) => inner.begin_stalled_reload(),
+            Inner::File(_) => panic!("fixture de arquivo"),
+        };
+        drop(source);
+        assert_reload_cancelled(dropped).await;
     }
 
     #[test]
