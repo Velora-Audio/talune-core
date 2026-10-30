@@ -8,6 +8,12 @@
 Obter e manter credenciais TIDAL para catálogo e playback, sem embutir segredos
 no app e sem logar tokens.
 
+## 1.1 Escolha de credencial
+
+A credencial do app é resolvida em um único ponto antes de qualquer fluxo.
+Contrato, precedência, fallback e rotação em
+[credentials.md](credentials.md) e [ADR 0008](../adr/0008-credential-candidates.md).
+
 ## 2. Fluxos implementados
 
 ### 2.1 Authorization Code + PKCE (app de desenvolvedor)
