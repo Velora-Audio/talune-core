@@ -4,6 +4,11 @@ Data: 2026-10-28. Fase: core portátil com player compartilhado; engine Windows 
 
 ## Feito
 
+- Credencial de app resolvida por lista (`Credential`/`Candidates`), com
+  cliente público PKCE sem `client_secret`.
+- Teto de qualidade medido (`Ceiling`) e `PlaybackError` com `subStatus` mapeado.
+- Parser DASH com `BaseURL`, `$Time$`, `$RepresentationID$`, `$Bandwidth$`,
+  `SegmentList` e recusa de `ContentProtection`.
 - OAuth PKCE, loopback, refresh e store de token.
 - Cliente v1 e v2: search, track, album, playbackinfo e manifests.
 - Parser BTS e probe HTTP Range.

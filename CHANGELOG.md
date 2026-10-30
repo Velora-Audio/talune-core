@@ -7,7 +7,23 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Added
+
+- `talune-api`: `Credential`/`Candidates` para resolver client OAuth por env,
+  com lista ordenada e rotação.
+- `talune-api`: `Ceiling` mede e aplica o teto real de qualidade.
+- `talune-api`: `PlaybackError` com mapeamento de `subStatus`
+  (`4005`, `4010`, `4032`, `4033`, `4035`, `11001..=11003`).
+- `talune-playback`: parser DASH com `BaseURL`, `$Time$`, `$RepresentationID$`,
+  `$Bandwidth$`, `SegmentList`, escolha de representação e recusa de
+  `ContentProtection`.
+
 ### Changed
+
+- `talune-api`: cliente público passa a enviar `client_id` no corpo do token
+  exchange; `client_secret` virou opcional.
+- `talune-api`: `valid_tokens` não cai mais em `client_credentials`; exige
+  login de usuário para playback.
 
 - `Decoded` movido para `talune-player`; `talune-playback` reexporta.
 - Symphonia 0.5.5 para 0.6.1, com features mínimas (`flac`, `aac`, `isomp4`,

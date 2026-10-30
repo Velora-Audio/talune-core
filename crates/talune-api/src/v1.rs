@@ -6,6 +6,57 @@ use serde_json::Value;
 
 const API_BASE: &str = "https://api.tidal.com/v1";
 
+pub use talune_protocol::payloads::DenialReason;
+
+#[derive(Debug, thiserror::Error)]
+pub enum PlaybackError {
+    #[error("prévia de 30 s")]
+    Preview,
+    #[error("assinatura não cobre esta qualidade")]
+    TierTooLow,
+    #[error("conta sem acesso a esta faixa")]
+    NotEntitled,
+    #[error("bloqueio regional")]
+    GeoBlocked,
+    #[error("faixa indisponível")]
+    Unavailable,
+    #[error("credencial inválida ou expirada")]
+    CredentialRevoked,
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
+impl PlaybackError {
+    pub fn reason(&self) -> DenialReason {
+        match self {
+            Self::Preview => DenialReason::Preview,
+            Self::TierTooLow => DenialReason::TierTooLow,
+            Self::NotEntitled => DenialReason::NotEntitled,
+            Self::GeoBlocked => DenialReason::GeoBlocked,
+            Self::Unavailable => DenialReason::Unavailable,
+            Self::CredentialRevoked => DenialReason::CredentialRevoked,
+            Self::Other(_) => DenialReason::Unavailable,
+        }
+    }
+
+    pub fn from_response(status: u16, body: &str) -> Option<Self> {
+        let sub_status = serde_json::from_str::<Value>(body).ok().and_then(|value| {
+            value
+                .get("subStatus")
+                .or_else(|| value.get("sub_status"))
+                .and_then(|value| value.as_u64())
+        });
+        match (status, sub_status) {
+            (401, Some(11001..=11003)) | (401, None) => Some(Self::CredentialRevoked),
+            (403 | 400, Some(4033)) | (403 | 400, Some(4010)) => Some(Self::TierTooLow),
+            (403 | 400, Some(4005)) => Some(Self::Unavailable),
+            (403 | 400, Some(4032 | 4035)) => Some(Self::GeoBlocked),
+            (404, _) => Some(Self::NotEntitled),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct MixSummary {
     pub id: String,
@@ -277,19 +328,47 @@ impl V1Client {
         .await
     }
 
-    pub async fn playback_info(&self, id: i64, quality: &str) -> Result<PlaybackInfo> {
-        let value = self
-            .get_json(
-                &format!("tracks/{id}/playbackinfopostpaywall"),
-                &[
-                    ("audioquality", quality.to_string()),
-                    ("playbackmode", "STREAM".to_string()),
-                    ("assetpresentation", "FULL".to_string()),
-                    ("countryCode", self.country.clone()),
-                ],
-            )
-            .await?;
-        serde_json::from_value(value).context("parse playbackinfo")
+    pub async fn playback_info(
+        &self,
+        id: i64,
+        quality: &str,
+    ) -> std::result::Result<PlaybackInfo, PlaybackError> {
+        let url = format!("{API_BASE}/tracks/{id}/playbackinfopostpaywall");
+        let response = self
+            .http
+            .get(&url)
+            .query(&[
+                ("audioquality", quality),
+                ("playbackmode", "STREAM"),
+                ("assetpresentation", "FULL"),
+                ("countryCode", self.country.as_str()),
+            ])
+            .header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(ACCEPT, "application/json")
+            .header(USER_AGENT, "Talune/0.1")
+            .send()
+            .await
+            .map_err(anyhow::Error::from)?;
+        let status = response.status().as_u16();
+        let text = response.text().await.map_err(anyhow::Error::from)?;
+        if !(200..300).contains(&status) {
+            return Err(
+                PlaybackError::from_response(status, &text).unwrap_or_else(|| {
+                    PlaybackError::Other(anyhow!("{status} em playbackinfo: {text}"))
+                }),
+            );
+        }
+        let value: Value = serde_json::from_str(&text).map_err(anyhow::Error::from)?;
+        let info: PlaybackInfo = serde_json::from_value(value)
+            .map_err(|error| anyhow!("parse playbackinfo: {error}"))?;
+        if info
+            .asset_presentation
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case("PREVIEW"))
+        {
+            return Err(PlaybackError::Preview);
+        }
+        Ok(info)
     }
 
     async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
@@ -310,5 +389,54 @@ impl V1Client {
             return Err(anyhow!("{status} em {url}: {text}"));
         }
         serde_json::from_str(&text).context("parse JSON")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PlaybackError;
+    use talune_protocol::payloads::DenialReason;
+
+    #[test]
+    fn maps_expired_token() {
+        let error = PlaybackError::from_response(401, r#"{"subStatus":11003}"#).unwrap();
+        assert_eq!(error.reason(), DenialReason::CredentialRevoked);
+    }
+
+    #[test]
+    fn maps_tier_and_quota() {
+        assert_eq!(
+            PlaybackError::from_response(403, r#"{"subStatus":4033}"#)
+                .unwrap()
+                .reason(),
+            DenialReason::TierTooLow
+        );
+        assert_eq!(
+            PlaybackError::from_response(400, r#"{"subStatus":4010}"#)
+                .unwrap()
+                .reason(),
+            DenialReason::TierTooLow
+        );
+    }
+
+    #[test]
+    fn maps_geo_and_unavailable() {
+        assert_eq!(
+            PlaybackError::from_response(403, r#"{"subStatus":4032}"#)
+                .unwrap()
+                .reason(),
+            DenialReason::GeoBlocked
+        );
+        assert_eq!(
+            PlaybackError::from_response(400, r#"{"subStatus":4005}"#)
+                .unwrap()
+                .reason(),
+            DenialReason::Unavailable
+        );
+    }
+
+    #[test]
+    fn unknown_status_is_other() {
+        assert!(PlaybackError::from_response(500, "oops").is_none());
     }
 }
