@@ -71,7 +71,8 @@ async fn run(
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .read_timeout(std::time::Duration::from_secs(20))
-        .build()?;
+        .build()
+        .map_err(|error| talune_playback::http_error("criar cliente http", error))?;
 
     println!("track={track_id} quality={quality} probe_only={probe_only} legacy={legacy}");
     let started = Instant::now();
@@ -407,8 +408,17 @@ async fn fetch(http: &reqwest::Client, url: &str, range: Option<&str>) -> Result
     if let Some(range) = range {
         request = request.header(reqwest::header::RANGE, range);
     }
-    let response = request.send().await?.error_for_status()?;
-    Ok(response.bytes().await?.to_vec())
+    let response = request
+        .send()
+        .await
+        .map_err(|error| talune_playback::http_error("baixar segmento", error))?
+        .error_for_status()
+        .map_err(|error| talune_playback::http_error("status do segmento", error))?;
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| talune_playback::http_error("ler segmento", error))?;
+    Ok(bytes.to_vec())
 }
 
 async fn range_probe(http: &reqwest::Client, url: &str) -> (u16, Option<String>, Option<String>) {
@@ -420,6 +430,7 @@ async fn range_probe(http: &reqwest::Client, url: &str) -> (u16, Option<String>,
     {
         Ok(response) => response,
         Err(error) => {
+            let error = talune_playback::http_error("probe de range", error);
             println!("range_error={error}");
             return (0, None, None);
         }

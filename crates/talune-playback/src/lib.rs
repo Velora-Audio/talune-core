@@ -88,7 +88,7 @@ async fn fetch_audio(http: &reqwest::Client, url: &str, context: &'static str) -
     Ok(bytes.to_vec())
 }
 
-fn http_error(context: &'static str, error: reqwest::Error) -> anyhow::Error {
+pub fn http_error(context: &'static str, error: reqwest::Error) -> anyhow::Error {
     anyhow::Error::new(error.without_url()).context(context)
 }
 
@@ -128,7 +128,7 @@ pub fn decode(path: &PathBuf) -> Result<Decoded> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_full_track, fetch_audio, legacy_token};
+    use super::{ensure_full_track, fetch_audio, http_error, legacy_token};
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use talune_api::{BtsManifest, PlaybackInfo};
@@ -187,6 +187,20 @@ mod tests {
             .await
             .expect_err("fetch");
         assert_secret_absent(&error);
+    }
+
+    #[tokio::test]
+    async fn redacted_http_error_strips_the_signed_url() {
+        let url = format!("http://127.0.0.1:{}/seg.m4s?token={SECRET}", closed_port());
+        let raw = crate::stream::http::client()
+            .get(&url)
+            .send()
+            .await
+            .expect_err("send");
+        assert!(raw.to_string().contains(SECRET), "{raw}");
+        let error = http_error("probe de range", raw);
+        assert_secret_absent(&error);
+        assert!(error.to_string().contains("probe de range"));
     }
 
     #[tokio::test]
