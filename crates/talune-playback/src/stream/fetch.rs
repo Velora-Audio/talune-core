@@ -136,11 +136,7 @@ async fn fetch_with_retry(url: &str, cancel: &AtomicBool) -> Result<Vec<u8>, Fet
 }
 
 async fn fetch_once(url: &str) -> Result<Vec<u8>, FetchError> {
-    let response = client()
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| FetchError::Network(error.to_string()))?;
+    let response = client().get(url).send().await.map_err(network_error)?;
     let status = response.status().as_u16();
     if status == 403 || status == 410 {
         return Err(FetchError::Expired);
@@ -164,9 +160,69 @@ async fn fetch_once(url: &str) -> Result<Vec<u8>, FetchError> {
     let bytes = tokio::time::timeout(SEGMENT_DEADLINE, response.bytes())
         .await
         .map_err(|_| FetchError::Network("timeout do segmento".to_string()))?
-        .map_err(|error| FetchError::Network(error.to_string()))?;
+        .map_err(network_error)?;
     if bytes.len() as u64 > MAX_SEGMENT_BYTES {
         return Err(FetchError::TooLarge(bytes.len() as u64));
     }
     Ok(bytes.to_vec())
+}
+
+fn network_error(error: reqwest::Error) -> FetchError {
+    FetchError::Network(error.without_url().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    const SECRET: &str = "signed-secret-token";
+
+    fn closed_port() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        port
+    }
+
+    fn truncated_server() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = [0u8; 1024];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nContent-Type: audio/mp4\r\n\r\nabc",
+                );
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn send_error_strips_the_signed_query() {
+        let url = format!("http://127.0.0.1:{}/seg.m4s?token={SECRET}", closed_port());
+        let raw = client().get(&url).send().await.expect_err("send");
+        assert!(raw.to_string().contains(SECRET), "{raw}");
+        let error = fetch_once(&url).await.expect_err("fetch");
+        let text = error.to_string();
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert!(!text.contains("token="), "{text}");
+    }
+
+    #[tokio::test]
+    async fn body_error_strips_the_signed_query() {
+        let url = format!(
+            "http://127.0.0.1:{}/seg.m4s?token={SECRET}",
+            truncated_server()
+        );
+        let error = fetch_once(&url).await.expect_err("fetch");
+        let text = error.to_string();
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert!(!text.contains("token="), "{text}");
+    }
 }
