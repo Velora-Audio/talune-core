@@ -36,7 +36,7 @@ Final: minor (deferred): PcmRing::pull não tem deadline; cancel/close acorda, m
 Final: minor (deferred): seek durante download invalida o `.part` e a faixa deixa de ser cacheada; cache só fecha em reprodução linear.
 Final: fixed segment_frames for unknown duration before popping the front segment — cargo test → 90 passed.
 Final: fixed FileSource to decode cached files incrementally and ignore num_frames=0; Apple debug cache hit 192/24 abriu em 0,2 s — cargo test → 90 passed.
-Fix wave 2026-10-30 (8c60bb7..3f9c3a1): Critical 1–2 and Important 1–4 from the review, plus the seek/cancel/aborted-part acceptance tests.
+Fix wave 2026-10-30 (8c60bb7..d9a4259): Critical 1–2 and Important 1–4 from the review, plus the seek/cancel/aborted-part acceptance tests.
 Final: fixed FetchError::Network strips the request URL with without_url — tests `send_error_strips_the_signed_query`, `body_error_strips_the_signed_query`.
 Final: fixed PcmRing::pull waits 50 ms and returns Pull::Pending when empty; a closed empty ring still returns End — test `empty_open_ring_returns_pending_without_blocking`.
 Final: fixed FileSource::seek uses the Symphonia seek index and skips only the residual frames — tests `file_source_late_seek_matches_full_decode`, `file_source_seeks_to_requested_frame`.
