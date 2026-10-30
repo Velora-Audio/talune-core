@@ -5,6 +5,8 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde_json::Value;
 
 const API_BASE: &str = "https://api.tidal.com/v1";
+const MAX_PLAYBACK_ATTEMPTS: usize = 3;
+const MAX_RETRY_AFTER_SECS: u64 = 10;
 
 pub use talune_protocol::payloads::DenialReason;
 
@@ -22,6 +24,8 @@ pub enum PlaybackError {
     Unavailable,
     #[error("credencial inválida ou expirada")]
     CredentialRevoked,
+    #[error("rate limited")]
+    RateLimited(Option<u64>),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -35,6 +39,7 @@ impl PlaybackError {
             Self::GeoBlocked => DenialReason::GeoBlocked,
             Self::Unavailable => DenialReason::Unavailable,
             Self::CredentialRevoked => DenialReason::CredentialRevoked,
+            Self::RateLimited(_) => DenialReason::Unavailable,
             Self::Other(_) => DenialReason::Unavailable,
         }
     }
@@ -69,6 +74,7 @@ pub struct V1Client {
     http: reqwest::Client,
     token: String,
     country: String,
+    base: String,
 }
 
 fn track_ids(value: &Value) -> Vec<i64> {
@@ -84,8 +90,27 @@ fn track_ids(value: &Value) -> Vec<i64> {
         .unwrap_or_default()
 }
 
+fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+}
+
+fn retry_delay(seconds: Option<u64>) -> std::time::Duration {
+    std::time::Duration::from_secs(seconds.unwrap_or(1).min(MAX_RETRY_AFTER_SECS))
+}
+
 impl V1Client {
     pub fn new(token: String, country: impl Into<String>) -> Self {
+        Self::with_base_url(token, country, API_BASE)
+    }
+
+    pub fn with_base_url(
+        token: String,
+        country: impl Into<String>,
+        base: impl Into<String>,
+    ) -> Self {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .connect_timeout(std::time::Duration::from_secs(10))
@@ -95,6 +120,7 @@ impl V1Client {
             http,
             token,
             country: country.into(),
+            base: base.into(),
         }
     }
 
@@ -333,46 +359,62 @@ impl V1Client {
         id: i64,
         quality: &str,
     ) -> std::result::Result<PlaybackInfo, PlaybackError> {
-        let url = format!("{API_BASE}/tracks/{id}/playbackinfopostpaywall");
-        let response = self
-            .http
-            .get(&url)
-            .query(&[
-                ("audioquality", quality),
-                ("playbackmode", "STREAM"),
-                ("assetpresentation", "FULL"),
-                ("countryCode", self.country.as_str()),
-            ])
-            .header(AUTHORIZATION, format!("Bearer {}", self.token))
-            .header(ACCEPT, "application/json")
-            .header(USER_AGENT, "Talune/0.1")
-            .send()
-            .await
-            .map_err(anyhow::Error::from)?;
-        let status = response.status().as_u16();
-        let text = response.text().await.map_err(anyhow::Error::from)?;
-        if !(200..300).contains(&status) {
-            return Err(
-                PlaybackError::from_response(status, &text).unwrap_or_else(|| {
-                    PlaybackError::Other(anyhow!("{status} em playbackinfo: {text}"))
-                }),
-            );
+        let url = format!("{}/tracks/{id}/playbackinfopostpaywall", self.base);
+        let mut last_retry_after = None;
+        for attempt in 0..MAX_PLAYBACK_ATTEMPTS {
+            let response = self
+                .http
+                .get(&url)
+                .query(&[
+                    ("audioquality", quality),
+                    ("playbackmode", "STREAM"),
+                    ("assetpresentation", "FULL"),
+                    ("countryCode", self.country.as_str()),
+                ])
+                .header(AUTHORIZATION, format!("Bearer {}", self.token))
+                .header(ACCEPT, "application/json")
+                .header(USER_AGENT, "Talune/0.1")
+                .send()
+                .await
+                .map_err(|error| PlaybackError::Other(anyhow::Error::new(error.without_url())))?;
+            let status = response.status().as_u16();
+            let retry_after = retry_after_seconds(response.headers());
+            let text = response
+                .text()
+                .await
+                .map_err(|error| PlaybackError::Other(anyhow::Error::new(error.without_url())))?;
+            if status == 429 {
+                last_retry_after = retry_after;
+                if attempt + 1 < MAX_PLAYBACK_ATTEMPTS {
+                    tokio::time::sleep(retry_delay(retry_after)).await;
+                    continue;
+                }
+                return Err(PlaybackError::RateLimited(retry_after));
+            }
+            if !(200..300).contains(&status) {
+                return Err(
+                    PlaybackError::from_response(status, &text).unwrap_or_else(|| {
+                        PlaybackError::Other(anyhow!("{status} em playbackinfo: {text}"))
+                    }),
+                );
+            }
+            let value: Value = serde_json::from_str(&text).map_err(anyhow::Error::from)?;
+            let info: PlaybackInfo = serde_json::from_value(value)
+                .map_err(|error| anyhow!("parse playbackinfo: {error}"))?;
+            if info
+                .asset_presentation
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case("PREVIEW"))
+            {
+                return Err(PlaybackError::Preview);
+            }
+            return Ok(info);
         }
-        let value: Value = serde_json::from_str(&text).map_err(anyhow::Error::from)?;
-        let info: PlaybackInfo = serde_json::from_value(value)
-            .map_err(|error| anyhow!("parse playbackinfo: {error}"))?;
-        if info
-            .asset_presentation
-            .as_deref()
-            .is_some_and(|value| value.eq_ignore_ascii_case("PREVIEW"))
-        {
-            return Err(PlaybackError::Preview);
-        }
-        Ok(info)
+        Err(PlaybackError::RateLimited(last_retry_after))
     }
 
     async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
-        let url = format!("{API_BASE}/{path}");
+        let url = format!("{}/{path}", self.base);
         let response = self
             .http
             .get(&url)
@@ -394,8 +436,39 @@ impl V1Client {
 
 #[cfg(test)]
 mod tests {
-    use super::PlaybackError;
-    use talune_protocol::payloads::DenialReason;
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn response(status: &str, headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn server(responses: &[&str]) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let responses: Vec<String> = responses.iter().map(|value| (*value).to_string()).collect();
+        std::thread::spawn(move || {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buffer = [0u8; 2048];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (base, hits)
+    }
 
     #[test]
     fn maps_expired_token() {
@@ -438,5 +511,42 @@ mod tests {
     #[test]
     fn unknown_status_is_other() {
         assert!(PlaybackError::from_response(500, "oops").is_none());
+    }
+
+    #[test]
+    fn retry_delay_is_capped_at_ten_seconds() {
+        assert_eq!(retry_delay(None), std::time::Duration::from_secs(1));
+        assert_eq!(retry_delay(Some(0)), std::time::Duration::ZERO);
+        assert_eq!(retry_delay(Some(3)), std::time::Duration::from_secs(3));
+        assert_eq!(retry_delay(Some(3_600)), std::time::Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn playback_info_retries_a_rate_limit() {
+        let limited = response("429 Too Many Requests", "Retry-After: 0\r\n", "");
+        let ok = response("200 OK", "Content-Type: application/json\r\n", "{}");
+        let (base, hits) = server(&[&limited, &ok]);
+        let client = V1Client::with_base_url("token".to_string(), "BR", base);
+        client
+            .playback_info(1, "LOSSLESS")
+            .await
+            .expect("retry succeeded");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn playback_info_reports_a_persistent_rate_limit() {
+        let limited = response("429 Too Many Requests", "Retry-After: 0\r\n", "");
+        let (base, hits) = server(&[&limited, &limited, &limited]);
+        let client = V1Client::with_base_url("token".to_string(), "BR", base);
+        let error = client
+            .playback_info(1, "LOSSLESS")
+            .await
+            .expect_err("still limited");
+        assert!(matches!(&error, PlaybackError::RateLimited(Some(0))));
+        let text = error.to_string();
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert!(!text.contains("http"), "{text}");
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
     }
 }
