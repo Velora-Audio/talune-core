@@ -1,9 +1,10 @@
 use anyhow::Result;
 use std::env;
 
-pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:8788/callback";
+pub const DEFAULT_REDIRECT_URI: &str = "https://tidal.com/android/login/auth";
 pub const DEFAULT_COUNTRY: &str = "BR";
-pub const DEFAULT_CLIENT_ID: &str = "fX2JxdmntZWK0ixT";
+pub const DEFAULT_CLIENT_ID: &str = "6BDSRdpK9hqEBTgU";
+pub const DEFAULT_SCOPES: &str = "r_usr w_usr";
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -24,7 +25,7 @@ impl Config {
             .filter(|value| !value.is_empty());
         let redirect_uri =
             env::var("TIDAL_REDIRECT_URI").unwrap_or_else(|_| DEFAULT_REDIRECT_URI.to_string());
-        let scopes = env::var("TIDAL_SCOPES").unwrap_or_default();
+        let scopes = env::var("TIDAL_SCOPES").unwrap_or_else(|_| DEFAULT_SCOPES.to_string());
         let country = env::var("TIDAL_COUNTRY").unwrap_or_else(|_| DEFAULT_COUNTRY.to_string());
         let client_unique_key = env::var("TIDAL_CLIENT_UNIQUE_KEY")
             .ok()

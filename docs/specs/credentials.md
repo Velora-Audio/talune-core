@@ -144,7 +144,8 @@ Nenhum tipo do contrato carrega `client_id`, secret ou URL assinada.
 
 | Credencial | Access token | Refresh | Re-login |
 | --- | --- | --- | --- |
-| PKCE de usuário (app próprio) | 4 h (`expires_in` 14400) | sim, rotativo | só se revogado |
+| PKCE mobile (padrão) | 4 h (`expires_in` 14400) | sim, rotativo | só se revogado |
+| PKCE de app próprio | prévia | sim | — |
 | PKCE de usuário (client de terceiro) | 4 h | sim | só se revogado |
 | Sessão do desktop (`sync-token`) | ~4 h | **não existe** | a cada ~4 h |
 | `client_credentials` | 1 h | não | irrelevante: não toca playback |

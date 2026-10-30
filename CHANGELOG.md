@@ -7,6 +7,11 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Changed
+
+- Auth segue o padrão de mercado (ADR 0010): cliente mobile, PKCE com redirect
+externo, escopos `r_usr w_usr`, sem secret.
+
 ### Added
 
 - Auth: device code (`login --device`) e PKCE com redirect externo (`login --paste`).

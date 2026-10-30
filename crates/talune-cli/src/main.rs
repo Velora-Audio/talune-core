@@ -220,10 +220,10 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Command::Login { device, paste } => {
+            let redirect = config.redirect_uri.clone();
             let tokens = if device {
                 auth.login_device().await?
-            } else if paste {
-                let redirect = config.redirect_uri.clone();
+            } else if paste || !is_loopback(&redirect) {
                 auth.login_external(&redirect).await?
             } else {
                 auth.login().await?
@@ -1270,4 +1270,12 @@ async fn probe(url: &str) -> Result<()> {
         println!("magic: {:02x?}", &bytes[..4]);
     }
     Ok(())
+}
+
+fn is_loopback(uri: &str) -> bool {
+    url::Url::parse(uri)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .map(|host| host == "127.0.0.1" || host == "localhost" || host == "::1")
+        .unwrap_or(false)
 }

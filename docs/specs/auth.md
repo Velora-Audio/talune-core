@@ -5,6 +5,10 @@
 
 ## 1. Objetivo
 
+Padrão de mercado definido em [ADR 0010](../adr/0010-auth-market-standard.md):
+PKCE mobile com redirect externo, escopos `r_usr w_usr`, token no cofre do SO.
+
+
 Obter e manter credenciais TIDAL para catálogo e playback, sem embutir segredos
 no app e sem logar tokens.
 
