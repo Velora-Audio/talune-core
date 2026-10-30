@@ -826,6 +826,51 @@ fn preload_waits_until_last_30_seconds() {
 }
 
 #[test]
+fn three_track_queue_preloads_one_ahead_lazily() {
+    let mut resolver = FakeResolver::default();
+    resolver
+        .tracks
+        .insert(1, (tone(1, 120 * RATE as usize, RATE), Duration::ZERO));
+    resolver
+        .tracks
+        .insert(2, (tone(2, 60 * RATE as usize, RATE), Duration::ZERO));
+    resolver
+        .tracks
+        .insert(3, (tone(3, 2 * RATE as usize, RATE), Duration::ZERO));
+    let openings = resolver.openings.clone();
+    let mut harness = harness_resolver(Arc::new(resolver), false);
+    harness.player.play(request(vec![1, 2, 3], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.seek(118.0);
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(4),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 2),
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        openings.load(Ordering::SeqCst),
+        2,
+        "faixa 3 aberta antes dos últimos 30 s da faixa 2"
+    );
+    harness.player.seek(55.0);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while openings.load(Ordering::SeqCst) < 3 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        openings.load(Ordering::SeqCst),
+        3,
+        "preload da faixa 3 não disparou no fim da faixa 2"
+    );
+    harness.player.stop();
+}
+
+#[test]
 fn track_ends_when_source_returns_end() {
     let source = SourceResolver::new(tone(1, 10, RATE));
     let mut harness = harness_resolver(Arc::new(source), false);

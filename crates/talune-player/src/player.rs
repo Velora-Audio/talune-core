@@ -991,7 +991,6 @@ impl Engine {
             offset: 0,
         });
         self.write_frame = 0;
-        self.preload();
         true
     }
 
@@ -1077,7 +1076,7 @@ impl Engine {
                 self.write_frame = 0;
                 if self.open_for_front() {
                     self.emit_started();
-                    self.preload();
+                    self.maybe_preload();
                 }
             }
             (None, Some(target)) if self.next_failed => {
@@ -1360,7 +1359,7 @@ impl Engine {
                 front.index = index;
             }
             self.segments.truncate(1);
-            self.preload();
+            self.maybe_preload();
         } else if self.status == Status::Stopped {
             self.index = index;
         } else {
@@ -1381,7 +1380,7 @@ impl Engine {
         self.queue.truncate(start);
         self.queue.extend(tail);
         self.reset_next();
-        self.preload();
+        self.maybe_preload();
         self.emit_queue();
     }
 
