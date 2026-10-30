@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 const MAX_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_FETCH_ATTEMPTS: usize = 3;
 const SEGMENT_DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
@@ -173,13 +174,16 @@ async fn fetch_with_retry(
     segment: Option<usize>,
 ) -> Result<Vec<u8>, FetchError> {
     let mut last = FetchError::Network("sem tentativa".to_string());
-    for attempt in 0..3 {
+    for attempt in 0..MAX_FETCH_ATTEMPTS {
         if cancel.load(Ordering::SeqCst) {
             return Err(FetchError::Cancelled);
         }
         match fetch_once(url, segment).await {
             Ok(bytes) => return Ok(bytes),
             Err(FetchError::RateLimited(seconds)) => {
+                if attempt + 1 == MAX_FETCH_ATTEMPTS {
+                    return Err(FetchError::RateLimited(seconds));
+                }
                 last = FetchError::RateLimited(seconds);
                 let wait = seconds.unwrap_or(1).min(10);
                 tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -377,5 +381,17 @@ mod tests {
             assert_eq!(error, FetchError::Expired);
             assert_eq!(hits.load(Ordering::SeqCst), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn segment_persistent_rate_limit_stops_after_three_attempts() {
+        let limited = response("429 Too Many Requests", "Retry-After: 0\r\n", "");
+        let (port, hits) = response_server(&[&limited, &limited, &limited]);
+        let url = format!("http://127.0.0.1:{port}/seg.m4s?token={SECRET}");
+        let error = fetch_with_retry(&url, &AtomicBool::new(false), Some(0))
+            .await
+            .expect_err("still limited");
+        assert_eq!(error, FetchError::RateLimited(Some(0)));
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
     }
 }
