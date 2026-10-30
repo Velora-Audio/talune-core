@@ -101,9 +101,9 @@ impl PcmDecoder {
 
     pub fn seek_to(&mut self, frame: u64) -> Result<u64> {
         let rate = u64::from(self.audio.sample_rate.max(1));
-        let seconds = frame / rate;
+        let seconds = i64::try_from(frame / rate).map_err(|_| anyhow!("tempo de seek inválido"))?;
         let nanos = ((frame % rate) as f64 / rate as f64 * 1e9) as u32;
-        let time = Time::try_new(seconds as i64, nanos.min(999_999_999))
+        let time = Time::try_new(seconds, nanos.min(999_999_999))
             .ok_or_else(|| anyhow!("tempo de seek inválido"))?;
         let seeked = self.format.seek(
             SeekMode::Accurate,
