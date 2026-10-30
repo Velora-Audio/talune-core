@@ -3,6 +3,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use symphonia::core::io::MediaSource;
 use tokio::sync::mpsc;
 
 pub struct SegmentReader {
@@ -80,5 +81,15 @@ impl Seek for SegmentReader {
             io::ErrorKind::Unsupported,
             "stream não é seekable",
         ))
+    }
+}
+
+impl MediaSource for SegmentReader {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
     }
 }

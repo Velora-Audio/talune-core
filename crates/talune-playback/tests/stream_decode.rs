@@ -1,10 +1,13 @@
 use anyhow::{anyhow, Result};
+use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
+use talune_playback::stream::decode::{spawn_decoder, PcmRing};
 use talune_playback::stream::fetch::FetchError;
 use talune_playback::stream::reader::SegmentReader;
+use talune_player::Pull;
 use tokio::sync::mpsc;
 
 #[test]
@@ -61,6 +64,102 @@ fn reader_seek_is_unsupported() {
     let mut reader = SegmentReader::new(Vec::new(), rx, Arc::new(AtomicBool::new(false)));
     let error = reader.seek(SeekFrom::Start(0)).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+}
+
+#[test]
+fn ring_applies_backpressure_and_returns_end() {
+    let ring = PcmRing::new(4);
+    assert!(ring.try_push(vec![0u8; 8], 2));
+    assert!(ring.try_push(vec![0u8; 8], 2));
+    assert!(!ring.try_push(vec![0u8; 8], 2));
+    ring.close();
+    let mut out = vec![0u8; 16];
+    assert!(matches!(ring.pull(&mut out, 4), Pull::Frames(4)));
+    assert!(matches!(ring.pull(&mut out, 4), Pull::End));
+}
+
+#[test]
+fn decoder_thread_matches_full_decode() {
+    let init = include_bytes!("fixtures/init.mp4");
+    let first = include_bytes!("fixtures/seg1.m4s");
+    let mut file = init.to_vec();
+    file.extend_from_slice(first);
+    let path = std::env::temp_dir().join("talune-stream-decode-fixture.m4a");
+    let _ = fs::remove_file(&path);
+    fs::write(&path, &file).unwrap();
+    let full = talune_playback::decode(&path).unwrap();
+    let _ = fs::remove_file(&path);
+
+    let (tx, rx) = channel();
+    tx.try_send(Ok(first.to_vec())).unwrap();
+    drop(tx);
+    let ring = PcmRing::new(44_100 * 3);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let handle = spawn_decoder(
+        SegmentReader::new(init.to_vec(), rx, cancel.clone()),
+        "mp4",
+        0,
+        ring.clone(),
+        cancel,
+    );
+    let pcm = drain(&ring);
+    handle.join().unwrap();
+    assert_eq!(fnv1a(&pcm), fnv1a(&full.pcm));
+}
+
+#[test]
+fn decoder_thread_skips_frames() {
+    let init = include_bytes!("fixtures/init.mp4");
+    let first = include_bytes!("fixtures/seg1.m4s");
+    let mut file = init.to_vec();
+    file.extend_from_slice(first);
+    let path = std::env::temp_dir().join("talune-stream-skip-fixture.m4a");
+    let _ = fs::remove_file(&path);
+    fs::write(&path, &file).unwrap();
+    let full = talune_playback::decode(&path).unwrap();
+    let _ = fs::remove_file(&path);
+
+    let (tx, rx) = channel();
+    tx.try_send(Ok(first.to_vec())).unwrap();
+    drop(tx);
+    let ring = PcmRing::new(44_100 * 3);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let handle = spawn_decoder(
+        SegmentReader::new(init.to_vec(), rx, cancel.clone()),
+        "mp4",
+        1000,
+        ring.clone(),
+        cancel,
+    );
+    let pcm = drain(&ring);
+    handle.join().unwrap();
+    assert_eq!(pcm, full.pcm[1000 * 4..]);
+}
+
+fn drain(ring: &PcmRing) -> Vec<u8> {
+    let mut pcm = Vec::new();
+    let mut out = vec![0u8; 65_536];
+    loop {
+        match ring.pull(&mut out, 16_384) {
+            Pull::Frames(frames) => {
+                let bytes = frames * 4;
+                pcm.extend_from_slice(&out[..bytes]);
+            }
+            Pull::End => break,
+            Pull::Pending => continue,
+            Pull::Failed(error) => panic!("decode falhou: {error}"),
+        }
+    }
+    pcm
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 type SegmentChannel = (

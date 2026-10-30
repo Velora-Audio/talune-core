@@ -1,11 +1,15 @@
 use crate::Decoded;
 use anyhow::{anyhow, Result};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
-use talune_player::AudioFormat;
+use talune_player::{AudioFormat, Pull, SourceError};
 
 pub struct PcmDecoder {
     format: Box<dyn FormatReader>,
@@ -127,4 +131,217 @@ pub fn decode_reader<R: MediaSource + 'static>(source: R, hint: Option<&str>) ->
         valid_bits: format.valid_bits,
         pcm,
     })
+}
+
+struct RingState {
+    chunks: VecDeque<Vec<u8>>,
+    buffered: usize,
+    capacity: usize,
+    frame_bytes: usize,
+    closed: bool,
+    error: Option<SourceError>,
+}
+
+pub struct PcmRing {
+    state: Mutex<RingState>,
+    available: Condvar,
+    space: Condvar,
+}
+
+impl PcmRing {
+    pub fn new(capacity_frames: usize) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(RingState {
+                chunks: VecDeque::new(),
+                buffered: 0,
+                capacity: capacity_frames.max(1),
+                frame_bytes: 0,
+                closed: false,
+                error: None,
+            }),
+            available: Condvar::new(),
+            space: Condvar::new(),
+        })
+    }
+
+    pub fn push(&self, chunk: Vec<u8>, frames: usize) -> bool {
+        if frames == 0 {
+            return true;
+        }
+        let frame_bytes = chunk.len() / frames;
+        if frame_bytes == 0 {
+            return false;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        while state.buffered + frames > state.capacity && !state.closed {
+            state = self
+                .space
+                .wait(state)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+        if state.closed {
+            return false;
+        }
+        if state.frame_bytes == 0 {
+            state.frame_bytes = frame_bytes;
+        } else if state.frame_bytes != frame_bytes {
+            return false;
+        }
+        state.chunks.push_back(chunk);
+        state.buffered += frames;
+        self.available.notify_all();
+        true
+    }
+
+    pub fn try_push(&self, chunk: Vec<u8>, frames: usize) -> bool {
+        if frames == 0 {
+            return true;
+        }
+        let frame_bytes = chunk.len() / frames;
+        if frame_bytes == 0 {
+            return false;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.closed
+            || state.buffered + frames > state.capacity
+            || (state.frame_bytes != 0 && state.frame_bytes != frame_bytes)
+        {
+            return false;
+        }
+        if state.frame_bytes == 0 {
+            state.frame_bytes = frame_bytes;
+        }
+        state.chunks.push_back(chunk);
+        state.buffered += frames;
+        self.available.notify_all();
+        true
+    }
+
+    pub fn pull(&self, out: &mut [u8], max_frames: usize) -> Pull {
+        if out.is_empty() || max_frames == 0 {
+            return Pull::Frames(0);
+        }
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        while state.chunks.is_empty() && !state.closed && state.error.is_none() {
+            state = self
+                .available
+                .wait(state)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+        if state.chunks.is_empty() {
+            if let Some(error) = state.error.take() {
+                return Pull::Failed(error);
+            }
+            return Pull::End;
+        }
+        let frame_bytes = state.frame_bytes;
+        if frame_bytes == 0 || out.len() < frame_bytes {
+            return Pull::Frames(0);
+        }
+        let limit = max_frames.min(out.len() / frame_bytes);
+        let mut copied = 0usize;
+        while copied < limit {
+            let Some(mut chunk) = state.chunks.pop_front() else {
+                break;
+            };
+            let frames = chunk.len() / frame_bytes;
+            if frames == 0 {
+                continue;
+            }
+            let take = frames.min(limit - copied);
+            let bytes = take * frame_bytes;
+            out[copied * frame_bytes..(copied + take) * frame_bytes]
+                .copy_from_slice(&chunk[..bytes]);
+            if take < frames {
+                chunk.drain(..bytes);
+                state.chunks.push_front(chunk);
+            }
+            state.buffered = state.buffered.saturating_sub(take);
+            copied += take;
+            if take < frames {
+                break;
+            }
+        }
+        if copied > 0 {
+            self.space.notify_all();
+            Pull::Frames(copied)
+        } else {
+            Pull::Frames(0)
+        }
+    }
+
+    pub fn buffered_frames(&self) -> usize {
+        self.state.lock().map(|state| state.buffered).unwrap_or(0)
+    }
+
+    pub fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.closed = true;
+        self.available.notify_all();
+        self.space.notify_all();
+    }
+
+    pub fn fail(&self, error: SourceError) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.error = Some(error);
+        state.closed = true;
+        self.available.notify_all();
+        self.space.notify_all();
+    }
+}
+
+pub fn spawn_decoder<R: MediaSource + 'static>(
+    source: R,
+    hint: &'static str,
+    skip_frames: u64,
+    ring: Arc<PcmRing>,
+    cancel: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        let result = decode_loop(source, hint, skip_frames, &ring, &cancel);
+        match result {
+            Ok(()) => ring.close(),
+            Err(error) => ring.fail(SourceError::Decode(error.to_string())),
+        }
+    })
+}
+
+fn decode_loop<R: MediaSource + 'static>(
+    source: R,
+    hint: &'static str,
+    skip_frames: u64,
+    ring: &PcmRing,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let mut decoder = PcmDecoder::open(source, Some(hint))?;
+    let frame_bytes =
+        usize::from(decoder.format().channels) * usize::from(decoder.format().bits / 8);
+    if frame_bytes == 0 {
+        return Err(anyhow!("formato sem bytes por frame"));
+    }
+    let mut skipped = 0u64;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let Some(mut chunk) = decoder.next_chunk()? else {
+            break;
+        };
+        let frames = chunk.len() / frame_bytes;
+        if skipped < skip_frames {
+            let remaining = skip_frames - skipped;
+            if frames as u64 <= remaining {
+                skipped += frames as u64;
+                continue;
+            }
+            let drop_frames = remaining as usize;
+            chunk.drain(..drop_frames * frame_bytes);
+            skipped = skip_frames;
+        }
+        let frames = chunk.len() / frame_bytes;
+        if frames > 0 && !ring.push(chunk, frames) {
+            break;
+        }
+    }
+    Ok(())
 }
