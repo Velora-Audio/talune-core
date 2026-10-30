@@ -1,4 +1,4 @@
-use crate::cache;
+use crate::cache::{self, PartWriter};
 use crate::stream::decode::{spawn_decoder, PcmDecoder, PcmRing};
 use crate::stream::fetch::{fetch_bytes, FetchPlan, SegmentFetcher};
 use crate::stream::file::FileSource;
@@ -7,7 +7,7 @@ use crate::{dash::DashManifest, ensure_full_track};
 use anyhow::{anyhow, Result};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle as ThreadHandle;
 use std::time::Duration;
 use talune_api::V1Client;
@@ -36,6 +36,7 @@ struct StreamInner {
     cancel: Arc<AtomicBool>,
     fetcher: Option<TaskHandle<()>>,
     decoder: Option<ThreadHandle<()>>,
+    writer: Option<Arc<Mutex<Option<PartWriter>>>>,
     delivered: u64,
 }
 
@@ -89,6 +90,13 @@ impl StreamSource {
         drop(probe);
         let total_frames =
             total_seconds.map(|seconds| (seconds * f64::from(format.sample_rate)) as u64);
+        let writer = PartWriter::new(track_id, actual_quality, urls.len() + 1)
+            .ok()
+            .map(|mut writer| {
+                let _ = writer.append(&init);
+                let _ = writer.append(&first);
+                Arc::new(Mutex::new(Some(writer)))
+            });
         let plan = FetchPlan {
             init_url: dash.init_url,
             segment_urls: urls,
@@ -99,7 +107,7 @@ impl StreamSource {
         let runtime = Handle::current();
         let mut inner = StreamInner::new(runtime, plan, init, format, total_frames);
         inner
-            .start(1, prefix, 0)
+            .start(1, prefix, 0, writer)
             .map_err(|error| anyhow!(error.to_string()))?;
         Ok(Self {
             inner: Inner::Stream(Box::new(inner)),
@@ -169,6 +177,7 @@ impl StreamInner {
             cancel: Arc::new(AtomicBool::new(false)),
             fetcher: None,
             decoder: None,
+            writer: None,
             delivered: 0,
         }
     }
@@ -178,14 +187,16 @@ impl StreamInner {
         segment: usize,
         prefix: Vec<u8>,
         skip_frames: u64,
+        writer: Option<Arc<Mutex<Option<PartWriter>>>>,
     ) -> Result<(), SourceError> {
         self.stop();
+        self.writer = writer;
         self.cancel = Arc::new(AtomicBool::new(false));
         let (rx, task) = SegmentFetcher::spawn(
             &self.runtime,
             self.plan.clone(),
             segment,
-            None,
+            self.writer.clone(),
             self.cancel.clone(),
         );
         let reader = SegmentReader::new(prefix, rx, self.cancel.clone());
@@ -207,6 +218,13 @@ impl StreamInner {
         self.cancel.store(true, Ordering::SeqCst);
         if let Some(task) = self.fetcher.take() {
             task.abort();
+        }
+        if let Some(writer) = self.writer.take() {
+            if let Ok(mut guard) = writer.lock() {
+                if let Some(mut writer) = guard.take() {
+                    writer.invalidate();
+                }
+            }
         }
         self.ring.close();
         if let Some(decoder) = self.decoder.take() {
@@ -277,7 +295,7 @@ impl StreamInner {
             .unwrap_or(0.0)
             * rate) as u64;
         let skip = frame.saturating_sub(start_frame);
-        self.start(segment, self.init.clone(), skip)?;
+        self.start(segment, self.init.clone(), skip, None)?;
         self.delivered = frame;
         Ok(())
     }

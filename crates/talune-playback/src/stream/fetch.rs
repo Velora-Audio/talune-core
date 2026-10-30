@@ -1,7 +1,7 @@
+use crate::cache::PartWriter;
 use crate::stream::http::client;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -53,27 +53,51 @@ impl SegmentFetcher {
         runtime: &tokio::runtime::Handle,
         plan: FetchPlan,
         start_index: usize,
-        _cache: Option<PathBuf>,
+        writer: Option<Arc<Mutex<Option<PartWriter>>>>,
         cancel: Arc<AtomicBool>,
     ) -> (mpsc::Receiver<Result<Vec<u8>, FetchError>>, JoinHandle<()>) {
         let (tx, rx) = mpsc::channel(3);
         let task = runtime.spawn(async move {
+            let mut completed = true;
             for index in start_index..plan.segment_urls.len() {
                 if cancel.load(Ordering::SeqCst) {
+                    completed = false;
                     break;
                 }
                 let Some(url) = plan.segment_urls.get(index) else {
+                    completed = false;
                     break;
                 };
                 match fetch_with_retry(url, &cancel).await {
                     Ok(bytes) => {
+                        if let Some(writer) = &writer {
+                            if let Ok(mut guard) = writer.lock() {
+                                if let Some(writer) = guard.as_mut() {
+                                    let _ = writer.append(&bytes);
+                                }
+                            }
+                        }
                         if tx.send(Ok(bytes)).await.is_err() {
+                            completed = false;
                             break;
                         }
                     }
                     Err(error) => {
                         let _ = tx.send(Err(error)).await;
+                        completed = false;
                         break;
+                    }
+                }
+            }
+            if let Some(writer) = writer {
+                if let Ok(mut guard) = writer.lock() {
+                    if let Some(writer) = guard.take() {
+                        if completed {
+                            let _ = writer.commit("m4a");
+                        } else {
+                            let mut writer = writer;
+                            writer.invalidate();
+                        }
                     }
                 }
             }

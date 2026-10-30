@@ -1,8 +1,9 @@
 use anyhow::{anyhow, Context, Result};
 use serde::Serialize;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 const DEFAULT_MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const AUDIO_EXTENSIONS: [&str; 2] = ["flac", "m4a"];
@@ -97,6 +98,144 @@ pub fn store(track_id: i64, quality: &str, extension: &str, bytes: &[u8]) -> Res
     touch(&path);
     prune_to(max_bytes(), Some(&path))?;
     Ok(path)
+}
+
+pub struct PartWriter {
+    path: PathBuf,
+    key: String,
+    file: Option<fs::File>,
+    expected: usize,
+    written: usize,
+    valid: bool,
+    finished: bool,
+}
+
+impl PartWriter {
+    pub fn new(track_id: i64, actual_quality: &str, expected_segments: usize) -> Result<Self> {
+        if expected_segments == 0 {
+            return Err(anyhow!("cache sem segmentos"));
+        }
+        let root = dir()?;
+        fs::create_dir_all(&root)?;
+        let key = key(track_id, actual_quality);
+        let path = root.join(format!(
+            ".{}.{}.{}.part",
+            key,
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        let file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("criar cache parcial {}", path.display()))?;
+        Ok(Self {
+            path,
+            key,
+            file: Some(file),
+            expected: expected_segments,
+            written: 0,
+            valid: true,
+            finished: false,
+        })
+    }
+
+    pub fn append(&mut self, bytes: &[u8]) -> Result<()> {
+        if !self.valid {
+            return Err(anyhow!("cache parcial inválido"));
+        }
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| anyhow!("cache parcial fechado"))?;
+        file.write_all(bytes).context("gravar cache parcial")?;
+        self.written += 1;
+        Ok(())
+    }
+
+    pub fn invalidate(&mut self) {
+        self.valid = false;
+        self.finished = true;
+        self.file = None;
+        let _ = fs::remove_file(&self.path);
+    }
+
+    pub fn commit(mut self, extension: &str) -> Result<PathBuf> {
+        if !self.valid || self.written != self.expected {
+            self.invalidate();
+            return Err(anyhow!(
+                "cache parcial incompleto: {}/{}",
+                self.written,
+                self.expected
+            ));
+        }
+        let extension = extension
+            .chars()
+            .filter(|value| value.is_ascii_alphanumeric())
+            .collect::<String>();
+        if extension.is_empty() {
+            self.invalidate();
+            return Err(anyhow!("extensão de cache inválida"));
+        }
+        self.file = None;
+        let path = dir()?.join(format!("{}.{}", self.key, extension));
+        fs::rename(&self.path, &path)
+            .with_context(|| format!("promover cache {}", path.display()))?;
+        self.finished = true;
+        touch(&path);
+        prune_to(max_bytes(), Some(&path))?;
+        Ok(path)
+    }
+}
+
+impl Drop for PartWriter {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.file = None;
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub fn cleanup_parts(max_age: Duration) -> Result<usize> {
+    let root = dir()?;
+    if !root.is_dir() {
+        return Ok(0);
+    }
+    let now = SystemTime::now();
+    let current = std::process::id().to_string();
+    let mut removed = 0usize;
+    for entry in fs::read_dir(&root)? {
+        let entry = entry?;
+        let path = entry.path();
+        let is_part = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.starts_with('.') && name.ends_with(".part"))
+            .unwrap_or(false);
+        if !is_part {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if name.split('.').any(|part| part == current) {
+            continue;
+        }
+        let metadata = entry.metadata()?;
+        let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if now.duration_since(modified).unwrap_or_default() < max_age {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 pub fn stats() -> Result<CacheStats> {
@@ -217,9 +356,17 @@ fn modified_secs(metadata: &fs::Metadata) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    static CACHE_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock() -> MutexGuard<'static, ()> {
+        CACHE_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+    }
 
     #[test]
     fn parses_cache_sizes() {
+        let _guard = lock();
         assert_eq!(parse_bytes("1024"), Some(1024));
         assert_eq!(parse_bytes("2K"), Some(2048));
         assert_eq!(parse_bytes("3M"), Some(3 * 1024 * 1024));
@@ -229,6 +376,62 @@ mod tests {
 
     #[test]
     fn sanitizes_quality_in_key() {
+        let _guard = lock();
         assert_eq!(key(42, "HI_RES/LOSSLESS"), "42-HI_RES_LOSSLESS");
+    }
+
+    #[test]
+    fn commit_promotes_complete_part_to_final_cache() {
+        let _guard = lock();
+        let track = -999_999_997i64;
+        let mut writer = PartWriter::new(track, "LOSSLESS", 3).unwrap();
+        writer.append(b"init").unwrap();
+        writer.append(b"seg0").unwrap();
+        writer.append(b"seg1").unwrap();
+        let path = writer.commit("m4a").unwrap();
+        assert!(path.is_file());
+        assert_eq!(find(track, "LOSSLESS").unwrap(), Some(path.clone()));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn incomplete_part_is_discarded() {
+        let _guard = lock();
+        let track = -999_999_996i64;
+        let mut writer = PartWriter::new(track, "LOSSLESS", 3).unwrap();
+        writer.append(b"init").unwrap();
+        writer.append(b"seg0").unwrap();
+        assert!(writer.commit("m4a").is_err());
+        assert!(find(track, "LOSSLESS").unwrap().is_none());
+    }
+
+    #[test]
+    fn cleanup_ignores_recent_and_live_parts() {
+        let _guard = lock();
+        let root = dir().unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let live = root.join(format!(".live.{}.0.part", std::process::id()));
+        let recent = root.join(".recent.999999999.0.part");
+        fs::write(&live, b"x").unwrap();
+        fs::write(&recent, b"x").unwrap();
+        cleanup_parts(Duration::from_secs(3600)).unwrap();
+        assert!(live.is_file());
+        assert!(recent.is_file());
+        let _ = fs::remove_file(live);
+        let _ = fs::remove_file(recent);
+    }
+
+    #[test]
+    fn cleanup_removes_old_dead_parts() {
+        let _guard = lock();
+        let root = dir().unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let old = root.join(".old.999999999.0.part");
+        fs::write(&old, b"x").unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&old).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(7200))
+            .unwrap();
+        cleanup_parts(Duration::from_secs(3600)).unwrap();
+        assert!(!old.exists());
     }
 }
