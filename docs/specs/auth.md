@@ -1,6 +1,6 @@
 # Auth spec
 
-Última atualização: 2026-10-25. Código: `crates/talune-api/src/auth.rs`,
+Última atualização: 2026-10-28. Código: `crates/talune-api/src/auth.rs`,
 `config.rs`, `store.rs`, `desktop_session.rs`.
 
 ## 1. Objetivo
@@ -21,8 +21,9 @@ Contrato, precedência, fallback e rotação em
 Implementado em `Auth::login`:
 
 1. Gera `code_verifier` (64 chars alfanuméricos) e `code_challenge` S256.
-2. Sobe listener TCP em `127.0.0.1:8788` (porta do `redirect_uri`; sem
-   `SO_REUSEADDR`).
+2. Sobe listener TCP no endereço loopback do `redirect_uri`: `127.0.0.1`,
+   `localhost` (mapeado para `127.0.0.1` sem DNS) ou `[::1]`. Sem
+   `SO_REUSEADDR`.
 3. Monta `https://login.tidal.com/authorize` com:
 
    ```
@@ -37,8 +38,9 @@ Implementado em `Auth::login`:
    ```
 
 4. Abre o navegador (`webbrowser`), aguarda callback por até 300 s.
-5. Callback só aceita o path do redirect; outras requisições recebem 404 e
-   continuam o loop.
+5. Callback só aceita o path do redirect. Path errado recebe 404; URL
+   inválida, `state` inválido ou callback sem `code`/`error` recebe 400. Em
+   todos os casos o loop continua. Conexão ociosa é fechada em 5 s.
 6. Valida `state`, extrai `code`.
 7. Troca em `https://auth.tidal.com/v1/oauth2/token` com Basic
    `client_id:client_secret`, incluindo `client_unique_key` no form quando

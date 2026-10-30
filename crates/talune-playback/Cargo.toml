@@ -13,4 +13,5 @@ quick-xml.workspace = true
 serde.workspace = true
 symphonia = { version = "0.6.1", default-features = false, features = ["flac", "aac", "isomp4", "opt-simd"] }
 talune-api = { path = "../talune-api" }
+talune-player = { path = "../talune-player" }
 tokio.workspace = true

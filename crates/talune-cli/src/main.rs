@@ -433,8 +433,7 @@ async fn main() -> Result<()> {
                 scope: format!("shuffle:{scope}"),
                 quality: quality.clone(),
             })?;
-            let _ = seconds;
-            daemon_play(&order, &quality, device, false, 0.0).await?;
+            daemon_play(&order, &quality, device, false, 0.0, seconds).await?;
         }
         Command::Library { action } => {
             let tokens = auth.valid_tokens().await?;
@@ -527,8 +526,7 @@ async fn main() -> Result<()> {
                 scope: "mix".to_string(),
                 quality: quality.clone(),
             })?;
-            let _ = seconds;
-            daemon_play(&tracks, &quality, device, false, 0.0).await?;
+            daemon_play(&tracks, &quality, device, false, 0.0, seconds).await?;
         }
         Command::Radio {
             id,
@@ -563,8 +561,7 @@ async fn main() -> Result<()> {
                 scope: "radio".to_string(),
                 quality: quality.clone(),
             })?;
-            let _ = seconds;
-            daemon_play(&tracks, &quality, device, false, 0.0).await?;
+            daemon_play(&tracks, &quality, device, false, 0.0, seconds).await?;
         }
         Command::Track { id } => {
             let tokens = auth.valid_tokens().await?;
@@ -659,8 +656,7 @@ async fn main() -> Result<()> {
                 scope: "play".to_string(),
                 quality: quality.clone(),
             })?;
-            let _ = seconds;
-            daemon_play(&[id], &quality, device, exclusive, start).await?;
+            daemon_play(&[id], &quality, device, exclusive, start, seconds).await?;
         }
         Command::Resume {
             quality,
@@ -686,8 +682,7 @@ async fn main() -> Result<()> {
                 }
             });
             println!("resume: {} faixas a partir do índice {start}", tracks.len());
-            let _ = seconds;
-            daemon_play(&tracks, &quality, device, false, 0.0).await?;
+            daemon_play(&tracks, &quality, device, false, 0.0, seconds).await?;
         }
         Command::Player { .. } => {
             return Err(anyhow!(
@@ -738,8 +733,7 @@ async fn main() -> Result<()> {
                 scope: "queue".to_string(),
                 quality: quality.clone(),
             })?;
-            let _ = seconds;
-            daemon_play(&tracks, &quality, device, false, start).await?;
+            daemon_play(&tracks, &quality, device, false, start, seconds).await?;
         }
         Command::Devices => {
             let devices = daemon_request("devices.list", serde_json::json!({})).await?;
@@ -909,6 +903,7 @@ async fn daemon_play(
     device: Option<String>,
     exclusive: bool,
     start_seconds: f64,
+    max_seconds: Option<u64>,
 ) -> Result<()> {
     let params = serde_json::json!({
         "tracks": tracks,
@@ -916,7 +911,8 @@ async fn daemon_play(
         "device": device,
         "autoplay": false,
         "exclusive": exclusive,
-        "start_seconds": start_seconds
+        "start_seconds": start_seconds,
+        "max_seconds": max_seconds
     });
     daemon_request("play", params).await?;
     Ok(())

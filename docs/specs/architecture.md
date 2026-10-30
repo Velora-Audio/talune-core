@@ -1,6 +1,6 @@
 # Arquitetura
 
-Última atualização: 2026-10-27.
+Última atualização: 2026-10-28.
 
 ## 1. Visão
 
@@ -31,11 +31,14 @@ O core entrega:
 - fila e planejamento;
 - resolução de playback em ticket opaco;
 - decoding portátil para PCM;
+- player compartilhado (`talune-player`): fila, preload, gapless e recuperação
+  de device, sobre os traits `Output` e `OutputFactory`;
 - superfície FFI para Apple e Android.
 
 O core não entrega:
 
-- saída WASAPI, CoreAudio, ALSA ou Media3;
+- saída WASAPI, CoreAudio, ALSA ou Media3 (as plataformas implementam
+  `Output` e `OutputFactory`);
 - janela, tray, media keys ou notificação;
 - empacotamento, assinatura ou atualização;
 - URL assinada para a UI.
@@ -44,8 +47,8 @@ O core não entrega:
 
 | Plataforma | Transporte | Quem toca |
 | --- | --- | --- |
-| Windows | named pipe + JSON Lines, engine no repo Windows | engine WASAPI |
-| macOS | UniFFI, core embutido | CoreAudio no adapter Apple |
+| Windows | named pipe + JSON Lines, engine no repo Windows | engine WASAPI (implementa `Output`) |
+| macOS | UniFFI, core embutido | CoreAudio no adapter Apple (implementa `Output`) |
 | Android/TV | UniFFI, core embutido | Media3 |
 | iOS | UniFFI, core embutido | AVPlayer |
 
@@ -77,6 +80,7 @@ talune-protocol ──► core ──► apps
 ```
 
 - Core depende de protocol, nunca de app.
+- Core depende de protocol por path (`../talune-protocol`).
 - App depende de protocol e de artefato do core, nunca de crate interna.
 - Design não depende de código.
 - Nenhum app depende de outro app.
@@ -101,7 +105,7 @@ Windows e CoreAudio já saíram do core:
 
 - engine, WASAPI, controller e named pipe em `talune-windows/engine`;
 - CoreAudio em `talune-apple/native`;
-- core mantém decode, fila, cache, catálogo, biblioteca e auth.
+- core mantém decode, player compartilhado, cache, catálogo, biblioteca e auth.
 
 Pendente: validar CoreAudio em macOS real, criar `talune-ffi` e separar o
 transporte Unix/macOS. A saída está na [rota](../route.md).
@@ -113,5 +117,8 @@ Core e protocol:
 - `cargo fmt --all --check`
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo test`
+
+O CI do core faz checkout de `talune-protocol` ao lado do core, com o segredo
+`TALUNE_REPOS_TOKEN` (leitura no repo privado do protocolo).
 
 Apps entram com build na primeira fatia de código.

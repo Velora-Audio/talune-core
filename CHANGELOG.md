@@ -7,8 +7,25 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Added
+
+- `talune-api`: `Credential`/`Candidates` para resolver client OAuth por env,
+  com lista ordenada e rotação.
+- `talune-api`: `Ceiling` mede e aplica o teto real de qualidade.
+- `talune-api`: `PlaybackError` com mapeamento de `subStatus`
+  (`4005`, `4010`, `4032`, `4033`, `4035`, `11001..=11003`).
+- `talune-playback`: parser DASH com `BaseURL`, `$Time$`, `$RepresentationID$`,
+  `$Bandwidth$`, `SegmentList`, escolha de representação e recusa de
+  `ContentProtection`.
+
 ### Changed
 
+- `talune-api`: cliente público passa a enviar `client_id` no corpo do token
+  exchange; `client_secret` virou opcional.
+- `talune-api`: `valid_tokens` não cai mais em `client_credentials`; exige
+  login de usuário para playback.
+
+- `Decoded` movido para `talune-player`; `talune-playback` reexporta.
 - Symphonia 0.5.5 para 0.6.1, com features mínimas (`flac`, `aac`, `isomp4`,
   `opt-simd`) e API de decode adaptada.
 - Decode mantém PCM little-endian e store 16/32 com valid bits separados.
@@ -16,14 +33,21 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   `talune-windows/engine` como `talune-windows-engine` e `taluned-win`.
 - CoreAudio movido para `talune-apple/native`.
 - CLI de playback envia comandos para `taluned-win`; o player interativo saiu
-  do core.
+  do core. `--seconds` vai como `max_seconds` e o engine encerra após N segundos.
+- Histórico de reprodução é gravado pelo `taluned-win` a cada `track.ended`.
 
 ### Removed
 
 - `crates/taluned`, `talune-playback/src/player.rs`, `win.rs` e `mac.rs`.
+- Gravação de histórico no CLI: `record_report` saiu junto com o player.
 
 ### Added
 
+- Crate `talune-player`: player compartilhado com fila, preload, gapless, recuperação de device e eventos tipados do protocolo.
+- Traits `Output`, `OutputFactory` e `Resolver`; `TidalResolver` em `talune-playback`.
+- Spec de [player](docs/specs/player.md) reescrita para o player compartilhado.
+- ADR 0007: player compartilhado no core.
+- Dependência de `talune-protocol` por path; CI faz checkout do protocolo com `TALUNE_REPOS_TOKEN`.
 - Spec de [decoding](docs/specs/decoding.md).
 - ADR 0006: Symphonia 0.6 no decode portátil.
 - Benchmark `decode_bench` e teste com fixture FLAC versionada.
@@ -32,11 +56,11 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 - FLAC 16/44.1 e 24/96 preservam o hash PCM após a migração.
 - AAC-LC preserva duração; diferença máxima de 1 LSB.
-- `PREVIEW` de 30 s é recusado antes do cache.
+- `PREVIEW` de 30 s é recusado antes do download; cache hit não chama a API.
 - Qualidade devolvida pela API é usada na chave de cache.
 - DASH compara MIME exato e desfaz escape XML.
 - Cache e tokens não removem o destino antes do rename.
-- OAuth resolve host, aplica timeout no callback e valida `state` antes do 200.
+- OAuth valida `state` antes do 200 e fecha conexão ociosa em 5 s.
 - `QueueState` não guarda mais nome de device.
 - `OLD_AES` exige opt-in (`prepare_legacy`/`TALUNE_LEGACY=1`).
 - `prepare` consulta o cache antes de `playbackinfo`; faixa em cache não

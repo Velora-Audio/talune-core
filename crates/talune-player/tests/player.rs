@@ -1,0 +1,414 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use talune_player::{
+    AudioFormat, Decoded, Fallback, LoadFuture, Output, OutputError, OutputFactory, OutputMode,
+    PlayRequest, Player, PlayerEvent, Resolver,
+};
+use talune_protocol::payloads::{DeviceInfo, OutputFallback};
+use talune_protocol::{error_codes, output_modes, playback_states, Message};
+use tokio::runtime::Runtime;
+use tokio::sync::broadcast::Receiver;
+
+const RATE: u32 = 8_000;
+const CAPACITY_FRAMES: u64 = 256;
+
+#[derive(Default)]
+struct FakeState {
+    opens: Vec<(AudioFormat, OutputMode)>,
+    streams: Vec<Vec<u8>>,
+    busy: bool,
+    disconnect_at: Option<u64>,
+    flushes: usize,
+}
+
+struct FakeOutput {
+    state: Arc<Mutex<FakeState>>,
+    stream: usize,
+    format: AudioFormat,
+    mode: OutputMode,
+    written: u64,
+    played_base: u64,
+    running_since: Option<Instant>,
+}
+
+impl FakeOutput {
+    fn frame_bytes(&self) -> usize {
+        usize::from(self.format.channels) * usize::from(self.format.bits / 8)
+    }
+}
+
+impl Output for FakeOutput {
+    fn format(&self) -> AudioFormat {
+        self.format
+    }
+
+    fn mode(&self) -> OutputMode {
+        self.mode
+    }
+
+    fn bit_perfect(&self) -> bool {
+        self.mode == OutputMode::Exclusive
+    }
+
+    fn device_id(&self) -> Option<String> {
+        Some("fake-dac".to_string())
+    }
+
+    fn device_name(&self) -> Option<String> {
+        Some("Fake DAC".to_string())
+    }
+
+    fn fallback(&self) -> Option<Fallback> {
+        None
+    }
+
+    fn write(&mut self, pcm: &[u8]) -> Result<usize, OutputError> {
+        let mut state = self.state.lock().unwrap();
+        if let Some(limit) = state.disconnect_at {
+            if self.written >= limit {
+                state.disconnect_at = None;
+                return Err(OutputError::Disconnected("device removido".to_string()));
+            }
+        }
+        let free = CAPACITY_FRAMES.saturating_sub(self.written - self.played_frames());
+        if free == 0 {
+            drop(state);
+            std::thread::sleep(Duration::from_millis(1));
+            return Ok(0);
+        }
+        let frames = ((pcm.len() / self.frame_bytes()) as u64).min(free) as usize;
+        state.streams[self.stream].extend_from_slice(&pcm[..frames * self.frame_bytes()]);
+        self.written += frames as u64;
+        if self.running_since.is_none() && self.played_base == 0 {
+            self.running_since = Some(Instant::now());
+        }
+        Ok(frames)
+    }
+
+    fn flush(&mut self) -> Result<(), OutputError> {
+        self.state.lock().unwrap().flushes += 1;
+        Ok(())
+    }
+
+    fn played_frames(&self) -> u64 {
+        let running = self
+            .running_since
+            .map(|since| {
+                (since.elapsed().as_secs_f64() * f64::from(self.format.sample_rate)) as u64
+            })
+            .unwrap_or(0);
+        (self.played_base + running).min(self.written)
+    }
+
+    fn pause(&mut self) -> Result<(), OutputError> {
+        self.played_base = self.played_frames();
+        self.running_since = None;
+        Ok(())
+    }
+
+    fn resume(&mut self) -> Result<(), OutputError> {
+        self.running_since = Some(Instant::now());
+        Ok(())
+    }
+
+    fn drain(&mut self) {}
+}
+
+struct FakeFactory {
+    state: Arc<Mutex<FakeState>>,
+}
+
+impl OutputFactory for FakeFactory {
+    fn open(
+        &mut self,
+        format: AudioFormat,
+        _device: Option<&str>,
+        mode: OutputMode,
+    ) -> Result<Box<dyn Output>, OutputError> {
+        let mut state = self.state.lock().unwrap();
+        if mode == OutputMode::Exclusive && state.busy {
+            return Err(OutputError::Busy("device ocupado".to_string()));
+        }
+        state.opens.push((format, mode));
+        state.streams.push(Vec::new());
+        Ok(Box::new(FakeOutput {
+            state: self.state.clone(),
+            stream: state.streams.len() - 1,
+            format,
+            mode,
+            written: 0,
+            played_base: 0,
+            running_since: None,
+        }))
+    }
+
+    fn devices(&self) -> Result<Vec<DeviceInfo>, OutputError> {
+        Ok(vec![DeviceInfo {
+            id: "fake-dac".to_string(),
+            name: "Fake DAC".to_string(),
+            is_default: true,
+        }])
+    }
+}
+
+#[derive(Default)]
+struct FakeResolver {
+    tracks: HashMap<i64, (Decoded, Duration)>,
+}
+
+impl Resolver for FakeResolver {
+    fn load(&self, track_id: i64, _quality: &str) -> LoadFuture {
+        let entry = self.tracks.get(&track_id).cloned();
+        Box::pin(async move {
+            let (decoded, delay) = entry.ok_or_else(|| anyhow::anyhow!("faixa ausente"))?;
+            tokio::time::sleep(delay).await;
+            Ok(decoded)
+        })
+    }
+}
+
+fn tone(value: i16, frames: usize, sample_rate: u32) -> Decoded {
+    let mut pcm = Vec::with_capacity(frames * 2);
+    for _ in 0..frames {
+        pcm.extend_from_slice(&value.to_le_bytes());
+    }
+    Decoded {
+        sample_rate,
+        channels: 1,
+        bits: 16,
+        valid_bits: 16,
+        pcm,
+    }
+}
+
+struct Harness {
+    _runtime: Runtime,
+    state: Arc<Mutex<FakeState>>,
+    player: Player,
+    events: Receiver<PlayerEvent>,
+}
+
+fn harness(tracks: Vec<(i64, Decoded, u64)>, busy: bool) -> Harness {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let state = Arc::new(Mutex::new(FakeState {
+        busy,
+        ..FakeState::default()
+    }));
+    let mut resolver = FakeResolver::default();
+    for (id, decoded, delay) in tracks {
+        resolver
+            .tracks
+            .insert(id, (decoded, Duration::from_millis(delay)));
+    }
+    let player = Player::new(
+        Box::new(FakeFactory {
+            state: state.clone(),
+        }),
+        Arc::new(resolver),
+        runtime.handle().clone(),
+    )
+    .unwrap();
+    let events = player.subscribe();
+    Harness {
+        _runtime: runtime,
+        state,
+        player,
+        events,
+    }
+}
+
+fn request(tracks: Vec<i64>, exclusive: bool) -> PlayRequest {
+    PlayRequest {
+        tracks,
+        quality: "LOSSLESS".to_string(),
+        device: None,
+        autoplay: false,
+        exclusive,
+        start_seconds: 0.0,
+        max_seconds: None,
+    }
+}
+
+fn collect_until(
+    events: &mut Receiver<PlayerEvent>,
+    timeout: Duration,
+    done: impl Fn(&PlayerEvent) -> bool,
+) -> Vec<PlayerEvent> {
+    let deadline = Instant::now() + timeout;
+    let mut seen = Vec::new();
+    while Instant::now() < deadline {
+        match events.try_recv() {
+            Ok(event) => {
+                let finished = done(&event);
+                seen.push(event);
+                if finished {
+                    return seen;
+                }
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+    panic!("evento esperado não chegou; recebidos: {seen:?}");
+}
+
+fn stopped(event: &PlayerEvent) -> bool {
+    matches!(event, PlayerEvent::State(state) if state.status == playback_states::STOPPED)
+}
+
+fn started_ids(events: &[PlayerEvent]) -> Vec<i64> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            PlayerEvent::TrackStarted(started) => Some(started.track_id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn slow_resolver_does_not_stall_the_current_track() {
+    let first = tone(1, 800, RATE);
+    let mut harness = harness(
+        vec![(1, first.clone(), 0), (2, tone(2, 800, RATE), 400)],
+        false,
+    );
+    harness.player.play(request(vec![1, 2], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let state = harness.state.lock().unwrap();
+    assert_eq!(state.streams[0], first.pcm);
+}
+
+#[test]
+fn same_format_tracks_play_gapless_on_one_output() {
+    let first = tone(1, 800, RATE);
+    let second = tone(2, 800, RATE);
+    let mut harness = harness(vec![(1, first.clone(), 0), (2, second.clone(), 0)], true);
+    harness.player.play(request(vec![1, 2], false));
+    let events = collect_until(&mut harness.events, Duration::from_secs(3), stopped);
+    assert_eq!(started_ids(&events), vec![1, 2]);
+    let state = harness.state.lock().unwrap();
+    assert_eq!(state.opens.len(), 1);
+    assert!(state.flushes > 0);
+    let mut expected = first.pcm.clone();
+    expected.extend_from_slice(&second.pcm);
+    assert_eq!(state.streams[0], expected);
+}
+
+#[test]
+fn format_change_reopens_the_output() {
+    let first = tone(1, 800, RATE);
+    let second = tone(2, 1600, RATE * 2);
+    let mut harness = harness(vec![(1, first.clone(), 0), (2, second.clone(), 0)], false);
+    harness.player.play(request(vec![1, 2], false));
+    let events = collect_until(&mut harness.events, Duration::from_secs(3), stopped);
+    assert_eq!(started_ids(&events), vec![1, 2]);
+    let state = harness.state.lock().unwrap();
+    assert_eq!(state.opens.len(), 2);
+    assert_eq!(state.opens[1].0.sample_rate, RATE * 2);
+    assert_eq!(state.streams[0], first.pcm);
+    assert_eq!(state.streams[1], second.pcm);
+}
+
+#[test]
+fn disconnect_recovers_from_the_heard_position() {
+    let track = tone(1, 2400, RATE);
+    let mut harness = harness(vec![(1, track.clone(), 0)], false);
+    harness.state.lock().unwrap().disconnect_at = Some(1200);
+    harness.player.play(request(vec![1], false));
+    let events = collect_until(&mut harness.events, Duration::from_secs(3), stopped);
+    let lost = events
+        .iter()
+        .position(|event| matches!(event, PlayerEvent::DeviceLost(_)));
+    let recovered = events
+        .iter()
+        .position(|event| matches!(event, PlayerEvent::DeviceRecovered(_)));
+    assert!(lost.is_some() && recovered > lost, "{events:?}");
+    let state = harness.state.lock().unwrap();
+    assert_eq!(state.opens.len(), 2);
+    let total: usize = state.streams.iter().map(Vec::len).sum();
+    assert!(total >= track.pcm.len());
+    assert!(state.streams[1].len() < track.pcm.len());
+}
+
+#[test]
+fn queue_change_cancels_the_stale_preload() {
+    let mut harness = harness(
+        vec![
+            (1, tone(1, 1600, RATE), 0),
+            (2, tone(2, 800, RATE), 300),
+            (3, tone(3, 800, RATE), 0),
+        ],
+        false,
+    );
+    harness.player.play(request(vec![1, 2], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.set_queue(vec![1, 3], 0);
+    let events = collect_until(&mut harness.events, Duration::from_secs(3), stopped);
+    assert_eq!(started_ids(&events), vec![3]);
+}
+
+#[test]
+fn max_seconds_counts_only_heard_audio() {
+    let mut harness = harness(vec![(1, tone(1, RATE as usize * 3, RATE), 0)], false);
+    let started = Instant::now();
+    harness.player.play(PlayRequest {
+        max_seconds: Some(1),
+        ..request(vec![1], false)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    harness.player.pause();
+    std::thread::sleep(Duration::from_millis(500));
+    harness.player.resume();
+    collect_until(&mut harness.events, Duration::from_secs(4), stopped);
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(1400), "{elapsed:?}");
+    assert!(elapsed < Duration::from_millis(2500), "{elapsed:?}");
+}
+
+#[test]
+fn busy_exclusive_device_falls_back_to_shared() {
+    let mut harness = harness(vec![(1, tone(1, 400, RATE), 0)], true);
+    harness.player.play(request(vec![1], true));
+    let events = collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(event, PlayerEvent::OutputFallback(_))
+    });
+    let Some(PlayerEvent::OutputFallback(fallback)) = events.last() else {
+        panic!("fallback ausente");
+    };
+    assert_eq!(fallback.code, error_codes::DEVICE_BUSY);
+    assert_eq!(fallback.mode, output_modes::SHARED);
+    assert_eq!(harness.state.lock().unwrap().opens[0].1, OutputMode::Shared);
+    collect_until(&mut harness.events, Duration::from_secs(2), stopped);
+    assert!(!harness.player.snapshot().bit_perfect);
+}
+
+#[test]
+fn player_events_match_the_protocol_fixture() {
+    let fixture = include_str!("../../../../talune-protocol/fixtures/event-output-fallback.json");
+    let Message::Event(expected) = Message::parse(fixture).unwrap() else {
+        panic!("fixture não é evento");
+    };
+    let event = PlayerEvent::OutputFallback(OutputFallback {
+        requested_mode: output_modes::EXCLUSIVE.to_string(),
+        mode: output_modes::SHARED.to_string(),
+        code: error_codes::DEVICE_BUSY.to_string(),
+        message: "device em uso exclusivo por outro processo".to_string(),
+    })
+    .to_event()
+    .unwrap();
+    assert_eq!(event, expected);
+}

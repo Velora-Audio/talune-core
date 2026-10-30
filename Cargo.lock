@@ -1672,6 +1672,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "socket2 0.5.10",
+ "talune-protocol",
  "thiserror",
  "tokio",
  "unicode-normalization",
@@ -1723,7 +1724,26 @@ dependencies = [
  "serde",
  "symphonia",
  "talune-api",
+ "talune-player",
  "tokio",
+]
+
+[[package]]
+name = "talune-player"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rand 0.8.8",
+ "talune-protocol",
+ "tokio",
+]
+
+[[package]]
+name = "talune-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

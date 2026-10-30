@@ -59,7 +59,7 @@ artistas do mesmo álbum/artista.
 
 ## 6. Histórico
 
-- O player grava a cada faixa tocada (`play`, `queue`, `shuffle`, `resume`).
+- O player (`taluned-win`) grava a cada faixa tocada (`play`, `queue`, `shuffle`, `resume`).
 - `record_play` grava e poda para as 5.000 linhas mais recentes.
 - Escrita fora da thread de UI.
 - Histórico não é sincronizado nem recuperável se o banco for apagado.

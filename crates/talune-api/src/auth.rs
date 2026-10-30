@@ -15,6 +15,7 @@ use url::{Host, Url};
 
 const AUTH_URL: &str = "https://login.tidal.com/authorize";
 const TOKEN_URL: &str = "https://auth.tidal.com/v1/oauth2/token";
+const API_BASE: &str = "https://api.tidal.com/v1";
 
 #[derive(Clone)]
 pub struct Auth {
@@ -97,7 +98,8 @@ impl Auth {
                 .context("accept callback")?;
 
             let mut buf = vec![0u8; 8192];
-            let n = match tokio::time::timeout(remaining, socket.read(&mut buf)).await {
+            let read_timeout = remaining.min(Duration::from_secs(5));
+            let n = match tokio::time::timeout(read_timeout, socket.read(&mut buf)).await {
                 Ok(Ok(n)) => n,
                 _ => continue,
             };
@@ -191,14 +193,20 @@ impl Auth {
         if let Some(key) = &self.config.client_unique_key {
             form.push(("client_unique_key", key.clone()));
         }
-        let response = self
-            .http
-            .post(TOKEN_URL)
-            .basic_auth(&self.config.client_id, Some(&self.config.client_secret))
-            .form(&form)
-            .send()
-            .await
-            .context("token exchange")?;
+        self.post_token(form).await.context("token exchange")
+    }
+
+    async fn post_token(&self, mut form: Vec<(&'static str, String)>) -> Result<StoredTokens> {
+        let mut request = self.http.post(TOKEN_URL);
+        match &self.config.client_secret {
+            Some(secret) => {
+                request = request.basic_auth(&self.config.client_id, Some(secret));
+            }
+            None => {
+                form.push(("client_id", self.config.client_id.clone()));
+            }
+        }
+        let response = request.form(&form).send().await.context("token endpoint")?;
         self.parse_token_response(response).await
     }
 
@@ -214,15 +222,7 @@ impl Auth {
         if let Some(key) = &self.config.client_unique_key {
             form.push(("client_unique_key", key.clone()));
         }
-        let response = self
-            .http
-            .post(TOKEN_URL)
-            .basic_auth(&self.config.client_id, Some(&self.config.client_secret))
-            .form(&form)
-            .send()
-            .await
-            .context("refresh token")?;
-        let mut refreshed = self.parse_token_response(response).await?;
+        let mut refreshed = self.post_token(form).await.context("refresh token")?;
         if refreshed.refresh_token.is_none() {
             refreshed.refresh_token = tokens.refresh_token.clone();
         }
@@ -231,15 +231,19 @@ impl Auth {
     }
 
     pub async fn client_credentials(&self) -> Result<StoredTokens> {
-        let response = self
-            .http
-            .post(TOKEN_URL)
-            .basic_auth(&self.config.client_id, Some(&self.config.client_secret))
-            .form(&[("grant_type", "client_credentials")])
-            .send()
+        self.post_token(vec![("grant_type", "client_credentials".to_string())])
             .await
-            .context("client credentials")?;
-        self.parse_token_response(response).await
+            .context("client credentials")
+    }
+
+    pub async fn logout(&self, tokens: &StoredTokens) -> Result<()> {
+        let _ = self
+            .http
+            .post(format!("{API_BASE}/logout"))
+            .header("Authorization", format!("Bearer {}", tokens.access_token))
+            .send()
+            .await;
+        crate::store::clear_tokens()
     }
 
     async fn parse_token_response(&self, response: reqwest::Response) -> Result<StoredTokens> {
@@ -265,7 +269,9 @@ impl Auth {
             Some(tokens) if !tokens.is_expired() => Ok(tokens),
             Some(tokens) if tokens.refresh_token.is_some() => self.refresh(&tokens).await,
             Some(_) => Err(anyhow!("token expirado; faça login novamente")),
-            None => self.client_credentials().await,
+            None => Err(anyhow!(
+                "sem sessão; rode `login` (client_credentials não serve para playback)"
+            )),
         }
     }
 }

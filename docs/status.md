@@ -1,9 +1,14 @@
 # Status
 
-Data: 2026-10-28. Fase: core portátil; engine Windows e CoreAudio fora do core; UI não iniciada.
+Data: 2026-10-28. Fase: core portátil com player compartilhado; engine Windows e CoreAudio fora do core; UI não iniciada.
 
 ## Feito
 
+- Credencial de app resolvida por lista (`Credential`/`Candidates`), com
+  cliente público PKCE sem `client_secret`.
+- Teto de qualidade medido (`Ceiling`) e `PlaybackError` com `subStatus` mapeado.
+- Parser DASH com `BaseURL`, `$Time$`, `$RepresentationID$`, `$Bandwidth$`,
+  `SegmentList` e recusa de `ContentProtection`.
 - OAuth PKCE, loopback, refresh e store de token.
 - Cliente v1 e v2: search, track, album, playbackinfo e manifests.
 - Parser BTS e probe HTTP Range.
@@ -12,14 +17,23 @@ Data: 2026-10-28. Fase: core portátil; engine Windows e CoreAudio fora do core;
 - Regressão de decode medida: FLAC 16/24 com hash PCM estável; AAC-LC com
   diferença máxima de 1 LSB.
 - WASAPI shared/exclusive, seleção de dispositivo, retry e bit-perfect.
-- Fila, prefetch, cache LRU, repeat, shuffle e histórico.
+- Player compartilhado em `talune-player`: fila, repeat, shuffle da cauda,
+  autoplay por rádio, preload e eventos tipados.
+- Gapless no mesmo formato, sem drain e sem padding; formato diferente reabre a saída.
+- Recuperação de device: até 5 tentativas a partir da posição ouvida.
+- Exclusivo recusado cai para shared com `output.fallback`.
+- Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
+- 39 testes no core, incluindo 8 de integração do player com saída e resolver falsos.
+- Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
+  `taluned-win`.
 - Biblioteca SQLite com favoritos, downloads, labels e fila.
 - Busca multi-entidade, sugestões e correção.
 - Rádio, mixes, autoplay e letras.
 - CLI `talune` como cliente de desenvolvimento.
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
-- Contrato `talune-protocol` v0.1.
+- Core consome `talune-protocol` por path; CI faz checkout do protocolo.
+- Contrato `talune-protocol` v1.1 (aditivo), na branch do protocolo.
 
 ## Bloqueios
 
@@ -35,12 +49,12 @@ Data: 2026-10-28. Fase: core portátil; engine Windows e CoreAudio fora do core;
 
 ## Pendências
 
-- Core consumir `talune-protocol` e expor `talune-ffi`.
+- Expor `talune-ffi`.
 - Validar CoreAudio em macOS real.
 - Fixtures de conformidade no CI.
 - Decisão sobre HE-AAC (`LOW`).
 - Cache com expiração por idade e criptografia.
-- Gapless sem sleep de drain.
+- Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
 - Volume de hardware e release device explícito.
 - Streaming por range.
 - Implementar `credential.rs`, seleção por candidato e medição de teto.
