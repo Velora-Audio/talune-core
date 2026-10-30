@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader};
@@ -167,6 +168,8 @@ pub struct PcmRing {
     space: Condvar,
 }
 
+const PULL_WAIT: Duration = Duration::from_millis(50);
+
 impl PcmRing {
     pub fn new(capacity_frames: usize) -> Arc<Self> {
         Arc::new(Self {
@@ -241,17 +244,21 @@ impl PcmRing {
             return Pull::Frames(0);
         }
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        while state.chunks.is_empty() && !state.closed && state.error.is_none() {
-            state = self
+        if state.chunks.is_empty() && !state.closed && state.error.is_none() {
+            let (next, _) = self
                 .available
-                .wait(state)
+                .wait_timeout(state, PULL_WAIT)
                 .unwrap_or_else(|error| error.into_inner());
+            state = next;
         }
         if state.chunks.is_empty() {
             if let Some(error) = state.error.take() {
                 return Pull::Failed(error);
             }
-            return Pull::End;
+            if state.closed {
+                return Pull::End;
+            }
+            return Pull::Pending;
         }
         let frame_bytes = state.frame_bytes;
         if frame_bytes == 0 || out.len() < frame_bytes {

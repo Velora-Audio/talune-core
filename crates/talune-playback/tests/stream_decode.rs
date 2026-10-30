@@ -94,6 +94,25 @@ fn ring_applies_backpressure_and_returns_end() {
 }
 
 #[test]
+fn empty_open_ring_returns_pending_without_blocking() {
+    let ring = PcmRing::new(4);
+    let worker = ring.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = vec![0u8; 16];
+        let _ = tx.send(worker.pull(&mut out, 4));
+    });
+    let pulled = rx
+        .recv_timeout(Duration::from_millis(500))
+        .expect("pull bloqueou com o ring vazio");
+    assert!(matches!(pulled, Pull::Pending));
+    let mut out = vec![0u8; 16];
+    assert!(matches!(ring.pull(&mut out, 4), Pull::Pending));
+    ring.close();
+    assert!(matches!(ring.pull(&mut out, 4), Pull::End));
+}
+
+#[test]
 fn decoder_thread_matches_full_decode() {
     let init = include_bytes!("fixtures/init.mp4");
     let first = include_bytes!("fixtures/seg1.m4s");
