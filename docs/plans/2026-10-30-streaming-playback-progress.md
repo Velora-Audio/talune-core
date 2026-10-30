@@ -45,3 +45,5 @@ Final: fixed refetch runs as an async task returning Pull::Pending; no Handle::b
 Final: fixed completed comes from natural end/boundary (true) and stop/skip (false) regardless of total_frames — tests `natural_end_with_unknown_duration_is_completed`, `user_stop_with_unknown_duration_is_not_completed`, `user_stop_after_playing_is_not_completed`.
 Final: added Task 12 tests `seek_rebuilds_decoder_and_drops_wrong_frames`, `cancel_stops_fetch_and_decode_threads` and Task 14 `aborted_part_is_never_found_by_cache_find`.
 Final: tests: cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test → 101 passed.
+Task 18b (API): complete (commits 1279dbb..dbb026a). `V1Client::with_base_url` seam for offline tests; `playback_info` retries 429 with `Retry-After` capped at 10 s (3 attempts); `CredentialRevoked` maps to `SourceError::Network("unauthorized")`; 404 carries the segment index; tests: cargo test → 116 passed.
+Task 18b (API): Ruling: the base-url seam is public and explicit so Task 19 can test token refresh against a loopback server without an environment variable.

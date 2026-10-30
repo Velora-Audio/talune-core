@@ -1,6 +1,6 @@
 # Playback spec
 
-Última atualização: 2026-10-28. Código: `crates/talune-api/src/v1.rs`,
+Última atualização: 2026-10-30. Código: `crates/talune-api/src/v1.rs`,
 `manifest.rs`, `decryption.rs`; `crates/talune-playback/src/lib.rs`.
 Detalhes de saída de áudio em [audio-engine](audio-engine.md).
 
@@ -132,7 +132,9 @@ O core planeja a fila em `queue.rs`; o engine Windows executa em
 
 | Situação | Comportamento atual |
 | --- | --- |
-| 401/403 na API | erro textual com status e body (verificar renovação antes) |
+| 401/403 na API | `PlaybackError::CredentialRevoked` vira `SourceError::Network("unauthorized")` no refetch |
+| 429 na API ou no segmento | respeita `Retry-After` com teto de 10 s, até 3 tentativas, depois `RateLimited` |
+| 404 no segmento | `FetchError::Status { status: 404, segment }`, mensagem sem URL |
 | manifest sem URL | erro `manifest sem URL` |
 | `keyId` ausente + `encryptionKey` presente | baixa cifrado e falha no decode |
 | WASAPI recusa formato | erro `formato exclusivo` |
