@@ -1,6 +1,6 @@
 # Auth spec
 
-Última atualização: 2026-10-28. Código: `crates/talune-api/src/auth.rs`,
+Última atualização: 2026-10-30. Código: `crates/talune-api/src/auth.rs`,
 `config.rs`, `store.rs`, `desktop_session.rs`.
 
 ## 1. Objetivo
@@ -81,6 +81,20 @@ Sem refresh token: quando expira (~4 h), rodar `sync-token` de novo.
 `client_unique_key` se configurado. Preserva o refresh antigo quando a resposta
 não traz um novo. Só existe para tokens do fluxo PKCE; o token legado não tem
 refresh token.
+
+### 2.3.1 Renovação sob 401
+
+`talune_api::TokenSource` é o contrato mínimo de credencial: `access_token()`
+devolve o token atual e `refresh()` devolve um token novo ou erro. O
+`V1Client` guarda `Option<Arc<dyn TokenSource>>` e o token em estado
+compartilhado entre clones. `new(token, country)` continua sem refresh;
+`with_token_source(source)` liga a renovação.
+
+Quando `playback_info` ou `get_json` recebe 401 e existe source, o cliente
+chama `refresh()` uma vez, troca o token e repete a requisição uma vez. Um
+segundo 401 devolve `PlaybackError::CredentialRevoked` (ou o erro de status)
+sem novo refresh. Falha no refresh devolve o 401 original. O lock do token não
+atravessa `.await`.
 
 ### 2.4 Client credentials
 

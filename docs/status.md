@@ -11,6 +11,8 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
   `SegmentList` e recusa de `ContentProtection`.
 - OAuth PKCE, loopback, refresh e store de token.
 - Cliente v1 e v2: search, track, album, playbackinfo e manifests.
+- `TokenSource` no `V1Client`: token em estado compartilhado entre clones e um
+  retry único em 401, sem refresh em cadeia.
 - Parser BTS e probe HTTP Range.
 - Caminho legado experimental com `OLD_AES` e ticket de playback.
 - Decode FLAC/AAC-LC para PCM com Symphonia 0.6.1 e features mínimas.

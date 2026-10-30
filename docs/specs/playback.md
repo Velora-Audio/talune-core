@@ -132,7 +132,7 @@ O core planeja a fila em `queue.rs`; o engine Windows executa em
 
 | Situação | Comportamento atual |
 | --- | --- |
-| 401 na API (`subStatus` `11001..=11003` ou ausente) | `PlaybackError::CredentialRevoked`; o refetch de segmento vira `SourceError::Network("unauthorized")` |
+| 401 na API (`subStatus` `11001..=11003` ou ausente) | `PlaybackError::CredentialRevoked`; com `TokenSource` há uma renovação e uma repetição; o refetch de segmento vira `SourceError::Network("unauthorized")` |
 | 403 na API | `PlaybackError::TierTooLow`, `GeoBlocked` ou `Unavailable`, conforme `subStatus` |
 | 429 em `playbackinfopostpaywall` | `PlaybackError::RateLimited`; respeita `Retry-After` com teto de 10 s, até 3 tentativas |
 | 429 em segmento | `FetchError::RateLimited`; respeita `Retry-After` com teto de 10 s, até 3 tentativas |
