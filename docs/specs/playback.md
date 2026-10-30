@@ -146,6 +146,8 @@ O core planeja a fila em `queue.rs`; o engine Windows executa em
 | 429 em `playbackinfopostpaywall` | `PlaybackError::RateLimited`; respeita `Retry-After` com teto de 10 s, até 3 tentativas |
 | 429 em segmento | `FetchError::RateLimited`; respeita `Retry-After` com teto de 10 s, até 3 tentativas |
 | 404 no segmento | `FetchError::Status { status: 404, segment }`, mensagem sem URL |
+| rede, timeout ou 5xx no segmento | retry com backoff exponencial dentro de janela de 10 s; depois `FetchError::Network`/`FetchError::Status`, sem URL |
+| 403/410/404 ou rede no init ou no segmento 0 | `playback_info` refeito uma vez, plano DASH refeito, init e segmento 0 baixados de novo; sem segunda tentativa |
 | manifest sem URL | erro `manifest sem URL` |
 | `keyId` ausente + `encryptionKey` presente | baixa cifrado e falha no decode |
 | WASAPI recusa formato | erro `formato exclusivo` |

@@ -1319,7 +1319,7 @@ Expected: sucesso, sem `RATE_LIMITED`.
 - 403/410 → `playback_info` novo; trocar URLs; recalcular `k` por tempo, nunca por índice; retry único.
 - 429 → respeitar `Retry-After` com teto de 10 s; vale para segmento **e** para `playback_info`. Para a API, `v1.rs` precisa ler o header antes de consumir o corpo.
 - `PlaybackError::CredentialRevoked` → `SourceError::Network("unauthorized")`; refresh real fica na Task 19. Fazer branch pelo enum, não pelo status HTTP.
-- 5xx/timeout/reset → retry 3× com backoff.
+- 5xx/timeout/reset → retry com backoff exponencial dentro de uma janela de 10 s; depois devolve o erro tipado, sem URL.
 - 404 → falha tipada com índice do segmento.
 
 - [x] **Step 4: rodar**
