@@ -9,5 +9,5 @@ pub use audio::{AudioFormat, Decoded};
 pub use event::PlayerEvent;
 pub use output::{Fallback, Output, OutputError, OutputFactory, OutputMode};
 pub use player::{PlayRequest, Player, QueueView, Repeat, Status};
-pub use resolver::{LoadFuture, RadioFuture, Resolver};
+pub use resolver::{LoadFuture, OpenFuture, RadioFuture, Resolver};
 pub use source::{DecodedSource, Pull, Source, SourceError, SourceHandle};
