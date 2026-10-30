@@ -184,6 +184,7 @@ struct MemorySource {
     decoded: Decoded,
     cursor: usize,
     pending_once: bool,
+    unknown_total: bool,
     seeks: Arc<Mutex<Vec<u64>>>,
 }
 
@@ -193,6 +194,7 @@ impl MemorySource {
             decoded,
             cursor: 0,
             pending_once,
+            unknown_total: false,
             seeks,
         }
     }
@@ -204,6 +206,9 @@ impl Source for MemorySource {
     }
 
     fn total_frames(&self) -> Option<u64> {
+        if self.unknown_total {
+            return None;
+        }
         Some(self.decoded.frames() as u64)
     }
 
@@ -240,6 +245,7 @@ impl Source for MemorySource {
 struct SourceResolver {
     decoded: Decoded,
     pending_once: bool,
+    unknown_total: bool,
     seeks: Arc<Mutex<Vec<u64>>>,
     openings: Arc<AtomicUsize>,
 }
@@ -249,6 +255,7 @@ impl SourceResolver {
         Self {
             decoded,
             pending_once: false,
+            unknown_total: false,
             seeks: Arc::new(Mutex::new(Vec::new())),
             openings: Arc::new(AtomicUsize::new(0)),
         }
@@ -262,7 +269,9 @@ impl Resolver for SourceResolver {
 
     fn open(&self, _track_id: i64, _quality: &str) -> OpenFuture {
         self.openings.fetch_add(1, Ordering::SeqCst);
-        let source = MemorySource::new(self.decoded.clone(), self.pending_once, self.seeks.clone());
+        let mut source =
+            MemorySource::new(self.decoded.clone(), self.pending_once, self.seeks.clone());
+        source.unknown_total = self.unknown_total;
         Box::pin(async move { Ok(Box::new(source) as Box<dyn Source>) })
     }
 }
@@ -599,6 +608,65 @@ fn repeat_one_reopens_the_same_track() {
         "abriu {} vezes",
         openings.load(Ordering::SeqCst)
     );
+}
+
+#[test]
+fn natural_end_with_unknown_duration_is_completed() {
+    let mut source = SourceResolver::new(tone(1, 10, RATE));
+    source.unknown_total = true;
+    let mut harness = harness_resolver(Arc::new(source), false);
+    harness.player.play(request(vec![1], false));
+    let events = collect_until(&mut harness.events, Duration::from_secs(2), stopped);
+    let ended = ended_event(&events);
+    assert!(ended.completed, "{ended:?}");
+}
+
+#[test]
+fn user_stop_with_unknown_duration_is_not_completed() {
+    let mut source = SourceResolver::new(tone(1, RATE as usize * 8, RATE));
+    source.unknown_total = true;
+    let mut harness = harness_resolver(Arc::new(source), false);
+    harness.player.play(request(vec![1], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    std::thread::sleep(Duration::from_millis(80));
+    harness.player.stop();
+    let events = collect_until(&mut harness.events, Duration::from_secs(1), |event| {
+        matches!(event, PlayerEvent::TrackEnded(_))
+    });
+    let ended = ended_event(&events);
+    assert!(!ended.completed, "{ended:?}");
+    assert!(ended.seconds > 0.0, "{ended:?}");
+}
+
+#[test]
+fn user_stop_after_playing_is_not_completed() {
+    let mut harness = harness(vec![(1, tone(1, RATE as usize * 8, RATE), 0)], false);
+    harness.player.play(request(vec![1], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    std::thread::sleep(Duration::from_millis(80));
+    harness.player.stop();
+    let events = collect_until(&mut harness.events, Duration::from_secs(1), |event| {
+        matches!(event, PlayerEvent::TrackEnded(_))
+    });
+    assert!(!ended_event(&events).completed);
+}
+
+fn ended_event(events: &[PlayerEvent]) -> &talune_protocol::payloads::TrackEnded {
+    events
+        .iter()
+        .find_map(|event| match event {
+            PlayerEvent::TrackEnded(ended) => Some(ended),
+            _ => None,
+        })
+        .expect("TrackEnded")
 }
 
 #[test]

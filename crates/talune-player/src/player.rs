@@ -1000,12 +1000,8 @@ impl Engine {
                 .front()
                 .map(|front| self.segment_frames(front))
                 .unwrap_or(0);
-            let completed = self
-                .segments
-                .front()
-                .is_some_and(|front| front.total_frames.is_some());
             if let Some(front) = self.segments.pop_front() {
-                self.finish(&front, frames, completed);
+                self.finish(&front, frames, true);
             }
             if let Some(front) = self.segments.front() {
                 self.index = front.index;
@@ -1088,7 +1084,7 @@ impl Engine {
                 let frames = self
                     .heard_frame()
                     .unwrap_or(front.total_frames.unwrap_or(0) as usize);
-                self.finish(&front, frames, front.total_frames.is_some());
+                self.finish(&front, frames, true);
                 if let Some(output) = self.output.as_mut() {
                     output.drain();
                 }
@@ -1244,11 +1240,7 @@ impl Engine {
     fn stop(&mut self) {
         if let (Some(front), Some(frame)) = (self.segments.front().cloned(), self.heard_frame()) {
             if frame > 0 {
-                let total = front
-                    .total_frames
-                    .map(|total| total as usize)
-                    .unwrap_or(frame);
-                self.finish(&front, frame, frame >= total);
+                self.finish(&front, frame, false);
             }
         }
         self.clear_playback();
