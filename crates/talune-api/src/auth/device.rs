@@ -204,6 +204,10 @@ impl DeviceLogin {
             .map_err(|error| LoginError::Internal(error.to_string()))
     }
 
+    pub(super) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
     pub(super) async fn poll(self, cancel: &LoginCancel) -> Result<StoredTokens, LoginError> {
         let polling = self.auth.polling;
         let mut interval = Duration::from_secs(self.challenge.interval).max(polling.min_interval);

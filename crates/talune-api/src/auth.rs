@@ -30,15 +30,21 @@ const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 mod device;
 #[cfg(test)]
 mod device_tests;
+mod manager;
+#[cfg(test)]
+mod manager_tests;
 #[cfg(test)]
 mod test_support;
 
 pub use device::{DeviceLogin, LoginCancel, LoginChallenge, LoginError, LoginFlow};
+pub use manager::{LoginEvent, LoginManager, LoginState, LoginStatus};
 
 pub trait TokenSource: Send + Sync {
     fn access_token(&self) -> String;
     fn refresh(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>>;
 }
+
+type SessionLostHandler = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone, Debug)]
 struct Endpoints {
@@ -69,6 +75,7 @@ pub struct Auth {
     endpoints: Endpoints,
     token_path: Option<PathBuf>,
     polling: device::Polling,
+    session_lost: Arc<RwLock<Option<SessionLostHandler>>>,
 }
 
 impl Auth {
@@ -87,6 +94,7 @@ impl Auth {
             endpoints: Endpoints::production(),
             token_path: None,
             polling: device::Polling::production(),
+            session_lost: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -110,6 +118,17 @@ impl Auth {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    pub fn on_session_lost(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .session_lost
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handler);
+    }
+
+    fn has_session(&self) -> bool {
+        self.snapshot().is_some() || matches!(self.load_stored(), Ok(Some(_)))
     }
 
     fn snapshot(&self) -> Option<StoredTokens> {
@@ -405,6 +424,18 @@ impl Auth {
     pub async fn login_device(&self) -> Result<StoredTokens> {
         let login = self.start_device_login().await?;
         Ok(login.complete(&LoginCancel::new()).await?)
+    }
+
+    pub async fn end_session(&self) -> Result<()> {
+        match self.current_or_stored() {
+            Ok(Some(tokens)) => self.logout(&tokens).await,
+            _ => {
+                let _guard = self.refresh_lock.lock().await;
+                let result = self.clear_stored();
+                self.set_session(None);
+                result
+            }
+        }
     }
 
     fn parse_token_text(&self, text: &str) -> Result<StoredTokens> {
