@@ -79,6 +79,11 @@ impl FileStore {
     }
 }
 
+#[doc(hidden)]
+pub fn file_store() -> Arc<dyn SecretStore> {
+    Arc::new(FileStore)
+}
+
 impl SecretStore for FileStore {
     fn load(&self, account: &str) -> Result<Option<String>> {
         let path = self.path(account)?;

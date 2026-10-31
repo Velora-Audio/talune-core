@@ -365,10 +365,14 @@ talune cache clear
 `stats` mostra arquivos, bytes, orçamento e idades em segundos Unix. O limite
 padrão é 8 GiB; `TALUNE_AUDIO_CACHE_BYTES` aceita `512M`, `4G`, etc.
 
-### `daemon <método> [--params <json>] [--params-file <arquivo>]`
+### `daemon <método> [--params <json>] [--params-file <arquivo>] [--pipe <caminho>]`
 
 Cliente de referência do `taluned-win`. Conecta no named pipe `\\.\pipe\talune`,
 faz o handshake e imprime o resultado. O daemon precisa estar rodando.
+Precedência do caminho: `--pipe` > `TALUNE_PIPE` > `\\.\pipe\talune`. O engine
+seguro (DPAPI e pipe por usuário) ouve em `\\.\pipe\talune-<SID do usuário>`;
+sem override, o CLI falha com mensagem que aponta o log do engine e o `--pipe`,
+até o core aprender a derivar o SID sozinho.
 No PowerShell, use `--params-file` para evitar a remoção de aspas do JSON.
 
 ```powershell

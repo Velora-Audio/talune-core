@@ -186,7 +186,31 @@ enum Command {
         params: Option<String>,
         #[arg(long = "params-file")]
         params_file: Option<String>,
+        #[arg(long)]
+        pipe: Option<String>,
     },
+}
+
+fn daemon_pipe_path(pipe: Option<&str>) -> String {
+    pipe.map(str::to_owned)
+        .or_else(|| std::env::var("TALUNE_PIPE").ok())
+        .unwrap_or_else(|| r"\\.\pipe\talune".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pipe_path_resolves_arg_env_then_default() {
+        std::env::remove_var("TALUNE_PIPE");
+        assert_eq!(super::daemon_pipe_path(None), r"\\.\pipe\talune");
+        std::env::set_var("TALUNE_PIPE", r"\\.\pipe\custom");
+        assert_eq!(super::daemon_pipe_path(None), r"\\.\pipe\custom");
+        assert_eq!(
+            super::daemon_pipe_path(Some(r"\\.\pipe\arg")),
+            r"\\.\pipe\arg"
+        );
+        std::env::remove_var("TALUNE_PIPE");
+    }
 }
 
 #[derive(Subcommand)]
@@ -747,7 +771,12 @@ async fn main() -> Result<()> {
             daemon_play(&tracks, &quality, device, false, start, seconds).await?;
         }
         Command::Devices => {
-            let devices = daemon_request("devices.list", serde_json::json!({})).await?;
+            let devices = daemon_request(
+                "devices.list",
+                serde_json::json!({}),
+                &daemon_pipe_path(None),
+            )
+            .await?;
             println!("{}", serde_json::to_string_pretty(&devices)?);
         }
         Command::Cache { action } => match action {
@@ -781,6 +810,7 @@ async fn main() -> Result<()> {
             method,
             params,
             params_file,
+            pipe,
         } => {
             let params = match (params, params_file) {
                 (Some(text), _) => serde_json::from_str(&text).context("params JSON inválido")?,
@@ -792,7 +822,8 @@ async fn main() -> Result<()> {
                 }
                 (None, None) => serde_json::json!({}),
             };
-            let response = daemon_request(&method, params).await?;
+            let response =
+                daemon_request(&method, params, &daemon_pipe_path(pipe.as_deref())).await?;
             println!("{}", serde_json::to_string_pretty(&response)?);
         }
     }
@@ -801,14 +832,20 @@ async fn main() -> Result<()> {
 }
 
 #[cfg(windows)]
-async fn daemon_request(method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
+async fn daemon_request(
+    method: &str,
+    params: serde_json::Value,
+    pipe_path: &str,
+) -> Result<serde_json::Value> {
     use anyhow::bail;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::windows::named_pipe::ClientOptions;
 
-    let pipe = ClientOptions::new()
-        .open(r"\\.\pipe\talune")
-        .context("taluned-win não está rodando")?;
+    let pipe = ClientOptions::new().open(pipe_path).with_context(|| {
+        format!(
+            r"taluned-win não está rodando em {pipe_path}; o engine seguro ouve em \\.\pipe\talune-<SID do usuário>: confira %LOCALAPPDATA%\Talune\logs\engine.log ou use `talune daemon --pipe <nome>`"
+        )
+    })?;
     let (read_half, mut write_half) = tokio::io::split(pipe);
     let mut reader = BufReader::new(read_half);
     let mut line = String::new();
@@ -872,7 +909,11 @@ async fn daemon_request(method: &str, params: serde_json::Value) -> Result<serde
 }
 
 #[cfg(not(windows))]
-async fn daemon_request(_method: &str, _params: serde_json::Value) -> Result<serde_json::Value> {
+async fn daemon_request(
+    _method: &str,
+    _params: serde_json::Value,
+    _pipe_path: &str,
+) -> Result<serde_json::Value> {
     Err(anyhow!("taluned disponível apenas no Windows"))
 }
 
@@ -893,7 +934,7 @@ async fn daemon_play(
         "start_seconds": start_seconds,
         "max_seconds": max_seconds
     });
-    daemon_request("play", params).await?;
+    daemon_request("play", params, &daemon_pipe_path(None)).await?;
     Ok(())
 }
 
