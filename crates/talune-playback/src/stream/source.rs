@@ -88,9 +88,13 @@ impl StreamSource {
         quality: &str,
         legacy: bool,
     ) -> Result<Self> {
-        let _ = cache::cleanup_parts(Duration::from_secs(24 * 60 * 60));
+        let _ =
+            tokio::task::spawn_blocking(|| cache::cleanup_parts(Duration::from_secs(24 * 60 * 60)))
+                .await;
         if let Some(path) = cache::find(track_id, quality)? {
-            return Self::from_file(&path);
+            if let Ok(source) = Self::from_file(&path) {
+                return Ok(source);
+            }
         }
 
         let mut refetched = false;
@@ -101,7 +105,9 @@ impl StreamSource {
             let actual_quality = info.audio_quality.as_deref().unwrap_or(quality).to_string();
             if actual_quality != quality {
                 if let Some(path) = cache::find(track_id, &actual_quality)? {
-                    return Self::from_file(&path);
+                    if let Ok(source) = Self::from_file(&path) {
+                        return Ok(source);
+                    }
                 }
             }
             if legacy {
@@ -568,8 +574,7 @@ async fn prepare_stream(
     prefix.extend_from_slice(&first);
     let format = probe_format(prefix)?;
     set_or_require_format(expected_format, format)?;
-    let total_frames =
-        total_seconds.map(|seconds| (seconds * f64::from(format.sample_rate)) as u64);
+    let total_frames = total_seconds.map(|seconds| frames_for_seconds(seconds, format.sample_rate));
     Ok(StreamPrepared {
         plan: FetchPlan {
             init_url: dash.init_url,
@@ -664,8 +669,7 @@ async fn reload_plan(
     let probed = probe_format(prefix.clone())?;
     require_same_format(probed, format)?;
     let total_seconds = dash.total_seconds();
-    let total_frames =
-        total_seconds.map(|seconds| (seconds * f64::from(format.sample_rate)) as u64);
+    let total_frames = total_seconds.map(|seconds| frames_for_seconds(seconds, format.sample_rate));
     if total_frames.is_some_and(|total| total < delivered) {
         return Err(SourceError::Decode("duração mudou no refetch".to_string()));
     }
@@ -684,6 +688,10 @@ async fn reload_plan(
         },
         total_frames,
     })
+}
+
+fn frames_for_seconds(seconds: f64, sample_rate: u32) -> u64 {
+    (seconds * f64::from(sample_rate.max(1))).round() as u64
 }
 
 fn network_error(error: impl std::fmt::Display) -> SourceError {
@@ -871,6 +879,13 @@ mod tests {
         };
         drop(source);
         assert_reload_cancelled(dropped).await;
+    }
+
+    #[test]
+    fn frames_for_seconds_rounds_instead_of_truncating() {
+        assert_eq!(frames_for_seconds(2.0, 44_100), 88_200);
+        assert_eq!(frames_for_seconds(1.00002, 44_100), 44_101);
+        assert_eq!(frames_for_seconds(0.0, 0), 0);
     }
 
     #[test]
@@ -1142,6 +1157,17 @@ mod tests {
         assert_eq!(server.info_hits.load(Ordering::SeqCst), 2);
         assert_eq!(server.init_hits.load(Ordering::SeqCst), 2);
         assert_eq!(server.segment_hits.load(Ordering::SeqCst), 1);
+        clear_cache(track_id);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn corrupt_hot_cache_falls_back_to_the_network() {
+        let track_id = 9_200_004;
+        clear_cache(track_id);
+        crate::cache::store(track_id, "LOSSLESS", "m4a", b"not audio").expect("store");
+        let server = dash_server(track_id, false, false);
+        let frames = open_and_pull(&server, track_id).await;
+        assert!(frames > 0);
         clear_cache(track_id);
     }
 
