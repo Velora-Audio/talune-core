@@ -369,6 +369,9 @@ padrão é 8 GiB; `TALUNE_AUDIO_CACHE_BYTES` aceita `512M`, `4G`, etc.
 
 Cliente de referência do `taluned-win`. Conecta no named pipe `\\.\pipe\talune`,
 faz o handshake e imprime o resultado. O daemon precisa estar rodando.
+A variável `TALUNE_PIPE` sobrescreve o caminho; o engine seguro (DPAPI e pipe
+por usuário) ouve em `\\.\pipe\talune-<SID do usuário>`, até o core aprender a
+derivar o nome sozinho.
 No PowerShell, use `--params-file` para evitar a remoção de aspas do JSON.
 
 ```powershell

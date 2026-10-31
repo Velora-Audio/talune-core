@@ -806,9 +806,10 @@ async fn daemon_request(method: &str, params: serde_json::Value) -> Result<serde
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::windows::named_pipe::ClientOptions;
 
+    let pipe_path = std::env::var("TALUNE_PIPE").unwrap_or_else(|_| r"\\.\pipe\talune".to_string());
     let pipe = ClientOptions::new()
-        .open(r"\\.\pipe\talune")
-        .context("taluned-win não está rodando")?;
+        .open(&pipe_path)
+        .with_context(|| format!("taluned-win não está rodando em {pipe_path}"))?;
     let (read_half, mut write_half) = tokio::io::split(pipe);
     let mut reader = BufReader::new(read_half);
     let mut line = String::new();
