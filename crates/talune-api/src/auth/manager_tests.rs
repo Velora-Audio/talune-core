@@ -1,4 +1,6 @@
-use super::test_support::{fixture, Fixture, DENIED_BODY, DEVICE_BODY, PENDING_BODY, TOKEN_BODY};
+use super::test_support::{
+    fixture, Fixture, DENIED_BODY, DEVICE_BODY, INVALID_GRANT_BODY, PENDING_BODY, TOKEN_BODY,
+};
 use super::{
     Endpoints, LoginChallenge, LoginError, LoginEvent, LoginFlow, LoginManager, LoginState,
 };
@@ -325,4 +327,50 @@ async fn events_only_on_state_change() {
             },
         ]
     );
+}
+
+#[tokio::test]
+async fn invalid_refresh_emits_logged_out() {
+    let fixture = fixture(DEVICE_BODY, &[(400, INVALID_GRANT_BODY)]).await;
+    seed_vault(&fixture, &session(-10));
+    let manager = LoginManager::new(fixture.auth.clone());
+    let mut events = manager.subscribe();
+    assert_eq!(manager.state(), LoginState::LoggedIn);
+
+    let error = fixture.auth.valid_tokens().await.expect_err("rejected");
+
+    assert!(error.to_string().contains("refresh token"));
+    assert_eq!(drain(&mut events), vec![LoginEvent::LoggedOut]);
+    assert_eq!(manager.state(), LoginState::LoggedOut);
+    assert!(fixture.store.raw("tokens").is_none());
+}
+
+#[tokio::test]
+async fn transient_refresh_failure_keeps_the_session() {
+    let fixture = fixture(DEVICE_BODY, &[(503, "{}")]).await;
+    seed_vault(&fixture, &session(-10));
+    let manager = LoginManager::new(fixture.auth.clone());
+    let mut events = manager.subscribe();
+
+    fixture.auth.valid_tokens().await.expect_err("unavailable");
+
+    assert!(drain(&mut events).is_empty());
+    assert_eq!(manager.state(), LoginState::LoggedIn);
+    assert!(fixture.store.raw("tokens").is_some());
+}
+
+#[tokio::test]
+async fn refresh_writes_only_through_the_injected_store() {
+    let fixture = fixture(DEVICE_BODY, &[(200, TOKEN_BODY)]).await;
+    let old = session(3600);
+    seed_vault(&fixture, &old);
+    let before = fixture.store.saves.load(Ordering::SeqCst);
+
+    let refreshed = fixture.auth.refresh(&old).await.expect("refresh");
+
+    assert_eq!(refreshed.access_token, "fixture-access");
+    assert_eq!(fixture.store.saves.load(Ordering::SeqCst) - before, 1);
+    let raw = fixture.store.raw("tokens").expect("vault");
+    assert!(raw.contains("fixture-refresh"));
+    assert!(!fixture.token_path().exists());
 }

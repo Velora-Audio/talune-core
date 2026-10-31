@@ -15,6 +15,7 @@ pub(super) const PENDING_BODY: &str = r#"{"status":400,"error":"authorization_pe
 pub(super) const SLOW_DOWN_BODY: &str = r#"{"status":400,"error":"slow_down"}"#;
 pub(super) const EXPIRED_BODY: &str = r#"{"status":400,"error":"expired_token"}"#;
 pub(super) const DENIED_BODY: &str = r#"{"status":400,"error":"access_denied"}"#;
+pub(super) const INVALID_GRANT_BODY: &str = r#"{"status":400,"error":"invalid_grant"}"#;
 
 pub(super) const SLOW_DOWN_STEP: Duration = Duration::from_millis(80);
 

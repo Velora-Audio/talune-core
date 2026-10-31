@@ -46,6 +46,19 @@ pub trait TokenSource: Send + Sync {
 
 type SessionLostHandler = Arc<dyn Fn() + Send + Sync>;
 
+#[derive(Debug, thiserror::Error)]
+#[error("token endpoint {status}: {body}")]
+struct TokenEndpointError {
+    status: reqwest::StatusCode,
+    body: String,
+}
+
+impl TokenEndpointError {
+    fn rejects_refresh_token(&self) -> bool {
+        matches!(self.status.as_u16(), 400 | 401) && self.body.contains("invalid_grant")
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Endpoints {
     auth: String,
@@ -125,6 +138,23 @@ impl Auth {
             .session_lost
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handler);
+    }
+
+    fn notify_session_lost(&self) {
+        let handler = self
+            .session_lost
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(handler) = handler {
+            handler();
+        }
+    }
+
+    fn lose_session(&self) {
+        let _ = self.clear_stored();
+        self.set_session(None);
+        self.notify_session_lost();
     }
 
     fn has_session(&self) -> bool {
@@ -481,7 +511,22 @@ impl Auth {
         if let Some(key) = &self.config.client_unique_key {
             form.push(("client_unique_key", key.clone()));
         }
-        let mut refreshed = self.post_token(form).await.context("refresh token")?;
+        let mut refreshed = match self.post_token(form).await {
+            Ok(refreshed) => refreshed,
+            Err(error) => {
+                let rejected = error
+                    .downcast_ref::<TokenEndpointError>()
+                    .is_some_and(TokenEndpointError::rejects_refresh_token);
+                let superseded = self
+                    .snapshot()
+                    .and_then(|current| current.refresh_token)
+                    .is_some_and(|current| Some(&current) != tokens.refresh_token.as_ref());
+                if rejected && !superseded {
+                    self.lose_session();
+                }
+                return Err(error.context("refresh token"));
+            }
+        };
         if refreshed.refresh_token.is_none() {
             refreshed.refresh_token = tokens.refresh_token.clone();
         }
@@ -513,7 +558,7 @@ impl Auth {
         let status = response.status();
         let text = response.text().await.context("ler token response")?;
         if !status.is_success() {
-            return Err(anyhow!("token endpoint {status}: {text}"));
+            return Err(TokenEndpointError { status, body: text }.into());
         }
         let parsed: TokenResponse = serde_json::from_str(&text).context("parse token response")?;
         Ok(self.tokens_from_response(parsed))
