@@ -10,6 +10,15 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 ### Added
 
 - Catálogo v1.6 no core (`talune-api/src/catalog.rs`): `catalog.home`, `catalog.artist`, `catalog.album`, `catalog.playlist` e `catalog.more` com tipos do protocolo, sessão primeiro e `client_credentials` em memória só com `client_secret`, `guest_available()`, mapeamento v1/v2, dedupe, álbuns do mais novo para o mais antigo, `image_id` opaco + `ImageTemplate`, cursor opaco, erros `unauthorized`/`not_found`/`rate_limited`/`internal`, teto de 8 s e CLI `talune catalog-home`. Home real via `pages/home` (v1 200); v2 `HOME_FREE`/`HOME_STATIC` documentado como fallback (200 sem itens inline). Spec em `docs/specs/2026-10-31-catalog-guest.md`.
+- `talune-api`: device login em duas etapas (`Auth::start_device_login` +
+  `DeviceLogin::complete` cancelável por `LoginCancel`) e `LoginManager`
+  (`login` idempotente, `cancel_login`, `logout` idempotente, `state`/`status`
+  síncronos, eventos `Pending`/`LoggedIn`/`LoggedOut`/`Failed` por `broadcast`
+  uma vez por transição); `Auth` opera sem sessão, refresh rejeitado
+  (`invalid_grant` em 400/401) derruba a sessão via gancho síncrono e
+  `Auth::refresh` grava só pelo `SecretStore` injetado; `Auth::login_device`
+  segue como invólucro para o CLI (spec `2026-10-31-auth-device-login-split`,
+  ADR 0015).
 
 ### Changed
 

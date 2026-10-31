@@ -53,24 +53,42 @@ está registrado em domínio da TIDAL:
 É o caminho padrão do CLI quando o redirect não é loopback. Nenhum WebView
 embutido é usado.
 
-### 2.3 Device code
+### 2.3 Device code em duas etapas e gerenciador de login
 
-`Auth::login_device` implementa RFC 8628:
+O device flow é dividido em iniciar e concluir (spec
+`2026-10-31-auth-device-login-split.md`, ADR 0015):
 
-```
-POST https://auth.tidal.com/v1/oauth2/device_authorization
-  client_id=<cliente de device>
-  scope=r_usr w_usr w_sub
+- `Auth::start_device_login` faz `POST device_authorization` com `client_id` e
+  `scope` da `Config` (Basic quando há `client_secret`), valida a resposta e
+  devolve `DeviceLogin` com o `LoginChallenge` (`login_id` opaco, `flow:
+  device`, `user_code`, `verification_uri`, `verification_uri_complete`,
+  `expires_in`, `interval`). Não imprime, não abre navegador, não faz polling.
+- `DeviceLogin::complete` faz o polling no token endpoint com
+  `grant_type=urn:ietf:params:oauth:grant-type:device_code`, cancelável por
+  `LoginCancel`. Sucesso grava no `SecretStore` injetado e define a sessão em
+  memória. `authorization_pending` repete após `interval` (piso 1 s);
+  `slow_down` soma 5 s; `expired_token` vira `Expired`; `access_denied` vira
+  `Denied`; transporte/429/5xx vira `Network`; resto vira `Internal`. O
+  `device_code` fica em campo privado, sem `Debug`, e nunca cruza a fronteira.
+- `Auth::login_device` segue como invólucro fino (start + complete com
+  `LoginCancel` novo) para o CLI. O CLI (`talune login --device`) imprime o
+  desafio e abre o navegador; o core não imprime nem abre navegador.
 
-→ device_code, user_code, verificationUri, verificationUriComplete, expiresIn, interval
-```
+`LoginManager` guarda no máximo um login pendente e publica `LoginEvent` por
+`broadcast` só quando o estado muda: `login(Device)` é idempotente (pendente
+não expirado devolve o mesmo desafio, uma chamada ao serviço);
+`cancel_login()` e `logout()` cancelam o pendente e descartam tokens tardios
+sem gravar; `state()`/`status()` expõem `logged_in` e `pending` separados;
+falha com sessão ativa volta ao estado anterior. `Auth` opera sem sessão; perda
+de sessão por refresh rejeitado (`invalid_grant` em 400/401) limpa o cofre
+injetado e chega ao gerenciador por gancho síncrono, sem exigir runtime na
+construção. Nenhum caminho de `Auth` grava fora do `SecretStore` injetado em
+`Auth::new`.
 
-O usuário aprova em `link.tidal.com/<código>`; o app faz polling no token
-endpoint com `grant_type=urn:ietf:params:oauth:grant-type:device_code` e trata
-`authorization_pending`, `slow_down` e expiração.
-
-Limite: o cliente de device não recebe o escopo `playback`. Use device apenas
-para catálogo, validação de sessão e TV. Não use para tocar.
+Limite (C-01, em aberto): até prova real com credencial, device é catálogo/TV;
+`external` (PKCE) é o candidato a login de playback. O protocolo v1.5 trata
+device como login universal; o core ainda não implementa `external` nem muda o
+protocolo.
 
 ### 2.4 Refresh
 

@@ -14,6 +14,15 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - `Auth::new(config, store)` recebe `SecretStore` injetado; access token só em
   memória; refresh + metadados no cofre; migração de `tokens.json` e erros de
   cofre corrompido.
+- Login device em duas etapas + `LoginManager` (spec
+  `2026-10-31-auth-device-login-split.md`, ADR 0015):
+  `Auth::start_device_login` devolve o desafio sem stdout nem navegador;
+  `DeviceLogin::complete` faz polling cancelável; `login()` é idempotente;
+  `logout()` é idempotente, cancela o pendente e limpa o cofre injetado;
+  eventos `Pending`/`LoggedIn`/`LoggedOut`/`Failed` saem uma vez por transição;
+  `Auth` opera sem sessão e refresh rejeitado (`invalid_grant`) derruba a sessão
+  via gancho síncrono; `Auth::login_device` segue como invólucro para o CLI
+  (`talune login --device` preserva saída e abertura de navegador).
 - Refresh single-flight entre clones; `Auth` implementa `TokenSource`.
 - Cliente v1 e v2: search, track, album, playbackinfo e manifests.
 - `TokenSource` no `V1Client`: token em estado compartilhado entre clones e um

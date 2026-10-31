@@ -19,6 +19,7 @@ o código vence: corrija o documento antes de continuar.
 | Área | Onde | Estado |
 | --- | --- | --- |
 | OAuth PKCE + refresh single-flight + cofre injetado | `talune-api/src/auth.rs`, `store.rs`, `secret.rs` | feito; app ainda precisa injetar store nativo ([ADR 0011](adr/0011-community-auth-policy.md)) |
+| Login device em duas etapas + `LoginManager` | `talune-api/src/auth.rs`, `auth/device.rs`, `auth/manager.rs` | feito; `start_device_login`/`complete` sem stdout nem navegador, `login()` idempotente, `logout()` idempotente, eventos `Pending`/`LoggedIn`/`LoggedOut`/`Failed` uma vez por transição, `Auth` sem sessão, refresh grava só pelo `SecretStore` injetado ([spec](specs/2026-10-31-auth-device-login-split.md), [ADR 0015](adr/0015-login-manager-in-core.md)) |
 | Sessão desktop (INTERNAL/PARTNER) | `desktop_session.rs` | feito |
 | v1 catálogo/playbackinfo | `v1.rs` | feito |
 | v2 search/track/manifest | `v2.rs` | feito |
