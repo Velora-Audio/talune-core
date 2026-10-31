@@ -2,7 +2,8 @@ use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use talune_api::{Auth, Config, V1Client, V2Client};
+use talune_api::{Auth, Catalog, CatalogSource, Config, V1Client, V2Client};
+use talune_protocol::payloads::CatalogHomeParams;
 use url::Url;
 
 #[derive(Parser)]
@@ -73,6 +74,16 @@ enum Command {
         id: i64,
     },
     Mixes,
+    CatalogHome {
+        #[arg(short, long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        country: Option<String>,
+        #[arg(long)]
+        locale: Option<String>,
+        #[arg(long, value_parser = ["auto", "v1", "v2"], default_value = "auto")]
+        source: String,
+    },
     Mix {
         id: String,
         #[arg(short, long, default_value = "LOSSLESS")]
@@ -526,6 +537,71 @@ async fn main() -> Result<()> {
                         println!("{}  {} — {}", mix.id, mix.title, subtitle)
                     }
                     _ => println!("{}  {}", mix.id, mix.title),
+                }
+            }
+        }
+        Command::CatalogHome {
+            limit,
+            country,
+            locale,
+            source,
+        } => {
+            let source = match source.as_str() {
+                "v1" => CatalogSource::Legacy,
+                "v2" => CatalogSource::OpenApi,
+                _ => CatalogSource::Auto,
+            };
+            let catalog = Catalog::new(auth.clone()).with_source(source);
+            let params = CatalogHomeParams {
+                limit,
+                country,
+                locale,
+                seed: None,
+            };
+            match catalog.home(&params).await {
+                Ok(page) => {
+                    let status = catalog
+                        .last_status()
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "-".to_string());
+                    println!("fonte: {}", catalog.last_source());
+                    println!("http: {status}");
+                    println!(
+                        "audiencia: {} pais: {} locale: {}",
+                        page.audience.as_deref().unwrap_or("?"),
+                        page.country.as_deref().unwrap_or("?"),
+                        page.locale.as_deref().unwrap_or("?")
+                    );
+                    println!("secoes: {}", page.sections.len());
+                    for section in &page.sections {
+                        let total = section
+                            .total
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "-".to_string());
+                        println!(
+                            "[{}] {} {} — {} itens (total {})",
+                            section.kind,
+                            section.id,
+                            section.title,
+                            section.items.len(),
+                            total
+                        );
+                        for item in &section.items {
+                            println!("  {} {} — {}", item.item_type, item.id, item.title);
+                        }
+                    }
+                }
+                Err(error) => {
+                    let status = catalog
+                        .last_status()
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "-".to_string());
+                    return Err(anyhow!(
+                        "catalog-home: {} ({}) http {}",
+                        error.code(),
+                        error.message(),
+                        status
+                    ));
                 }
             }
         }

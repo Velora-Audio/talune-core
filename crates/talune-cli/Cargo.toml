@@ -19,5 +19,6 @@ serde_json.workspace = true
 talune-api = { path = "../talune-api" }
 talune-library = { path = "../talune-library" }
 talune-playback = { path = "../talune-playback" }
+talune-protocol.workspace = true
 tokio.workspace = true
 url.workspace = true
