@@ -59,8 +59,10 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - CLI `talune` como cliente de desenvolvimento.
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
-- Core consome `talune-protocol` por path; CI faz checkout do protocolo.
-- Contrato `talune-protocol` v1.3 (aditivo), tag `v1.3.0` na `main`.
+- Core consome `talune-protocol` v1.4 (0.2.0) por path; `StatusSnapshot.seq`
+  opcional é preservado e o player segue emitindo eventos sem sequência local.
+- Contrato `talune-protocol` v1.4 (aditivo) integrado localmente; tag pendente
+  de review.
 
 - Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC em claro, decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em macOS em 2026-10-30: 16/44, 96/24 e 192/24,
@@ -93,10 +95,11 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Streaming BTS por `Range` cancelado (sem URL BTS; tudo medido é DASH);
   validação WASAPI com `StreamMode::Streaming` pendente só em exclusive/DAC.
 - Implementar `credential.rs`, seleção por candidato e medição de teto.
-- Injetar `SecretStore` nativo: DPAPI/Credential Manager em `talune-windows`,
-  Keychain em `talune-apple`, Keystore/EncryptedSharedPreferences em
-  `talune-android`.
-- Atualizar apps para `Auth::new(config, store)`.
+- Injetar `SecretStore` nativo: DPAPI/Credential Manager em `talune-windows`
+  (feito), Keychain em `talune-apple` (exemplos usam `default_store`),
+  Keystore/EncryptedSharedPreferences em `talune-android` (pendente).
+- Atualizar Android para `Auth::new(config, store)`; Windows e Apple já
+  adaptados.
 
 ## Critério para a primeira UI
 

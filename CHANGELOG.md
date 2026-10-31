@@ -9,6 +9,9 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Changed
 
+- Core compila contra `talune-protocol` 0.2.0 (v1.4): `StatusSnapshot.seq`
+  opcional é aceito; `response.method`, `event.seq`, `volume.set` e `previous`
+  são aditivos e não mudam o player.
 - Playback v1 recusa `licenseUrl`, `drmData`, `ContentProtection` e BTS
   cifrado com erro tipado (`DrmUnavailable`/`Encrypted`), sem buscar licença,
   iniciar CDM ou cair de tier para contornar proteção (ADR 0012).
