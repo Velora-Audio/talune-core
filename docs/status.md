@@ -9,7 +9,8 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Teto de qualidade medido (`Ceiling`) e `PlaybackError` com `subStatus` mapeado.
 - Parser DASH com `BaseURL`, `$Time$`, `$RepresentationID$`, `$Bandwidth$`,
   `SegmentList` e recusa de `ContentProtection`.
-- OAuth PKCE, loopback, refresh e store de token.
+- OAuth PKCE, loopback, refresh e store de token. Política em
+  [ADR 0011](adr/0011-community-auth-policy.md).
 - `Auth::new(config, store)` recebe `SecretStore` injetado; access token só em
   memória; refresh + metadados no cofre; migração de `tokens.json` e erros de
   cofre corrompido.
@@ -21,6 +22,7 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Parser BTS e probe HTTP Range.
 - Playback v1 em claro: BTS FLAC e DASH FLAC; `licenseUrl`/`drmData`/
   `ContentProtection`/BTS cifrado recusam com erro tipado, sem CDM ou licença.
+  Política em [ADR 0012](adr/0012-community-playback-drm-policy.md).
 - Caminho `OLD_AES` removido do produto (`decryption.rs`, chave e deps
   `aes`/`cbc`/`ctr` fora do workspace).
 - Decode FLAC/AAC-LC para PCM com Symphonia 0.6.1 e features mínimas.
@@ -67,6 +69,10 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC em claro, decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em macOS em 2026-10-30: 16/44, 96/24 e 192/24,
   primeiro som em 0,2–1,2 s, seek de 30 s, fallback exclusive → shared.
+- Smoke DASH FLAC em 2026-10-31: faixas `387665420` e `504953581`, 44.1/16,
+  54 segmentos, `licenseUrl` vazio, 10,6 s em shared por faixa. Saída shared,
+  sem DAC e sem prova de bit-perfect. Detalhes em
+  [specs/2026-10-31-playback-smoke-tests.md](specs/2026-10-31-playback-smoke-tests.md).
 
 ## Bloqueios
 

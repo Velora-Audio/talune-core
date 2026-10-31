@@ -18,11 +18,11 @@ o código vence: corrija o documento antes de continuar.
 
 | Área | Onde | Estado |
 | --- | --- | --- |
-| OAuth PKCE + refresh single-flight + cofre injetado | `talune-api/src/auth.rs`, `store.rs`, `secret.rs` | feito; app ainda precisa injetar store nativo |
+| OAuth PKCE + refresh single-flight + cofre injetado | `talune-api/src/auth.rs`, `store.rs`, `secret.rs` | feito; app ainda precisa injetar store nativo ([ADR 0011](adr/0011-community-auth-policy.md)) |
 | Sessão desktop (INTERNAL/PARTNER) | `desktop_session.rs` | feito |
 | v1 catálogo/playbackinfo | `v1.rs` | feito |
 | v2 search/track/manifest | `v2.rs` | feito |
-| BTS + DASH em claro | `manifest.rs`, `dash.rs` | feito; cifra/DRM recusa com erro tipado |
+| BTS + DASH em claro | `manifest.rs`, `dash.rs` | feito; cifra/DRM recusa com erro tipado ([ADR 0012](adr/0012-community-playback-drm-policy.md)) |
 | DASH/AAC-LC (`HIGH`) | `talune-playback/src/dash.rs` | feito; `LOW` HE-AAC fora |
 | DASH FLAC por segmento + ring PCM | `talune-playback/src/stream` | feito; `Streaming` opt-in |
 | Cache write-through `.part` | `talune-playback/src/cache.rs` | feito |
