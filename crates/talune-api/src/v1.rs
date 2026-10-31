@@ -480,6 +480,7 @@ impl V1Client {
             let value: Value = serde_json::from_str(&text).map_err(anyhow::Error::from)?;
             let info: PlaybackInfo = serde_json::from_value(value)
                 .map_err(|error| anyhow!("parse playbackinfo: {error}"))?;
+            info.ensure_clear()?;
             if info
                 .asset_presentation
                 .as_deref()
@@ -487,7 +488,6 @@ impl V1Client {
             {
                 return Err(PlaybackError::Preview);
             }
-            info.ensure_clear()?;
             return Ok(info);
         }
     }
