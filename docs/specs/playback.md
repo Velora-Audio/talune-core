@@ -120,7 +120,11 @@ recebe `PlaybackError::Encrypted`; um MPD com `ContentProtection` recebe
 - DASH FLAC: decode incremental por pacote em `PcmDecoder`; a thread de decode
   enche o ring PCM e o player puxa por `Source`.
 - BTS/cache hit: `decode_reader` decodifica o arquivo inteiro em memória
-  quando o caminho buffered é usado.
+  quando o caminho buffered é usado; é o caminho **sem trim**: quem precisa de
+  gapless usa `decode` (migra os MP4 trim) e `decode_reader_with_trim` explicitamente.
+- Retry retomado exige `Content-Range` com início igual aos bytes já obtidos;
+  desalinhado, o cliente descarta o buffer e falha típica em vez de anexar
+  bytes do lugar errado.
 - Saída: PCM little-endian empacotado, `S16`/`S32`.
 - S16, S32 e F32 do decoder são convertidos para o store bits definido, sem
   resample.

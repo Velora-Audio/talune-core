@@ -80,7 +80,22 @@ async fn fetch_audio(http: &reqwest::Client, url: &str, context: &'static str) -
                         return Err(last_error.expect("erro registrado"));
                     }
                 } else {
-                    if status != reqwest::StatusCode::PARTIAL_CONTENT && !bytes.is_empty() {
+                    if status == reqwest::StatusCode::PARTIAL_CONTENT && !bytes.is_empty() {
+                        match content_range_start(response.headers()) {
+                            Some(start) if start == bytes.len() as u64 => {}
+                            received => {
+                                let kept = bytes.len();
+                                bytes.clear();
+                                let received = received
+                                    .map(|value| value.to_string())
+                                    .unwrap_or_else(|| "ausente".to_string());
+                                return Err(anyhow!(
+                                    "{context}: Content-Range start {received} não casa com \
+                                     {kept} bytes já obtidos"
+                                ));
+                            }
+                        }
+                    } else if !bytes.is_empty() {
                         bytes.clear();
                     }
                     let mut progressed = false;
@@ -119,6 +134,14 @@ async fn fetch_audio(http: &reqwest::Client, url: &str, context: &'static str) -
 
 pub fn http_error(context: &'static str, error: reqwest::Error) -> anyhow::Error {
     anyhow::Error::new(error.without_url()).context(context)
+}
+
+fn content_range_start(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let value = headers.get(reqwest::header::CONTENT_RANGE)?;
+    let text = value.to_str().ok()?;
+    let rest = text.strip_prefix("bytes ")?;
+    let start = rest.split('-').next()?;
+    start.trim().parse().ok()
 }
 
 pub(crate) fn ensure_full_track(info: &PlaybackInfo) -> Result<()> {
@@ -208,6 +231,32 @@ mod tests {
         port
     }
 
+    fn mismatched_resume_server() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for index in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_ascii_lowercase();
+                if index == 0 {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nabcd",
+                    );
+                } else {
+                    assert!(request.contains("range: bytes=4-"), "{request}");
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-7/8\r\nContent-Length: 3\r\nConnection: close\r\n\r\nfgh",
+                    );
+                }
+            }
+        });
+        port
+    }
+
     fn assert_secret_absent(error: &anyhow::Error) {
         let top = error.to_string();
         assert!(!top.contains(SECRET), "{top}");
@@ -261,6 +310,19 @@ mod tests {
             .await
             .expect("download retomado");
         assert_eq!(bytes, b"abcdefgh");
+    }
+
+    #[tokio::test]
+    async fn buffered_download_rejects_a_mismatched_content_range() {
+        let url = format!("http://127.0.0.1:{}/audio", mismatched_resume_server());
+        let error = fetch_audio(crate::stream::http::client(), &url, "baixar áudio")
+            .await
+            .expect_err("resume desalinhado");
+        assert!(
+            error.to_string().contains("Content-Range start 5"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("4 bytes"), "{error}");
     }
 
     #[tokio::test]
