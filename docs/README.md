@@ -29,6 +29,7 @@
 - [Segurança](specs/security.md): ameaças, segredos e privacidade.
 - [Testes](specs/testing.md): cobertura e matriz manual.
 - [Buffer progressivo](specs/2026-10-31-progressive-buffer.md): alvo não implementado, critérios e testes.
+- [Licenças](specs/2026-10-31-license-audit.md): auditoria, exceção MPL-2.0 e plano de saída.
 - [TIDAL auth](specs/tidal/auth.md).
 - [TIDAL playback v1](specs/tidal/playback-v1.md).
 - [TIDAL playback v2](specs/tidal/playback-v2.md).
@@ -49,6 +50,8 @@
 - [ADR 0007](adr/0007-shared-player.md): player compartilhado no core.
 - [ADR 0013](adr/0013-he-aac-aac-trim-and-resumable-fetch.md): HE-AAC, trim
   de AAC e download retomável.
+- [ADR 0014](adr/0014-license-exceptions-and-exit.md): exceção MPL-2.0 e
+  plano de saída.
 
 ## Processo
 

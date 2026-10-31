@@ -44,6 +44,16 @@ Saída: mesma conta, mesma biblioteca e mesma fila em todas as plataformas.
 - Flatpak.
 - Bit-perfect condicional ao grafo, com indicador honesto.
 
+## Fase 6 — Saída de licenças MPL
+
+- Remover `option-ext`/`dirs` do grafo normal.
+- Trocar `symphonia` por decoder permissivo com paridade de FLAC, AAC-LC,
+  HE-AAC, trim e DASH.
+- Só remover a exceção do `THIRD-PARTY.md` quando o gate de licença estiver
+  verde e a suíte de áudio não regredir.
+
+Ver [ADR 0014](adr/0014-license-exceptions-and-exit.md).
+
 ## Fora do roadmap
 
 - MQA.

@@ -51,6 +51,9 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- Auditoria de licenças de produto: MPL-2.0 em `symphonia*` e `option-ext`
+  documentado como exceção com plano de saída; `r-efi` target-only e
+  Unicode-3.0 registrados.
 - `talune-api`: `store::{load,save,clear}_tokens_with(&dyn SecretStore)` para
   a plataforma injetar seu cofre; `default_store` segue só para CLI dev.
   `SecretStore` reexportado na raiz do crate.
