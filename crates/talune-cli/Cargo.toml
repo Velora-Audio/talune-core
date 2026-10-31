@@ -22,3 +22,4 @@ talune-playback = { path = "../talune-playback" }
 talune-protocol.workspace = true
 tokio.workspace = true
 url.workspace = true
+webbrowser.workspace = true

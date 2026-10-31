@@ -9,7 +9,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::distributions::Alphanumeric;
 use rand::Rng;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::future::Future;
@@ -28,23 +27,17 @@ const API_BASE: &str = "https://api.tidal.com/v1";
 const DEVICE_URL: &str = "https://auth.tidal.com/v1/oauth2/device_authorization";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
+mod device;
+#[cfg(test)]
+mod device_tests;
+#[cfg(test)]
+mod test_support;
+
+pub use device::{DeviceLogin, LoginCancel, LoginChallenge, LoginError, LoginFlow};
+
 pub trait TokenSource: Send + Sync {
     fn access_token(&self) -> String;
     fn refresh(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>>;
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeviceAuthorization {
-    device_code: String,
-    user_code: String,
-    verification_uri: String,
-    #[serde(default)]
-    verification_uri_complete: Option<String>,
-    #[serde(default)]
-    expires_in: Option<u64>,
-    #[serde(default)]
-    interval: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +68,7 @@ pub struct Auth {
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     endpoints: Endpoints,
     token_path: Option<PathBuf>,
+    polling: device::Polling,
 }
 
 impl Auth {
@@ -92,6 +86,7 @@ impl Auth {
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             endpoints: Endpoints::production(),
             token_path: None,
+            polling: device::Polling::production(),
         }
     }
 
@@ -104,6 +99,12 @@ impl Auth {
     #[cfg(test)]
     fn with_token_path(mut self, path: PathBuf) -> Self {
         self.token_path = Some(path);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_polling(mut self, polling: device::Polling) -> Self {
+        self.polling = polling;
         self
     }
 
@@ -402,73 +403,8 @@ impl Auth {
     }
 
     pub async fn login_device(&self) -> Result<StoredTokens> {
-        let mut form = vec![("client_id", self.config.client_id.clone())];
-        if !self.config.scopes.is_empty() {
-            form.push(("scope", self.config.scopes.clone()));
-        }
-        let mut request = self.http.post(&self.endpoints.device);
-        if let Some(secret) = &self.config.client_secret {
-            request = request.basic_auth(&self.config.client_id, Some(secret));
-        }
-        let response = request
-            .form(&form)
-            .send()
-            .await
-            .context("device authorization")?;
-        let status = response.status();
-        let text = response.text().await.context("ler device authorization")?;
-        if !status.is_success() {
-            return Err(anyhow!("device authorization {status}: {text}"));
-        }
-        let device: DeviceAuthorization =
-            serde_json::from_str(&text).context("parse device authorization")?;
-
-        println!(
-            "Autorize em {} com o código {}",
-            device.verification_uri, device.user_code
-        );
-        if let Some(complete) = &device.verification_uri_complete {
-            println!("Ou abra direto: {complete}");
-            let _ = webbrowser::open(complete);
-        } else {
-            let _ = webbrowser::open(&device.verification_uri);
-        }
-
-        let deadline =
-            tokio::time::Instant::now() + Duration::from_secs(device.expires_in.unwrap_or(300));
-        let mut interval = Duration::from_secs(device.interval.unwrap_or(5));
-        loop {
-            if tokio::time::Instant::now() >= deadline {
-                return Err(anyhow!("device code expirou"));
-            }
-            tokio::time::sleep(interval).await;
-            let mut form = vec![
-                ("grant_type", DEVICE_GRANT.to_string()),
-                ("device_code", device.device_code.clone()),
-            ];
-            let mut request = self.http.post(&self.endpoints.token);
-            match &self.config.client_secret {
-                Some(secret) => {
-                    request = request.basic_auth(&self.config.client_id, Some(secret));
-                }
-                None => form.push(("client_id", self.config.client_id.clone())),
-            }
-            let response = request.form(&form).send().await.context("device token")?;
-            let status = response.status();
-            let body = response.text().await.context("ler device token")?;
-            if status.is_success() {
-                let tokens = self.parse_token_text(&body)?;
-                return self.accept_tokens(tokens);
-            }
-            if body.contains("authorization_pending") {
-                continue;
-            }
-            if body.contains("slow_down") {
-                interval += Duration::from_secs(5);
-                continue;
-            }
-            return Err(anyhow!("device token {status}: {body}"));
-        }
+        let login = self.start_device_login().await?;
+        Ok(login.complete(&LoginCancel::new()).await?)
     }
 
     fn parse_token_text(&self, text: &str) -> Result<StoredTokens> {

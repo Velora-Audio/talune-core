@@ -2,7 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use talune_api::{Auth, Catalog, CatalogSource, Config, V1Client, V2Client};
+use talune_api::{Auth, Catalog, CatalogSource, Config, LoginCancel, StoredTokens, V1Client, V2Client};
 use talune_protocol::payloads::CatalogHomeParams;
 use url::Url;
 
@@ -253,7 +253,7 @@ async fn main() -> Result<()> {
         Command::Login { device, paste } => {
             let redirect = config.redirect_uri.clone();
             let tokens = if device {
-                auth.login_device().await?
+                login_device(&auth).await?
             } else if paste || !is_loopback(&redirect) {
                 auth.login_external(&redirect).await?
             } else {
@@ -1354,6 +1354,26 @@ async fn probe(url: &str) -> Result<()> {
         println!("magic: {:02x?}", &bytes[..4]);
     }
     Ok(())
+}
+
+async fn login_device(auth: &Auth) -> Result<StoredTokens> {
+    let login = auth.start_device_login().await?;
+    let challenge = login.challenge();
+    println!(
+        "Autorize em {} com o código {}",
+        challenge.verification_uri,
+        challenge.user_code.as_deref().unwrap_or_default()
+    );
+    match &challenge.verification_uri_complete {
+        Some(complete) => {
+            println!("Ou abra direto: {complete}");
+            let _ = webbrowser::open(complete);
+        }
+        None => {
+            let _ = webbrowser::open(&challenge.verification_uri);
+        }
+    }
+    Ok(login.complete(&LoginCancel::new()).await?)
 }
 
 fn is_loopback(uri: &str) -> bool {

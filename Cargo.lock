@@ -1642,6 +1642,7 @@ dependencies = [
  "talune-protocol",
  "tokio",
  "url",
+ "webbrowser",
 ]
 
 [[package]]
