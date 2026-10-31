@@ -91,3 +91,7 @@ Final: added Task 12 tests `seek_rebuilds_decoder_and_drops_wrong_frames`, `canc
 Final: tests: cargo fmt --all --check, cargo clippy --all-targets -- -D warnings, cargo test → 101 passed.
 Task 18b (API): complete (commits 1279dbb..dbb026a, docs 82051bd). `V1Client::with_base_url`; playback_info 429 retry with Retry-After cap 10 s; CredentialRevoked → `SourceError::Network("unauthorized")`; 404 carries the segment index; cargo test → 116 passed.
 Task 18b (API) round 1: complete (commits b8bebbd..0305116, docs 7eee374). `with_base_url` validates scheme/host/userinfo/query/fragment and returns Result; `new` uses API_BASE directly; dead fallback removed; no sleep after final segment 429; spec error matrix corrected; cargo test → 122 passed.
+Task 23: partial — shared validado no Windows em 2026-10-30; exclusive/DAC bloqueado; default continua Buffered.
+Task 23: branches `feat/windows-token-source` (493a78c), `feat/windows-playback-config` (c75af40) e `test/windows-shared-validation` (106ce21); device Odyssey G5 shared; LOSSLESS 44,1/16 com primeiro som em 0,4 s (cache frio) e 0,3 s (quente); seek 30 s ok; stop e next durante a abertura ok; sem TALUNE_STREAM o default Buffered abriu em 1,2 s. Evidência em `talune-windows/docs/specs/streaming-windows-test.md`.
+Task 23: não medido — gapless (~11 min de fila), corte de rede de 10 s, exclusive, DAC, bit-perfect.
+Task 23: validação automática no engine — fmt, clippy `-D warnings`, cargo test e build release verdes.
