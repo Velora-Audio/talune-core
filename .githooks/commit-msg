@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+file=${1:?commit message file ausente}
+first=$(sed -n '1p' "$file")
+case "$first" in
+  Merge\ *|Revert\ *|fixup!\ *|squash!\ *) exit 0 ;;
+esac
+if ! printf '%s\n' "$first" | grep -Eq '^(feat|fix|docs|test|refactor|chore|ci|build|perf)(\([A-Za-z0-9._-]+\))?: .+'; then
+  echo "❌ Commit message fora do padrão Conventional Commits."
+  echo "Exemplo: feat(scope): descrição"
+  exit 1
+fi

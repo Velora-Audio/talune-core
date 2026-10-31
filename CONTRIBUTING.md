@@ -33,3 +33,12 @@ cargo build --release -p talune-cli
 - Um revisor lê o diff e a spec.
 - CI precisa estar verde.
 - Tag `vX.Y.Z` só depois do merge.
+
+## Git e branches
+
+- Não commite nem faça push direto na `main`.
+- Use branch curta: `feat/...`, `fix/...`, `docs/...`, `test/...`, `refactor/...`, `chore/...`, `ci/...`, `build/...`, `perf/...`, `hotfix/...`, `release/...`, `audit/...` ou `integration/...`.
+- Instale os hooks: `./scripts/install-git-hooks.sh` ou `.\scripts\install-git-hooks.ps1`.
+- Hooks validam branch, Conventional Commits e whitespace.
+- Não use `--no-verify`.
+- Abra PR; o CI e o review são o gate final.

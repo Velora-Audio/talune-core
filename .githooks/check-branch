@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+branch=$(git branch --show-current 2>/dev/null || true)
+if [ -z "$branch" ]; then
+  echo "❌ HEAD destacado; crie uma branch antes de commitar."
+  exit 1
+fi
+case "$branch" in
+  main|master|develop)
+    echo "❌ Commit/push direto em $branch não é permitido."
+    echo "Crie uma branch: feat/..., fix/..., docs/..., chore/..."
+    exit 1
+    ;;
+esac
+case "$branch" in
+  feat/*|fix/*|docs/*|test/*|refactor/*|chore/*|ci/*|build/*|perf/*|hotfix/*|release/*|audit/*|integration/*) ;;
+  *)
+    echo "❌ Branch inválida: $branch"
+    echo "Use: feat/, fix/, docs/, test/, refactor/, chore/, ci/, build/, perf/, hotfix/, release/, audit/ ou integration/"
+    exit 1
+    ;;
+esac

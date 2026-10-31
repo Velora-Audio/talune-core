@@ -122,3 +122,12 @@ os comandos Unix nativos no PowerShell: `ls`, `cat`, `grep`, `find`, `xargs`,
 Se um alias do PowerShell interceptar, chame `ls.exe`/`grep.exe` ou remova o
 alias. `NUL` substitui `/dev/null`. O escape do PowerShell é crase, não `\`.
 `dir`, `more`, `expand`, `kill`, `timeout` e `whoami` não são fornecidos.
+
+## Git e branches
+
+- `main` é protegida por convenção: não commite nem faça push direto nela.
+- Crie branch curta: `feat/...`, `fix/...`, `docs/...`, `test/...`, `refactor/...`, `chore/...`, `ci/...`, `build/...`, `perf/...`, `hotfix/...`, `release/...`, `audit/...` ou `integration/...`.
+- Instale os hooks locais com `./scripts/install-git-hooks.sh` (macOS/Linux) ou `.\scripts\install-git-hooks.ps1` (Windows).
+- Os hooks bloqueiam commit/push em `main`/`develop`, validam Conventional Commits e checam whitespace.
+- Não use `--no-verify`. Se o hook falhar, corrija a causa.
+- Mudança entra por PR; o CI é o gate final. O plano gratuito do GitHub não oferece branch protection em repo privado, então o hook local é a primeira barreira e o CI é a segunda.
