@@ -36,7 +36,7 @@ O que já roda hoje (Windows, CLI Rust):
 - login OAuth PKCE com app de desenvolvedor (preview 30 s) e caminho legado
   experimental com sessão do desktop oficial (FLAC full);
 - busca, faixa e playbackinfo v1; v2 search/track/manifest;
-- download + descriptografia OLD_AES + decode FLAC + WASAPI exclusive;
+- download em claro (BTS/DASH) + decode FLAC + WASAPI exclusive;
 - fila com prefetch da próxima faixa;
 - seletor de dispositivo por friendly name.
 
@@ -68,7 +68,7 @@ visível. (Fora do horizonte atual.)
 | Sessão legado experimental (desktop oficial) | implementado (CLI) |
 | Busca v1/v2 | implementado (CLI) |
 | Playbackinfo + manifest BTS | implementado |
-| FLAC + OLD_AES + decode | implementado |
+| FLAC em claro + decode | implementado |
 | WASAPI exclusive | implementado |
 | Seletor de dispositivo | implementado (CLI) |
 | Fila com prefetch | implementado (CLI) |
@@ -84,7 +84,7 @@ Android/iOS/TV.
 
 | Modo | Fonte | DRM | Bit-perfect | Estado |
 | --- | --- | --- | --- | --- |
-| Legado experimental | API v1 + sessão do desktop oficial | OLD_AES (transporte) | sim | implementado |
+| Legado experimental | API v1 + sessão do desktop oficial | nenhum; BTS/DASH em claro | sim | implementado |
 | Developer app | API v2 oficial | nenhum (preview 30 s) | n/a | implementado, só preview |
 | Official SDK | SDK TIDAL Android/iOS | Widevine/FairPlay | não | não aplicável ao desktop |
 
@@ -115,8 +115,8 @@ tier que apps third-party não têm hoje.
 - **Bit-perfect**: bits do arquivo chegam ao DAC sem resample, mixagem ou DSP.
 - **BTS**: manifest de playback do TIDAL (JSON em base64).
 - **WASAPI exclusive**: modo de saída direta do Windows, sem mixagem.
-- **OLD_AES**: criptografia de transporte legada do TIDAL, com chave derivada
-  do `keyId`.
+- **DRM**: conteúdo com `licenseUrl`/`drmData`/`ContentProtection`; o Talune
+  recusa, não busca licença.
 - **Access tier**: nível de acesso do app no TIDAL (`THIRD_PARTY`,
   `INTERNAL`, `PARTNER`).
 - **Legacy v1**: API não documentada usada por clientes antigos.

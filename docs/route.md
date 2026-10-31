@@ -22,7 +22,7 @@ o código vence: corrija o documento antes de continuar.
 | Sessão desktop (INTERNAL/PARTNER) | `desktop_session.rs` | feito |
 | v1 catálogo/playbackinfo | `v1.rs` | feito |
 | v2 search/track/manifest | `v2.rs` | feito |
-| BTS + OLD_AES | `manifest.rs`, `decryption.rs` | feito |
+| BTS + DASH em claro | `manifest.rs`, `dash.rs` | feito; cifra/DRM recusa com erro tipado |
 | DASH/AAC-LC (`HIGH`) | `talune-playback/src/dash.rs` | feito; `LOW` HE-AAC fora |
 | DASH FLAC por segmento + ring PCM | `talune-playback/src/stream` | feito; `Streaming` opt-in |
 | Cache write-through `.part` | `talune-playback/src/cache.rs` | feito |
@@ -111,6 +111,8 @@ cargo build --release -p talune-cli
 - Produto proprietário (ADR 0004).
 - O caminho legado viola os Termos de Uso da TIDAL (ADR 0002); não distribuir.
 - `genre` está fora de escopo.
+- Conteúdo com `licenseUrl`/`drmData`/`ContentProtection`/BTS cifrado recusa
+  com erro tipado; sem licença, CDM, chave ou opt-in.
 - Selo = `providers` do v2 (distribuidora/gravadora).
 - Bit-perfect = formato negociado == formato decodificado; sem conversão.
 - Sorteio sempre com seed determinístico; nada de `ORDER BY RANDOM()`.

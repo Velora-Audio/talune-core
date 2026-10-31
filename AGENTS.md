@@ -53,8 +53,8 @@ Antes de finalizar, os três primeiros precisam estar verdes.
    entram no Git. Nunca imprimir access token, refresh token, JWT, URL assinada
    ou client secret.
 2. Nenhum bypass de Widevine, PlayReady ou FairPlay.
-3. `OLD_AES` só no modo legado experimental: opt-in, sessão própria, sem
-   redistribuição. Não espalhar o caminho por outros módulos.
+3. `OLD_AES` foi removido do produto. Manifesto cifrado ou protegido recusa
+   com erro tipado; sem chave, decifra, CDM ou opt-in.
 4. Nenhum comentário novo em código, salvo protocolo complexo e pedido
    explícito. Código se explica por nomes.
 5. Spec antes de código. Mudança de comportamento atualiza a spec afetada,
@@ -94,7 +94,7 @@ Pare e pergunte antes de:
 
 - tocar em `.env`, `tokens.json`, `Cargo.toml`/lock ou histórico do Git;
 - introduzir constante de credencial no código;
-- implementar decryption fora de `talune-api/src/decryption.rs`;
+- implementar decryption de áudio ou reativar `OLD_AES`;
 - mudar redirect URI, scopes ou fluxo `OLD_AES`;
 - usar `unwrap()`/`panic!` em caminho de produção;
 - mover código entre repos sem atualizar dependências e CI;

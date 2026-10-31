@@ -79,8 +79,8 @@ tags conhecidos.
 
 - Nenhum token, JWT ou URL assinada em commit, log ou fixture.
 - Nenhum bypass de Widevine, PlayReady ou FairPlay.
-- `OLD_AES` existe apenas no modo legado experimental, opt-in e sem
-  redistribuição.
+- `OLD_AES` foi removido; BTS/DASH só tocam em claro. Conteúdo protegido recusa
+  com erro tipado, sem licença, CDM ou chave.
 - Código GPL/AGPL não entra no binário.
 
 ## Como testar playback

@@ -8,11 +8,14 @@ Testes existentes (rodam via `cargo test`):
 
 | Teste | Arquivo | Cobre |
 | --- | --- | --- |
-| `decodes_bts_manifest` | `crates/talune-api/src/manifest_tests.rs` | BTS sem cripto: parse, `encrypted() == false`, urls |
+| `decodes_bts_manifest` | `crates/talune-api/src/manifest_tests.rs` | BTS claro: parse, `encrypted() == false`, urls |
 | `detects_encryption_key` | idem | BTS com `encryptionKey`: `encrypted() == true` |
-| `master_key_decodes` | `crates/talune-api/src/decryption.rs` | master key base64 → 32 bytes |
-| `derives_key_and_nonce_from_generated_token` | idem | keyId sintético → key + nonce corretos |
-| `ctr_round_trip` | idem | AES-128-CTR ida e volta |
+| `rejects_license_url_and_drm_data` | idem | `licenseUrl`/`drmData` → `DrmUnavailable` |
+| `encrypted_bts_is_refused_without_a_legacy_path` | idem | `keyId`/`OLD_AES`/`AES` → `Encrypted` |
+| `playback_info_rejects_a_drm_license` | `crates/talune-api/src/v1.rs` | playbackinfo DRM recusa sem retry |
+| `rejects_content_protection` | `crates/talune-playback/src/dash.rs` | MPD protegido → `DrmUnavailable` |
+| `legacy_flag_is_refused` | `crates/talune-playback/src/resolver.rs` | `legacy=true` → `Encrypted` |
+| `drm_refusal_does_not_walk_the_quality_ladder` | idem | DRM não tenta outro tier |
 | `decodes_flac_fixture` | `crates/talune-playback/tests/decode.rs` | FLAC 16/44.1, hash PCM |
 
 CI (`.github/workflows/ci.yml`): `cargo fmt --all --check`,
@@ -37,6 +40,9 @@ ubuntu + windows.
 - Token expirado → refresh → retry.
 - 401/6004 → erro claro.
 - `licenseUrl` presente → recusa.
+- `drmData` presente → recusa.
+- BTS com `keyId`/`encryptionType != NONE` → recusa.
+- MPD com `ContentProtection` → recusa.
 
 ## 4. Áudio Windows (manual, device real)
 
@@ -101,15 +107,14 @@ Expectativa para `11343638`:
 | --- | --- |
 | `LOW` | DASH HE-AAC 44.1 kHz, ~97 kbps |
 | `HIGH` | DASH AAC-LC 44.1 kHz, ~322 kbps |
-| `LOSSLESS` | BTS FLAC 16/44.1, `OLD_AES`, decifra para `fLaC` |
-| `HI_RES_LOSSLESS` | BTS FLAC 24/96, `OLD_AES` |
+| `LOSSLESS` | BTS FLAC 16/44.1 em claro, magic `fLaC` |
+| `HI_RES_LOSSLESS` | BTS FLAC 24/96 em claro; cifra/DRM recusa |
 
 Comandos:
 
 ```powershell
 .\target\release\talune.exe search "bob dylan" --limit 5
 .\target\release\talune.exe playback 11343638 --quality LOSSLESS
-.\target\release\talune.exe decrypt-probe 11343638 --quality HI_RES_LOSSLESS
 .\target\release\talune.exe play 11343638 --seconds 10 --device "<DAC>"
 ```
 

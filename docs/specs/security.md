@@ -23,14 +23,15 @@ segue em disco até o DPAPI |
 | URL assinada vazada | médio | CLI não imprime query string |
 | MITM | alto | TLS via rustls em todas as chamadas |
 | Token de terceiros vazar | crítico | nada de client id/secret de terceiros no repo |
-| DRM bypass | crítico | proibido no código |
+| DRM bypass | crítico | `licenseUrl`/`drmData`/`ContentProtection`/BTS cifrado recusam com erro tipado; sem CDM, licença ou chave |
 
 ## 3. Regras
 
 1. Nenhum segredo hardcoded.
 2. Nenhum token em log, crash report ou telemetria.
 3. Nenhuma URL de áudio completa em log.
-4. Nenhum bypass de Widevine/FairPlay.
+4. Nenhum bypass de Widevine/FairPlay/PlayReady e nenhuma busca de licença,
+   CDM ou chave.
 5. Nenhum client id/secret de terceiros no repositório (inclusive o client
    interno do desktop: referir-se a ele genericamente).
 6. Dependências com licença compatível (workspace proprietário; GPL/AGPL
@@ -43,7 +44,7 @@ segue em disco até o DPAPI |
 | --- | --- | --- |
 | Tokens | `SecretStore` da plataforma (Keychain no macOS; arquivo `0600` fora
 dele, só para CLI dev), com migração única do `tokens.json` legado | DPAPI/Credential Manager no Windows (dono: `talune-windows`) antes do MVP gráfico |
-| FLAC decifrado | `%LOCALAPPDATA%\Talune\<id>.flac`, sem expiração | LRU + limpeza ao fechar |
+| FLAC em claro | `%LOCALAPPDATA%\Talune\<id>.flac`, sem expiração | LRU + limpeza ao fechar; builds antigas podem ter cache derivado de OLD_AES, limpar ao migrar |
 | Secret dev | `.env` local, fora do Git | backend de login no app distribuído |
 
 O `FileStore` fora do macOS é texto em disco com `0600`: aceitável só
@@ -91,6 +92,6 @@ O usuário é responsável pela própria conta e pelo uso do software.
 ## 9. Pendências de hardening
 
 - Migrar tokens para DPAPI.
-- Timeout no download do caminho de áudio (`prepare`, `decrypt-probe`).
+- Timeout no download do caminho de áudio (`prepare`).
 - Limite/limpeza do cache FLAC plaintext.
 - Secret scan no CI.

@@ -16,8 +16,10 @@ Levantamento de 24 clientes em `labs/refs` e dos artefatos oficiais em
 | `client_credentials` | 4, nenhum para playback |
 
 O app oficial Android usa `auth.tidal.com/v1/oauth2/token` com o próprio
-client id e suporta device authorization no SDK. O desktop usa cliente interno
-e entrega FLAC `OLD_AES`; o Android usa Media3/MediaDrm para CENC.
+client id e suporta device authorization no SDK. O desktop usava cliente interno
+e FLAC `OLD_AES`; esse caminho foi removido pelo
+[ADR 0012](0012-community-playback-drm-policy.md). O Android usa
+Media3/MediaDrm para CENC.
 
 Constatado em teste: o cliente de device não recebe o escopo `playback`, então
 `playbackinfo` responde `403 subStatus 11004`. O cliente mobile entrega

@@ -7,8 +7,8 @@ Barra de qualidade obrigatória. Vale para humano e agente.
 - Windows desktop primeiro.
 - Legacy v1 + FLAC no MVP.
 - Sem MQA, sem Atmos, sem bypass de Widevine/FairPlay.
-- OLD_AES só no modo legado experimental, com sessão própria, feature flag e
-  sem redistribuição (ADR 0002).
+- OLD_AES removido; manifesto cifrado ou DRM recusa com erro tipado, sem
+  chave, CDM ou opt-in.
 - Bit-perfect precisa ser verificável, não marketing.
 
 ## Código
