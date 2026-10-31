@@ -316,19 +316,21 @@ Fatos, sem login real:
   seção 3): em nenhum dos refs o client de device recebe escopo de playback; o
   token serve catálogo e preview, e o playback v1 responde `401`/`6004` ou
   preview de 30 s.
-- O `device_authorization` do código usa `config.client_id`
-  (`DEFAULT_CLIENT_ID` `6BDSRdpK9hqEBTgU`, o client Android do PKCE) e
-  `config.scopes` (`r_usr w_usr`). `docs/specs/auth.md` seção 2.3 descreve um
-  "cliente de device" com `w_sub`. Doc e código divergem.
-- O comportamento documentado do TidalFast é usar um client próprio de device
-  (`fX2JxdmntZWK0ixT`) com `r_usr w_usr w_sub`. Isso foi lido só como
-  comportamento; nada foi copiado.
-- Não foi possível provar, sem credencial real, se o client Android aceita
-  `device_authorization` nem qual tier o token resultante recebe.
+- O `device_authorization` do código usa `config.client_id` (o client Android
+  público, o mesmo do PKCE) e `config.scopes`. `docs/specs/auth.md` seção 2.3
+  descreve um "cliente de device" com `w_sub`. Doc e código divergem.
+- O comportamento documentado de client de terceiro é usar um client próprio de
+  device. Isso foi lido só como comportamento; nada foi copiado.
+- Não foi possível provar, sem credencial real, se o client Android público
+  aceita `device_authorization` nem qual tier o token resultante recebe.
 
-Conclusão para o projeto: o device flow do v1.5 é o único login que funciona em
-TV e em plataformas sem navegador embutido, mas **não está provado que ele
-produza sessão com playback**. O fluxo PKCE com colagem é o que produz.
+Conclusão para o projeto (C-01, em aberto): até prova real com credencial,
+device é catálogo/TV; `external` (PKCE) é o candidato a login de playback. O
+protocolo v1.5 trata device como login universal, mas o core documenta PKCE como
+caminho de playback e os refs limitam device a catálogo/TV. Nada muda no
+protocolo e nada de `external` é implementado aqui; a decisão segue em aberto
+no item 2 abaixo. O device flow do v1.5 segue como único login viável em TV e
+em plataformas sem navegador embutido.
 
 ### 9.3 Pendência do refresh
 
@@ -364,7 +366,7 @@ ao engine para criar `Auth::new(config, cofre)` e remover a segunda gravação.
    e `device_scopes` opcionais em `Config`, com default igual ao atual, para
    trocar o client de device sem mexer no PKCE. Só decidir o default depois de
    testar com credencial real; hoje usa o client Android, o mesmo do PKCE.
-2. **Qual fluxo o app Windows oferece primeiro.** Recomendação: implementar
+2. **Qual fluxo o app oferece primeiro (C-01).** Até prova real, device é catálogo/TV; `external` (PKCE com redirect tratado pelo cliente) é o candidato a login de playback. Recomendação: implementar
    `LoginFlow::External` (PKCE com redirect tratado pelo cliente) antes de
    vender o login como caminho de playback; manter `Device` para TV e para
    catálogo.
