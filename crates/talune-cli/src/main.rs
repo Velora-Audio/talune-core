@@ -122,11 +122,6 @@ enum Command {
     V2Probe {
         id: i64,
     },
-    DecryptProbe {
-        id: i64,
-        #[arg(short, long, default_value = "LOSSLESS")]
-        quality: String,
-    },
     Play {
         id: i64,
         #[arg(short, long, default_value = "LOSSLESS")]
@@ -795,38 +790,6 @@ async fn main() -> Result<()> {
             };
             let response = daemon_request(&method, params).await?;
             println!("{}", serde_json::to_string_pretty(&response)?);
-        }
-        Command::DecryptProbe { id, quality } => {
-            let tokens = auth.valid_tokens().await?;
-            let client = V1Client::new(tokens.access_token, config.country.clone());
-            let info = client.playback_info(id, &quality).await?;
-            print_playback(&info)?;
-            let bts = info.bts()?;
-            let token = bts.security_token().context("manifest sem keyId")?;
-            let key = talune_api::decryption::derive_old_aes_key(token)?;
-            let url = bts.urls.first().context("manifest sem URL")?;
-            let response = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-                .get(url)
-                .header("Range", "bytes=0-4095")
-                .send()
-                .await?;
-            let bytes = response.bytes().await?;
-            let plain = talune_api::decryption::decrypt_with_key(&key, &bytes);
-            if plain.len() < 4 {
-                anyhow::bail!("resposta curta: {} bytes", plain.len());
-            }
-            println!(
-                "encrypted={} decrypted_magic={:02x?}",
-                bts.encrypted(),
-                &plain[..4]
-            );
-            if &plain[..4] == b"fLaC" {
-                println!("decrypt ok: FLAC");
-            }
         }
     }
 

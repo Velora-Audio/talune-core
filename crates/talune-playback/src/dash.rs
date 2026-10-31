@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Result};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
+use talune_api::PlaybackError;
 
 pub const MAX_SEGMENTS: usize = 10_000;
 
@@ -153,7 +154,7 @@ impl DashManifest {
         }
 
         if protected {
-            return Err(anyhow!("MPD protegido por ContentProtection"));
+            return Err(anyhow::Error::new(PlaybackError::DrmUnavailable));
         }
 
         let mut representation = representations
@@ -604,7 +605,11 @@ mod tests {
     #[test]
     fn rejects_content_protection() {
         let xml = r#"<MPD><Period><AdaptationSet><ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/><Representation><SegmentTemplate initialization="i" media="$Number$"><SegmentTimeline><S d="1"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#;
-        assert!(DashManifest::parse(xml).is_err());
+        let error = DashManifest::parse(xml).expect_err("ContentProtection deve recusar");
+        assert!(matches!(
+            error.downcast_ref::<talune_api::PlaybackError>(),
+            Some(talune_api::PlaybackError::DrmUnavailable)
+        ));
     }
 
     #[test]

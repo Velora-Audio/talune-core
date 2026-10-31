@@ -23,7 +23,6 @@ fn main() -> Result<()> {
     let mut drain = false;
     let mut seek = None;
     let mut dump_dir: Option<PathBuf> = None;
-    let mut legacy = false;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--probe-only" => probe_only = true,
@@ -35,7 +34,6 @@ fn main() -> Result<()> {
                     .ok_or_else(|| anyhow!("--seek exige segundos"))?;
                 seek = Some(value.parse::<f64>()?);
             }
-            "--legacy" => legacy = true,
             "--dump-fixtures" => {
                 let value = args
                     .next()
@@ -50,7 +48,7 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
     runtime.block_on(run(
-        track_id, &quality, probe_only, dump_dir, legacy, stream, seek, drain,
+        track_id, &quality, probe_only, dump_dir, stream, seek, drain,
     ))
 }
 
@@ -60,7 +58,6 @@ async fn run(
     quality: &str,
     probe_only: bool,
     dump_dir: Option<PathBuf>,
-    legacy: bool,
     stream: bool,
     seek: Option<f64>,
     drain: bool,
@@ -74,11 +71,11 @@ async fn run(
         .build()
         .map_err(|error| talune_playback::http_error("criar cliente http", error))?;
 
-    println!("track={track_id} quality={quality} probe_only={probe_only} legacy={legacy}");
+    println!("track={track_id} quality={quality} probe_only={probe_only}");
     let started = Instant::now();
 
     if stream {
-        let mut source = StreamSource::open(client.clone(), track_id, quality, legacy).await?;
+        let mut source = StreamSource::open(client.clone(), track_id, quality, false).await?;
         let open_ms = started.elapsed().as_secs_f64() * 1000.0;
         if let Some(seconds) = seek {
             let target = (seconds.max(0.0) * f64::from(source.format().sample_rate)) as u64;
@@ -170,7 +167,7 @@ async fn run(
         )
         .await?;
     } else {
-        bench_bts(&http, &info, info_ms, probe_only, legacy, started).await?;
+        bench_bts(&http, &info, info_ms, probe_only, started).await?;
     }
 
     println!("total_ms={:.1}", started.elapsed().as_secs_f64() * 1000.0);
@@ -332,10 +329,10 @@ async fn bench_bts(
     info: &PlaybackInfo,
     info_ms: f64,
     probe_only: bool,
-    legacy: bool,
     started: Instant,
 ) -> Result<()> {
     let bts = info.bts()?;
+    bts.ensure_clear()?;
     let url = bts.urls.first().ok_or_else(|| anyhow!("BTS sem URL"))?;
     println!(
         "bts mime={} codecs={} encrypted={} urls={}",
@@ -359,22 +356,8 @@ async fn bench_bts(
         return Ok(());
     }
     let download_started = Instant::now();
-    let encrypted = fetch(http, url, None).await?;
+    let plain = fetch(http, url, None).await?;
     let download_ms = download_started.elapsed().as_secs_f64() * 1000.0;
-    let plain = match (bts.security_token(), legacy) {
-        (Some(token), true) => {
-            let key = talune_api::decryption::derive_old_aes_key(token)?;
-            talune_api::decryption::decrypt_with_key(&key, &encrypted)
-        }
-        (Some(_), false) => {
-            println!(
-                "download ms={download_ms:.1} bytes={} encrypted=skip",
-                encrypted.len()
-            );
-            return Ok(());
-        }
-        (None, _) => encrypted,
-    };
     let mib = plain.len() as f64 / (1024.0 * 1024.0);
     println!(
         "download ms={download_ms:.1} bytes={} mib={mib:.1} download_mib_s={:.2}",

@@ -1,7 +1,6 @@
 pub mod auth;
 pub mod config;
 pub mod credential;
-pub mod decryption;
 pub mod desktop_session;
 pub mod manifest;
 pub mod quality;
