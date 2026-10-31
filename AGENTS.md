@@ -93,7 +93,7 @@ debug ou release.
 Os clientes são pareados por form factor: `talune-windows` ↔ `talune-apple/macos`
 e `talune-android` ↔ `talune-apple/ios`.
 
-- Regra que seria idêntica nos dois clientes do par mora aqui, não no app:
+- Regra que vale para dois ou mais dos quatro clientes mora aqui, não no app:
   catálogo, auth, fila, decode e playback.
 - O app só encena o estado que vem pelo contrato; texto, layout e atalho ficam
   no app.
@@ -101,6 +101,8 @@ e `talune-android` ↔ `talune-apple/ios`.
   Android), mas o comportamento não.
 - Feature que muda comportamento entra na spec e nos testes deste repo antes de
   chegar a qualquer cliente.
+- Só fica no app o que depende de janela, device, permissão de sistema ou ciclo
+  de vida da plataforma.
 
 ## 9. Condições de parada
 
