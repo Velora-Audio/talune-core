@@ -7,6 +7,10 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Added
+
+- Catálogo v1.6 no core (`talune-api/src/catalog.rs`): `catalog.home`, `catalog.artist`, `catalog.album`, `catalog.playlist` e `catalog.more` com tipos do protocolo, sessão primeiro e `client_credentials` em memória só com `client_secret`, `guest_available()`, mapeamento v1/v2, dedupe, álbuns do mais novo para o mais antigo, `image_id` opaco + `ImageTemplate`, cursor opaco, erros `unauthorized`/`not_found`/`rate_limited`/`internal`, teto de 8 s e CLI `talune catalog-home`. Home real via `pages/home` (v1 200); v2 `HOME_FREE`/`HOME_STATIC` documentado como fallback (200 sem itens inline). Spec em `docs/specs/2026-10-31-catalog-guest.md`.
+
 ### Changed
 
 - Core compila contra `talune-protocol` 0.2.0 (v1.4): `StatusSnapshot.seq`

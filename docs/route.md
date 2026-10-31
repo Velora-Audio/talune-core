@@ -46,7 +46,8 @@ o código vence: corrija o documento antes de continuar.
 | Shared com fallback + valid bits + volume | `engine/src/win.rs`, `player.rs` | feito |
 | DAC por ID, retry, polling, pausa libera | `engine/src/win.rs`, `player.rs` | feito |
 | `taluned-win` named pipe + JSON Lines | `talune-windows/engine` | feito |
-| Contrato de mensagens | `talune-protocol` | v1.4 |
+| Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; engine/app pendentes ([spec](specs/2026-10-31-catalog-guest.md)) |
+| Contrato de mensagens | `talune-protocol` | v1.6 no protocolo; core consome 0.4.0 |
 
 ## 3. Não implementado
 
@@ -80,12 +81,13 @@ Pendente: criar `talune-ffi`, mover o transporte Unix/macOS e validar
 
 ## 5. Próximos passos
 
-1. Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
-2. Criar `talune-ffi` e gerar bindings Swift e Kotlin.
-3. Validar `StreamMode::Streaming` no `talune-windows/engine` em exclusive/DAC
+1. Engine rotear `catalog.*` e anunciar `catalog.browse`/`catalog.guest`; app desenhar home deslogada sobre a spec de catálogo.
+2. Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
+3. Criar `talune-ffi` e gerar bindings Swift e Kotlin.
+4. Validar `StreamMode::Streaming` no `talune-windows/engine` em exclusive/DAC
    (shared validado em 2026-10-30; default continua `Buffered`).
-4. Primeira tela Windows sobre `taluned-win`.
-5. Repos Apple e Android só quando houver fatia de UI.
+5. Primeira tela Windows sobre `taluned-win`.
+6. Repos Apple e Android só quando houver fatia de UI.
 
 ## 6. Comandos
 

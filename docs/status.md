@@ -56,8 +56,8 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 191 testes no core, incluindo 66 em `talune-api` (auth, cofre, refresh
-  single-flight, 429), 27 de integração do player com saída e resolver falsos
+- 205 testes no core, incluindo 82 em `talune-api` (auth, cofre, refresh
+  single-flight, 429, catálogo v1.6 sem rede), 27 de integração do player com saída e resolver falsos
   e 14 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
   `taluned-win`.
@@ -67,8 +67,9 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - CLI `talune` como cliente de desenvolvimento.
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
-- Core consome `talune-protocol` v1.4 (0.2.0) por path; `StatusSnapshot.seq`
+- Core consome `talune-protocol` v1.6 (0.4.0) por path; `StatusSnapshot.seq`
   opcional é preservado e o player segue emitindo eventos sem sequência local.
+- Catálogo v1.6 no core: `catalog.home` real via `pages/home` (v1 200, 3 seções em 2026-10-31); `artist`/`album`/`playlist`/`more`, `guest_available()`, cursor opaco e CLI `catalog-home`. Detalhes em [specs/2026-10-31-catalog-guest.md](specs/2026-10-31-catalog-guest.md). Engine/app pendentes.
 - Contrato `talune-protocol` v1.4 (aditivo) integrado e publicado em
   `origin/main` em 2026-10-31; tag pendente de review.
 
