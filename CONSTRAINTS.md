@@ -36,7 +36,7 @@ Barra de qualidade obrigatória. Vale para humano e agente.
 
 ## UI
 
-- Guidelines TIDAL: Nationale, preto, branco, ciano.
+- Guidelines TIDAL: Geist, preto, branco, ciano.
 - Foco visível em teclado/TV.
 - Contraste mínimo 4.5:1.
 - Movimento 150–300 ms; respeitar reduced motion.
