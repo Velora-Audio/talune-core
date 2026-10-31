@@ -1,3 +1,4 @@
+use crate::secret::SecretStore;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -39,7 +40,10 @@ pub fn token_path() -> Result<PathBuf> {
 const ACCOUNT: &str = "tokens";
 
 pub fn load_tokens() -> Result<Option<StoredTokens>> {
-    let store = crate::secret::default_store();
+    load_tokens_with(&*crate::secret::default_store())
+}
+
+pub fn load_tokens_with(store: &dyn SecretStore) -> Result<Option<StoredTokens>> {
     if let Some(raw) = store.load(ACCOUNT)? {
         if let Ok(tokens) = serde_json::from_str::<StoredTokens>(&raw) {
             return Ok(Some(tokens));
@@ -58,8 +62,11 @@ pub fn load_tokens() -> Result<Option<StoredTokens>> {
 }
 
 pub fn save_tokens(tokens: &StoredTokens) -> Result<()> {
+    save_tokens_with(&*crate::secret::default_store(), tokens)
+}
+
+pub fn save_tokens_with(store: &dyn SecretStore, tokens: &StoredTokens) -> Result<()> {
     let raw = serde_json::to_string(tokens)?;
-    let store = crate::secret::default_store();
     store.save(ACCOUNT, &raw)?;
     let path = token_path()?;
     if path.exists() {
@@ -69,7 +76,11 @@ pub fn save_tokens(tokens: &StoredTokens) -> Result<()> {
 }
 
 pub fn clear_tokens() -> Result<()> {
-    crate::secret::default_store().clear(ACCOUNT)?;
+    clear_tokens_with(&*crate::secret::default_store())
+}
+
+pub fn clear_tokens_with(store: &dyn SecretStore) -> Result<()> {
+    store.clear(ACCOUNT)?;
     let path = token_path()?;
     if path.exists() {
         fs::remove_file(path).context("remover tokens")?;
@@ -84,4 +95,59 @@ pub struct TokenResponse {
     pub expires_in: Option<u64>,
     pub token_type: Option<String>,
     pub scope: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    struct MemoryStore {
+        values: Mutex<HashMap<String, String>>,
+    }
+
+    impl SecretStore for MemoryStore {
+        fn load(&self, account: &str) -> Result<Option<String>> {
+            Ok(self.values.lock().unwrap().get(account).cloned())
+        }
+
+        fn save(&self, account: &str, value: &str) -> Result<()> {
+            self.values
+                .lock()
+                .unwrap()
+                .insert(account.to_string(), value.to_string());
+            Ok(())
+        }
+
+        fn clear(&self, account: &str) -> Result<()> {
+            self.values.lock().unwrap().remove(account);
+            Ok(())
+        }
+    }
+
+    fn sample() -> StoredTokens {
+        StoredTokens {
+            access_token: "access".to_string(),
+            refresh_token: Some("refresh".to_string()),
+            expires_at: now_secs() + 3600,
+            token_type: "Bearer".to_string(),
+            scope: None,
+            client_id: "client".to_string(),
+        }
+    }
+
+    #[test]
+    fn injected_store_round_trips_without_default_store() {
+        let store = MemoryStore {
+            values: Mutex::new(HashMap::new()),
+        };
+        let tokens = sample();
+        save_tokens_with(&store, &tokens).unwrap();
+        let loaded = load_tokens_with(&store).unwrap().expect("tokens");
+        assert_eq!(loaded.access_token, tokens.access_token);
+        assert_eq!(loaded.refresh_token, tokens.refresh_token);
+        clear_tokens_with(&store).unwrap();
+        assert!(load_tokens_with(&store).unwrap().is_none());
+    }
 }

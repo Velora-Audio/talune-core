@@ -19,6 +19,7 @@ pub use credential::{Candidates, Credential, Flow};
 pub use manifest::{BtsManifest, PlaybackInfo};
 pub use quality::{from_playback_info, parse_quality, Ceiling};
 pub use search::{EntityKind, SearchEntry, SearchResults, Suggestion};
+pub use secret::SecretStore;
 pub use store::StoredTokens;
 pub use v1::{MixSummary, PlaybackError, V1Client};
 pub use v2::V2Client;
