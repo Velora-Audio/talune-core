@@ -17,6 +17,12 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   iniciar CDM ou cair de tier para contornar proteção (ADR 0012).
 - BTS e DASH FLAC em claro seguem funcionando; cache, seek e streaming não
   mudam.
+- AAC passa por `rusty_aac` 2.0.1 quando há `AudioSpecificConfig`: HE-AAC v1/v2
+  com SBR/PS; fallback para Symphonia se o config for inválido.
+- Arquivo/cache MP4 aplica trim de AAC por `edts/elst` ou `iTunSMPB` antes de
+  entregar PCM; seek soma o priming.
+- Download por `Range` retoma do primeiro byte ausente após corpo interrompido,
+  5xx ou 429, com três tentativas.
 
 ### Removed
 

@@ -46,6 +46,8 @@
 - [ADR 0005](adr/0005-multi-repo.md): multi-repo e contrato versionado.
 - [ADR 0006](adr/0006-symphonia-0-6.md): Symphonia 0.6 e features mínimas.
 - [ADR 0007](adr/0007-shared-player.md): player compartilhado no core.
+- [ADR 0013](adr/0013-he-aac-aac-trim-and-resumable-fetch.md): HE-AAC, trim
+  de AAC e download retomável.
 
 ## Processo
 

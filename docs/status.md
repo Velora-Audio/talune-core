@@ -26,6 +26,12 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Caminho `OLD_AES` removido do produto (`decryption.rs`, chave e deps
   `aes`/`cbc`/`ctr` fora do workspace).
 - Decode FLAC/AAC-LC para PCM com Symphonia 0.6.1 e features mínimas.
+- HE-AAC v1/v2 com SBR/PS por `rusty_aac` 2.0.1, incluindo `LOW` em 44,1 kHz
+  quando o núcleo é 22,05 kHz; fallback para Symphonia se o config for inválido.
+- Trim de AAC por `edts/elst` e `iTunSMPB` em arquivo/cache, com correção de
+  seek e duração.
+- Download retomável por `Range` em falha de rede/corpo, 5xx e 429, com até
+  três tentativas e sem reenviar URL assinada no erro.
 - Regressão de decode medida: FLAC 16/24 com hash PCM estável; AAC-LC com
   diferença máxima de 1 LSB.
 - WASAPI shared/exclusive, seleção de dispositivo, retry e bit-perfect.
@@ -50,7 +56,7 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 182 testes no core, incluindo 66 em `talune-api` (auth, cofre, refresh
+- 191 testes no core, incluindo 66 em `talune-api` (auth, cofre, refresh
   single-flight, 429), 27 de integração do player com saída e resolver falsos
   e 14 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
@@ -83,7 +89,8 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - **Modo legado**: token expira em ~4 h e não tem refresh.
 - **Áudio**: DASH FLAC usa streaming por segmento; BTS legado ainda baixa a
   faixa inteira e não tem `Range`.
-- **HE-AAC**: `LOW` não tem SBR no Symphonia; não prometer áudio correto.
+- **HE-AAC**: suportado em arquivo/cache; no streaming DASH contínuo o trim
+  de AAC ainda não é aplicado.
 - **Plataforma**: CoreAudio validado em macOS; WASAPI shared validado com
   `StreamMode::Streaming`, exclusive ainda pendente. Sinks Android/Linux não
   existem.
@@ -93,7 +100,7 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 
 - Expor `talune-ffi`.
 - Fixtures de conformidade no CI.
-- Decisão sobre HE-AAC (`LOW`).
+- Aplicar trim de AAC no streaming DASH contínuo.
 - Cache com expiração por idade e criptografia; versionar procedência para
   ignorar cache criado por build com `OLD_AES`.
 - Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.

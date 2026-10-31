@@ -1,6 +1,7 @@
 # ADR 0006 — Symphonia 0.6 no decode portátil
 
-Status: aceito em 2026-10-28.
+Status: aceito em 2026-10-28. HE-AAC e trim de AAC foram ampliados pelo
+[ADR 0013](0013-he-aac-aac-trim-and-resumable-fetch.md).
 
 ## Contexto
 

@@ -26,8 +26,8 @@ o app oficial no uso diário, com biblioteca, busca, fila, letras, rádio, mixes
 | Sessão do desktop oficial (legado) | feito, experimental |
 | Catálogo v1/v2 | feito |
 | BTS + DASH em claro | feito; DRM/OLD_AES recusam |
-| DASH/AAC | parcial, download completo |
-| FLAC + AAC-LC + decode | feito, Symphonia 0.6.1, full-file |
+| DASH/AAC | parcial, download completo; AAC-LC/HE-AAC |
+| FLAC + AAC + decode | feito, Symphonia/rusty_aac, full-file |
 | WASAPI shared | feito |
 | WASAPI exclusive | feito, opt-in |
 | Bit-perfect com valid bits | feito |
@@ -203,7 +203,7 @@ daemon nem teste auditivo automatizado.
 - Sem UI.
 - macOS não compila e não foi validado.
 - Linux não existe.
-- HE-AAC/SBR não é decodificado; `LOW` não tem garantia de áudio correto.
+- Trim de AAC ainda não cobre o streaming DASH contínuo.
 - Token legado expira e viola ToS; não distribuir.
 - v2 oficial entrega preview de 30 s sem access tier.
 - DASH baixa todos os segmentos; não há streaming por range.

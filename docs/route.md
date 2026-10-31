@@ -23,7 +23,10 @@ o código vence: corrija o documento antes de continuar.
 | v1 catálogo/playbackinfo | `v1.rs` | feito |
 | v2 search/track/manifest | `v2.rs` | feito |
 | BTS + DASH em claro | `manifest.rs`, `dash.rs` | feito; cifra/DRM recusa com erro tipado ([ADR 0012](adr/0012-community-playback-drm-policy.md)) |
-| DASH/AAC-LC (`HIGH`) | `talune-playback/src/dash.rs` | feito; `LOW` HE-AAC fora |
+| DASH/AAC-LC (`HIGH`) | `talune-playback/src/dash.rs` | feito |
+| HE-AAC/SBR (`LOW`) | `talune-playback/src/stream/decode.rs` | feito em arquivo/cache; streaming sem trim |
+| Trim de AAC (`elst`/`iTunSMPB`) | `talune-playback/src/stream/mp4.rs` | feito em arquivo/cache |
+| Download retomável por `Range` | `talune-playback/src/lib.rs` | feito para BTS/segmento |
 | DASH FLAC por segmento + ring PCM | `talune-playback/src/stream` | feito; `Streaming` opt-in |
 | Cache write-through `.part` | `talune-playback/src/cache.rs` | feito |
 | FLAC + AAC-LC (Symphonia 0.6.1) | `talune-playback/src/lib.rs` | feito |
@@ -58,7 +61,7 @@ Não afirmar que existe:
 - Capa animada na UI.
 - Letras por palavra ou sílaba.
 - Atmos, DRM, Widevine, PlayReady ou FairPlay.
-- HE-AAC/SBR (`LOW`) no núcleo.
+- Trim de AAC no streaming DASH contínuo.
 - Playlist local própria.
 
 ## 4. Migração
