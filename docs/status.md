@@ -48,7 +48,7 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 177 testes no core, incluindo 66 em `talune-api` (auth, cofre, refresh
+- 182 testes no core, incluindo 66 em `talune-api` (auth, cofre, refresh
   single-flight, 429), 27 de integração do player com saída e resolver falsos
   e 14 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no

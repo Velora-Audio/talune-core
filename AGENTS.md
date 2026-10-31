@@ -95,7 +95,7 @@ Pare e pergunte antes de:
 - tocar em `.env`, `tokens.json`, `Cargo.toml`/lock ou histórico do Git;
 - introduzir constante de credencial no código;
 - implementar decryption de áudio ou reativar `OLD_AES`;
-- mudar redirect URI, scopes ou fluxo `OLD_AES`;
+- mudar redirect URI ou scopes;
 - usar `unwrap()`/`panic!` em caminho de produção;
 - mover código entre repos sem atualizar dependências e CI;
 - iniciar UI ou áudio de plataforma dentro deste repositório.

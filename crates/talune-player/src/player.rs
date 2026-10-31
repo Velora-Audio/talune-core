@@ -279,6 +279,7 @@ fn empty_snapshot() -> StatusSnapshot {
         mode: None,
         fallback_reason: None,
         buffering: None,
+        seq: None,
     }
 }
 
@@ -1711,6 +1712,7 @@ impl Engine {
             mode: self.mode.map(|mode| mode.as_str().to_string()),
             fallback_reason: self.fallback_reason.clone(),
             buffering: self.buffering,
+            seq: None,
         };
         if let Ok(mut shared) = self.shared.snapshot.lock() {
             *shared = snapshot;
