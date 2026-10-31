@@ -63,8 +63,8 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - CoreAudio movido para `talune-apple/native`.
 - Core consome `talune-protocol` v1.4 (0.2.0) por path; `StatusSnapshot.seq`
   opcional é preservado e o player segue emitindo eventos sem sequência local.
-- Contrato `talune-protocol` v1.4 (aditivo) integrado localmente; tag pendente
-  de review.
+- Contrato `talune-protocol` v1.4 (aditivo) integrado e publicado em
+  `origin/main` em 2026-10-31; tag pendente de review.
 
 - Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC em claro, decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em macOS em 2026-10-30: 16/44, 96/24 e 192/24,

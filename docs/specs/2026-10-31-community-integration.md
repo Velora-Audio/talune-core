@@ -102,5 +102,6 @@ ficar verde.
 - Windows host: rodar `cargo test`/`clippy` do engine e validar DPAPI, DACL do
   pipe e refresh em sessão real.
 - DAC real: bit-perfect e exclusive continuam sem prova em hardware.
-- Protocolo: push e tag `v1.4.0` continuam pendentes de review.
+- Protocolo: push para `origin/main` feito em 2026-10-31; tag `v1.4.0`
+  pendente de review.
 - Atmos não implementado; DRM/ToS não resolvidos como P0.
