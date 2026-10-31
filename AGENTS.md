@@ -88,7 +88,21 @@ debug ou release.
 4. Rodar fmt, clippy e test.
 5. Atualizar status e rota.
 
-## 8. Condições de parada
+## 8. Paridade entre clientes
+
+Os clientes são pareados por form factor: `talune-windows` ↔ `talune-apple/macos`
+e `talune-android` ↔ `talune-apple/ios`.
+
+- Regra que seria idêntica nos dois clientes do par mora aqui, não no app:
+  catálogo, auth, fila, decode e playback.
+- O app só encena o estado que vem pelo contrato; texto, layout e atalho ficam
+  no app.
+- O transporte muda por plataforma (named pipe no Windows, FFI no macOS, iOS e
+  Android), mas o comportamento não.
+- Feature que muda comportamento entra na spec e nos testes deste repo antes de
+  chegar a qualquer cliente.
+
+## 9. Condições de parada
 
 Pare e pergunte antes de:
 
@@ -100,7 +114,7 @@ Pare e pergunte antes de:
 - mover código entre repos sem atualizar dependências e CI;
 - iniciar UI ou áudio de plataforma dentro deste repositório.
 
-## 9. Bloqueios conhecidos
+## 10. Bloqueios conhecidos
 
 - **Access tier**: app de desenvolvedor recebe preview de 30 s
   (`FULL_REQUIRES_HIGHER_ACCESS_TIER`); v1 exige `r_usr`, internal-only.
@@ -112,7 +126,7 @@ Pare e pergunte antes de:
   (shared; streaming DASH 16/44, 96/24 e 192/24). WASAPI shared validado com
   `Streaming` em 2026-10-30; exclusive/DAC pendente.
 
-## 10. Shell
+## 11. Shell
 
 Windows tem Coreutils for Windows (`winget install Microsoft.Coreutils`). Use
 os comandos Unix nativos no PowerShell: `ls`, `cat`, `grep`, `find`, `xargs`,
