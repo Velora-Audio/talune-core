@@ -36,9 +36,14 @@ cargo build --release -p talune-cli
 
 ## Git e branches
 
-- Não commite nem faça push direto na `main`.
-- Use branch curta: `feat/...`, `fix/...`, `docs/...`, `test/...`, `refactor/...`, `chore/...`, `ci/...`, `build/...`, `perf/...`, `hotfix/...`, `release/...`, `audit/...` ou `integration/...`.
+- `main` recebe só `release/*` e `hotfix/*`, sempre por PR com merge commit e tag.
+- `develop` recebe `feat/`, `fix/`, `docs/`, `test/`, `refactor/`, `chore/`, `ci/`, `build/`, `perf/` e `audit/` por PR com squash; um PR vira um commit.
+- Feature sai de `develop` e volta para `develop`; rebase em `develop`, nunca merge.
+- Nada de commit ou push direto em `main` ou `develop`.
 - Instale os hooks: `./scripts/install-git-hooks.sh` ou `.\scripts\install-git-hooks.ps1`.
 - Hooks validam branch, Conventional Commits e whitespace.
 - Não use `--no-verify`.
 - Abra PR; o CI e o review são o gate final.
+- Branch mergeada é apagada.
+- Release é `release/x.y.z` de `develop` para `main`, mais tag `vX.Y.Z`; hotfix é `hotfix/*` de `main` para `main` com backmerge em `develop`.
+- Não existe staging.
