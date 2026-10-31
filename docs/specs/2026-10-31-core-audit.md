@@ -5,6 +5,11 @@ Data: 2026-10-31. Branch: `audit/2026-10-31-core`, a partir da `main`
 push, merge ou delete; sem tocar `talune-windows`, `talune-apple`,
 `talune-protocol` ou `labs`.
 
+Atualização 2026-10-31: a pendência de `Auth` com `default_store` foi resolvida
+na branch `feat/community-auth`; ver
+[community-auth-implementation.md](2026-10-31-community-auth-implementation.md)
+e ADR 0011. O texto abaixo fica como registro da auditoria.
+
 ## 1. Análise do briefing GLM
 
 O briefing confirma o estado da `main`: arquitetura, streaming DASH, cache

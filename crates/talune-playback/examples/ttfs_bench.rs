@@ -66,7 +66,8 @@ async fn run(
     drain: bool,
 ) -> Result<()> {
     let config = Config::from_env()?;
-    let tokens = Auth::new(config.clone()).valid_tokens().await?;
+    let store = talune_api::secret::default_store();
+    let tokens = Auth::new(config.clone(), store).valid_tokens().await?;
     let client = V1Client::new(tokens.access_token, config.country.clone());
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))

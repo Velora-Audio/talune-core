@@ -58,7 +58,8 @@ tokens: presente · expira em 3540s · refresh=true
 ### `login`
 
 OAuth PKCE com o app de desenvolvedor. Abre o navegador, sobe o callback em
-`127.0.0.1:8788` (300 s de espera), salva em `%APPDATA%\Talune\tokens.json`.
+`127.0.0.1:8788` (300 s de espera) e grava refresh + metadados no `SecretStore`
+do CLI. O access token fica só em memória.
 
 ```
 $ talune login
@@ -412,4 +413,5 @@ talune daemon exclusive.set --params-file tmp\exclusive.json
 - `import-token` aceita token só via stdin.
 - `sync-token`/`decrypt-probe`/`play`/`queue` são o modo legado experimental
   (ADR 0002): exigem sessão do desktop oficial, violam ToS e risco de ban.
-- Tokens ficam em `%APPDATA%\Talune\tokens.json`; `logout` remove.
+- Refresh + metadados ficam no `SecretStore`; access token só em memória.
+  `tokens.json` legado é migrado e removido. `logout` revoga e limpa o cofre.

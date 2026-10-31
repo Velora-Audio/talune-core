@@ -489,6 +489,7 @@ impl V1Client {
     async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
         let url = format!("{}/{path}", self.base);
         let mut refreshed = false;
+        let mut attempt = 0usize;
         loop {
             let response = self
                 .http
@@ -501,7 +502,13 @@ impl V1Client {
                 .await
                 .with_context(|| format!("GET {url}"))?;
             let status = response.status();
+            let retry_after = retry_after_seconds(response.headers());
             let text = response.text().await.context("ler resposta")?;
+            if status.as_u16() == 429 && attempt + 1 < MAX_PLAYBACK_ATTEMPTS {
+                attempt += 1;
+                tokio::time::sleep(retry_delay(retry_after)).await;
+                continue;
+            }
             if status.as_u16() == 401 && !refreshed && self.refresh_token().await {
                 refreshed = true;
                 continue;
@@ -827,6 +834,34 @@ mod tests {
         assert!(used_old_token(&requests[0]), "{}", requests[0]);
         assert!(used_new_token(&requests[1]), "{}", requests[1]);
         assert_eq!(source.refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn get_json_retries_a_rate_limit() {
+        let limited = response("429 Too Many Requests", "Retry-After: 0\r\n", "");
+        let ok = ok_json(r#"{"ok":true}"#);
+        let (base, requests) = recording_server(&[&limited, &ok]);
+        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base url");
+        let value = client
+            .get_json("tracks/1", &[])
+            .await
+            .expect("retry succeeded");
+        assert_eq!(value["ok"], true);
+        assert_eq!(requests.lock().expect("requests").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn get_json_reports_a_persistent_rate_limit() {
+        let limited = response("429 Too Many Requests", "Retry-After: 0\r\n", "");
+        let (base, requests) = recording_server(&[&limited, &limited, &limited]);
+        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base url");
+        let error = client
+            .get_json("tracks/1", &[])
+            .await
+            .expect_err("still limited");
+        let text = error.to_string();
+        assert!(text.contains("429"), "{text}");
+        assert_eq!(requests.lock().expect("requests").len(), 3);
     }
 
     #[tokio::test]

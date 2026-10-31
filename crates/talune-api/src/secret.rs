@@ -2,18 +2,19 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 
-pub trait SecretStore {
+pub trait SecretStore: Send + Sync {
     fn load(&self, account: &str) -> Result<Option<String>>;
     fn save(&self, account: &str, value: &str) -> Result<()>;
     fn clear(&self, account: &str) -> Result<()>;
 }
 
-pub fn default_store() -> Box<dyn SecretStore> {
+pub fn default_store() -> Arc<dyn SecretStore> {
     if cfg!(target_os = "macos") {
-        Box::new(KeychainStore)
+        Arc::new(KeychainStore)
     } else {
-        Box::new(FileStore)
+        Arc::new(FileStore)
     }
 }
 
@@ -107,6 +108,71 @@ impl SecretStore for FileStore {
             fs::remove_file(path).context("remover segredo")?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod memory {
+    use super::SecretStore;
+    use anyhow::Result;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    pub(crate) struct MemoryStore {
+        values: Mutex<HashMap<String, String>>,
+        pub(crate) loads: AtomicUsize,
+        pub(crate) saves: AtomicUsize,
+        pub(crate) clears: AtomicUsize,
+    }
+
+    impl MemoryStore {
+        pub(crate) fn new() -> Self {
+            Self::default()
+        }
+
+        pub(crate) fn put(&self, account: &str, value: &str) {
+            self.values
+                .lock()
+                .expect("memory store")
+                .insert(account.to_string(), value.to_string());
+        }
+
+        pub(crate) fn raw(&self, account: &str) -> Option<String> {
+            self.values
+                .lock()
+                .expect("memory store")
+                .get(account)
+                .cloned()
+        }
+    }
+
+    impl SecretStore for MemoryStore {
+        fn load(&self, account: &str) -> Result<Option<String>> {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            Ok(self
+                .values
+                .lock()
+                .expect("memory store")
+                .get(account)
+                .cloned())
+        }
+
+        fn save(&self, account: &str, value: &str) -> Result<()> {
+            self.saves.fetch_add(1, Ordering::SeqCst);
+            self.values
+                .lock()
+                .expect("memory store")
+                .insert(account.to_string(), value.to_string());
+            Ok(())
+        }
+
+        fn clear(&self, account: &str) -> Result<()> {
+            self.clears.fetch_add(1, Ordering::SeqCst);
+            self.values.lock().expect("memory store").remove(account);
+            Ok(())
+        }
     }
 }
 

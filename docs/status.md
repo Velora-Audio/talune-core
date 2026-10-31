@@ -1,6 +1,6 @@
 # Status
 
-Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
+Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
 
 ## Feito
 
@@ -10,9 +10,14 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 - Parser DASH com `BaseURL`, `$Time$`, `$RepresentationID$`, `$Bandwidth$`,
   `SegmentList` e recusa de `ContentProtection`.
 - OAuth PKCE, loopback, refresh e store de token.
+- `Auth::new(config, store)` recebe `SecretStore` injetado; access token só em
+  memória; refresh + metadados no cofre; migração de `tokens.json` e erros de
+  cofre corrompido.
+- Refresh single-flight entre clones; `Auth` implementa `TokenSource`.
 - Cliente v1 e v2: search, track, album, playbackinfo e manifests.
 - `TokenSource` no `V1Client`: token em estado compartilhado entre clones e um
-  retry único em 401, sem refresh em cadeia.
+  retry único em 401, sem refresh em cadeia. Leituras v1 e `playback_info`
+  repetem 429 com `Retry-After` limitado.
 - Parser BTS e probe HTTP Range.
 - Caminho legado experimental com `OLD_AES` e ticket de playback.
 - Decode FLAC/AAC-LC para PCM com Symphonia 0.6.1 e features mínimas.
@@ -40,8 +45,9 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 157 testes no core, incluindo 27 de integração do player com saída e
-  resolver falsos e 14 de streaming/reader/ring.
+- 177 testes no core, incluindo 66 em `talune-api` (auth, cofre, refresh
+  single-flight, 429), 27 de integração do player com saída e resolver falsos
+  e 14 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
   `taluned-win`.
 - Biblioteca SQLite com favoritos, downloads, labels e fila.
@@ -83,6 +89,10 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 - Streaming BTS por `Range` cancelado (sem URL BTS; tudo medido é DASH);
   validação WASAPI com `StreamMode::Streaming` pendente só em exclusive/DAC.
 - Implementar `credential.rs`, seleção por candidato e medição de teto.
+- Injetar `SecretStore` nativo: DPAPI/Credential Manager em `talune-windows`,
+  Keychain em `talune-apple`, Keystore/EncryptedSharedPreferences em
+  `talune-android`.
+- Atualizar apps para `Auth::new(config, store)`.
 
 ## Critério para a primeira UI
 

@@ -216,7 +216,8 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     dotenvy::dotenv().ok();
     let config = Config::from_env()?;
-    let auth = Auth::new(config.clone());
+    let store = talune_api::secret::default_store();
+    let auth = Auth::new(config.clone(), store.clone());
 
     match cli.command {
         Command::Login { device, paste } => {
@@ -235,12 +236,15 @@ async fn main() -> Result<()> {
             );
         }
         Command::Logout => {
-            talune_api::store::clear_tokens()?;
+            match talune_api::store::load_tokens_with(store.as_ref())? {
+                Some(tokens) => auth.logout(&tokens).await?,
+                None => talune_api::store::clear_tokens_with(store.as_ref())?,
+            }
             println!("tokens removidos");
         }
         Command::SyncToken => {
             let tokens = talune_api::desktop_session::find_desktop_token()?;
-            talune_api::store::save_tokens(&tokens)?;
+            talune_api::store::save_tokens_with(store.as_ref(), &tokens)?;
             println!(
                 "token sincronizado · expira em {}s · scope={}",
                 tokens.expires_in(),
@@ -263,7 +267,7 @@ async fn main() -> Result<()> {
                 scope: None,
                 client_id: config.client_id.clone(),
             };
-            talune_api::store::save_tokens(&tokens)?;
+            talune_api::store::save_tokens_with(store.as_ref(), &tokens)?;
             println!("token importado · {} chars", tokens.access_token.len());
         }
         Command::Status => {
@@ -279,7 +283,7 @@ async fn main() -> Result<()> {
                     &config.scopes
                 }
             );
-            match talune_api::store::load_tokens()? {
+            match talune_api::store::load_tokens_with(store.as_ref())? {
                 Some(tokens) => {
                     println!(
                         "tokens: {} · expira em {}s · refresh={}",

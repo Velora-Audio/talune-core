@@ -31,7 +31,10 @@ Recebida da plataforma:
 - `SecretStore` (Keychain, Keystore ou DPAPI);
 - locale.
 
-O core não assume caminho nem grava token em arquivo.
+`Auth::new(config, store)` usa o `SecretStore` recebido no init. O core não
+escolhe cofre, não usa `default_store` no app e não grava token em arquivo. O
+access token fica na sessão em memória do core; a UI recebe apenas estado de
+login, tier e expiração. Refresh e metadados ficam no cofre.
 
 ## 4. Ticket
 

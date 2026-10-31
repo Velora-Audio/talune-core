@@ -60,12 +60,16 @@ Windows. Apple usa UniFFI; Android usa `TalunePlaybackService`.
 
 ## 4. Fluxo de autenticação
 
-1. OAuth PKCE no app de desenvolvedor.
-2. Token store em `%APPDATA%\Talune\tokens.json`, escrita atômica.
+1. OAuth PKCE público com browser do sistema, loopback/paste e `state`
+   validado.
+2. `Auth::new(config, store)` recebe o `SecretStore` da plataforma. Access
+   token só em memória; refresh + metadados no cofre. `tokens.json` legado é
+   migrado e removido.
 3. Para playback completo no legado, `sync-token` lê a sessão do desktop
    oficial no IndexedDB.
 4. O token legado é INTERNAL/PARTNER, expira em ~4 h e não tem refresh.
-5. `taluned-win` carrega o token uma vez; ainda não renova em runtime.
+5. O core renova por `TokenSource`/refresh single-flight; o engine Windows
+   ainda carrega o token uma vez.
 
 ## 5. Fluxo de catálogo
 

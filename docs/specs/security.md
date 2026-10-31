@@ -17,9 +17,8 @@
 | --- | --- | --- |
 | Secret em commit | crítico | `.env` no `.gitignore`; `status` mostra secret mascarado |
 | Token em log | alto | nenhum comando imprime token; URL só scheme/host/path |
-| Token em disco plano | médio | `SecretStore` da plataforma (Keychain no
-macOS; arquivo `0600` fora dele, só para CLI dev); fora do macOS o texto
-segue em disco até o DPAPI |
+| Access token em disco | médio | access só em memória no caminho refreshable; cofre guarda refresh + metadados; arquivo `0600` só fallback explícito de CLI/dev |
+| Cofre da plataforma ausente | alto | `Auth::new(config, store)` exige `SecretStore` injetado; `default_store` é só CLI/dev |
 | URL assinada vazada | médio | CLI não imprime query string |
 | MITM | alto | TLS via rustls em todas as chamadas |
 | Token de terceiros vazar | crítico | nada de client id/secret de terceiros no repo |
@@ -31,26 +30,32 @@ segue em disco até o DPAPI |
 2. Nenhum token em log, crash report ou telemetria.
 3. Nenhuma URL de áudio completa em log.
 4. Nenhum bypass de Widevine/FairPlay.
-5. Nenhum client id/secret de terceiros no repositório (inclusive o client
-   interno do desktop: referir-se a ele genericamente).
+5. Nenhum client id/secret de terceiros no repositório, exceto o client ID
+   Android público já adotado (identificador, não segredo; ADR 0011). O client
+   interno do desktop é referido genericamente.
 6. Dependências com licença compatível (workspace proprietário; GPL/AGPL
    proibidos no binário).
 7. Builds de release assinados (quando existir distribuição).
+8. Access token só em memória no caminho refreshable. O cofre guarda refresh +
+   metadados; token sem refresh mantém o access por exceção legada.
+9. Refresh single-flight; 401 → um refresh → um retry; 429 com `Retry-After`
+   limitado a 10 s e três tentativas.
 
 ## 4. Storage
 
 | Dado | Onde hoje | Planejado |
 | --- | --- | --- |
-| Tokens | `SecretStore` da plataforma (Keychain no macOS; arquivo `0600` fora
-dele, só para CLI dev), com migração única do `tokens.json` legado | DPAPI/Credential Manager no Windows (dono: `talune-windows`) antes do MVP gráfico |
+| Access token | Só memória de `Auth` no caminho refreshable | — |
+| Refresh + metadados | `SecretStore` injetado, com migração única do `tokens.json` legado | DPAPI/Credential Manager no Windows (dono: `talune-windows`); Keychain nativo Apple; Keystore/EncryptedSharedPreferences Android |
+| Token legado sem refresh | `SecretStore`, por exceção documentada | remove com o modo legado |
 | FLAC decifrado | `%LOCALAPPDATA%\Talune\<id>.flac`, sem expiração | LRU + limpeza ao fechar |
 | Secret dev | `.env` local, fora do Git | backend de login no app distribuído |
 
 O `FileStore` fora do macOS é texto em disco com `0600`: aceitável só
-enquanto o projeto é CLI de desenvolvimento. DPAPI no Windows é
+enquanto o projeto é CLI de desenvolvimento. `Auth::new(config, store)` exige
+`SecretStore`; `default_store()` é só CLI/dev. DPAPI no Windows é
 pré-requisito da fase 3 e pertence a `talune-windows`; o core expõe o
-`SecretStore` para injeção (`store::{load,save,clear}_tokens_with`) e mantém
-o `default_store` só para o CLI dev.
+`SecretStore` para injeção (`store::{load,save,clear}_tokens_with`).
 
 ## 5. Fluxo legado experimental (ADR 0002)
 
@@ -75,6 +80,12 @@ O modo legado usa endpoints não documentados e sessão do desktop oficial. Isso
 viola os Termos de Serviço do TIDAL, pode resultar em banimento e quebrar sem
 aviso. Decisão registrada no ADR 0002, restrita a uso pessoal e opt-in.
 
+O client ID Android público não pertence ao Talune. Reutilizá-lo é
+impersonação de cliente: o tier é do app dono do ID, a TIDAL pode rotacionar ou
+bloquear a qualquer momento e o uso pode violar os Termos de Serviço. Não há
+contorno técnico para tier full. Decisão, limites e procedimento de rotação no
+ADR 0011.
+
 DRM: contornar Widevine/FairPlay é ilegal em várias jurisdições. O app não faz
 isso. Conteúdo protegido recusa o caminho de playback.
 
@@ -90,7 +101,10 @@ O usuário é responsável pela própria conta e pelo uso do software.
 
 ## 9. Pendências de hardening
 
-- Migrar tokens para DPAPI.
+- Implementar DPAPI/Credential Manager em `talune-windows` e injetar o store.
+- Injetar Keychain nativo em `talune-apple` e Keystore em `talune-android`.
 - Timeout no download do caminho de áudio (`prepare`, `decrypt-probe`).
 - Limite/limpeza do cache FLAC plaintext.
 - Secret scan no CI.
+- Pinning de certificado no host de auth.
+- Remover a persistência do token legado sem refresh quando o modo sair.

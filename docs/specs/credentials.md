@@ -1,8 +1,9 @@
 # Credenciais de app
 
-Última atualização: 2026-10-29. Código alvo:
-`crates/talune-api/src/credential.rs`. Decisão em
-[ADR 0008](../adr/0008-credential-candidates.md).
+Última atualização: 2026-10-31. Código alvo:
+`crates/talune-api/src/credential.rs`, `auth.rs`, `store.rs` e `secret.rs`.
+Decisão em [ADR 0008](../adr/0008-credential-candidates.md) e
+[ADR 0011](../adr/0011-community-auth-policy.md).
 
 ## 1. Objetivo
 
@@ -32,6 +33,15 @@ pub enum Redirect {
 
 O `id` é o que aparece em log e telemetria. `client_id` e `client_secret` nunca
 aparecem.
+
+### 2.1 Client ID e tier
+
+`client_id` é identificador OAuth, não token. O default do core é o client ID
+Android público já adotado pelo projeto, com override por `TIDAL_CLIENT_ID`.
+Nenhum valor de UAPP, desktop oficial ou outro app de terceiro é usado ou
+documentado. O tier é concedido ao client, não à conta: client de terceiro pode
+receber preview; o client mobile oficial entrega FULL. O risco de ToS,
+impersonação e rotação está no [ADR 0011](../adr/0011-community-auth-policy.md).
 
 ## 3. Resolução
 
@@ -107,14 +117,20 @@ produção sem override, ou logar o identificador para "diagnosticar".
 
 - `client_secret`, quando existir, vive apenas em build local e em
   configuração remota autenticada. Nunca em repositório, fixture ou doc.
-- Token de usuário vai para `SecretStore` da plataforma (`ADR` de segurança).
-- Backends hoje: Keychain no macOS; `FileStore` (`0600`, texto em disco) fora
-  dele, só para CLI dev. DPAPI/Credential Manager no Windows pertencem a
-  `talune-windows`; o core aceita store injetado
-  (`store::{load,save,clear}_tokens_with`).
+- `Auth::new(config, store)` recebe o `SecretStore` da plataforma; o core não
+  escolhe cofre para app distribuído. `default_store()` é só CLI/dev.
+- Access token só em memória. O cofre guarda refresh + metadados e omite o
+  access quando há refresh; token sem refresh mantém o access por exceção
+  legada documentada.
+- Backends hoje: Keychain no macOS (CLI/dev) e `FileStore` (`0600`) fora dele,
+  só para CLI/dev. DPAPI/Credential Manager no Windows pertencem a
+  `talune-windows`; Keychain nativo Apple e EncryptedSharedPreferences Android
+  são injetados pelos apps. O core expõe
+  `store::{load,save,clear}_tokens_with`.
 - Nenhum log recebe token, URL assinada, `client_id` ou secret.
 - Credencial de terceiro não é padrão em release e não é documentada com
-  valor.
+  valor. A exceção é o client ID Android público já adotado, registrado no
+  ADR 0011 sem valor literal.
 
 ## 9. Contrato futuro (`talune-protocol`)
 
@@ -148,25 +164,27 @@ Nenhum tipo do contrato carrega `client_id`, secret ou URL assinada.
 
 | Credencial | Access token | Refresh | Re-login |
 | --- | --- | --- | --- |
-| PKCE mobile (padrão) | 4 h (`expires_in` 14400) | sim, rotativo | só se revogado |
-| PKCE de app próprio | prévia | sim | — |
-| PKCE de usuário (client de terceiro) | 4 h | sim | só se revogado |
+| PKCE mobile (padrão) | 4 h (`expires_in` 14400), só memória | sim, rotativo no cofre | só se revogado |
+| PKCE de app próprio | prévia, só memória | sim | — |
+| PKCE de usuário (client de terceiro) | 4 h, só memória | sim | só se revogado |
 | Sessão do desktop (`sync-token`) | ~4 h | **não existe** | a cada ~4 h |
-| `client_credentials` | 1 h | não | irrelevante: não toca playback |
+| `client_credentials` | 1 h, não persistido | não | irrelevante: não toca playback |
 
 Não existe chave de 15 minutos. O menor TTL observado é o de
 `client_credentials`, que não serve para áudio. O caminho de playback usa token
 de usuário com refresh; enquanto o refresh valer, o app renova sozinho e nunca
-pede senha de novo.
+pede senha de novo. O refresh é single-flight e o access não é gravado no cofre
+quando há refresh.
 
 Comparação com os clientes de referência:
 
 | Prática | Concorrentes | Talune |
 | --- | --- | --- |
-| client_id | embutido no binário | configuração (`TIDAL_CLIENT_ID`) |
+| client_id | embutido no binário | default Android público, override por env |
 | client_secret | embutido (quando há) | opcional, nunca em commit |
-| refresh | sim | sim |
+| refresh | sim | sim, single-flight |
 | rotação | release novo | env/config, sem recompilar |
+| access em disco | comum | não no caminho refreshable |
 
 ## 12. Verificação
 
