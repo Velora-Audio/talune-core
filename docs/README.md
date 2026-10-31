@@ -28,6 +28,7 @@
 - [FFI](specs/ffi.md): superfície para Apple e Android.
 - [Segurança](specs/security.md): ameaças, segredos e privacidade.
 - [Testes](specs/testing.md): cobertura e matriz manual.
+- [Buffer progressivo](specs/2026-10-31-progressive-buffer.md): alvo não implementado, critérios e testes.
 - [TIDAL auth](specs/tidal/auth.md).
 - [TIDAL playback v1](specs/tidal/playback-v1.md).
 - [TIDAL playback v2](specs/tidal/playback-v2.md).
