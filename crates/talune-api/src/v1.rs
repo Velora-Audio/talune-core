@@ -28,6 +28,10 @@ pub enum PlaybackError {
     CredentialRevoked,
     #[error("rate limited")]
     RateLimited(Option<u64>),
+    #[error("conteúdo protegido por DRM; reprodução indisponível")]
+    DrmUnavailable,
+    #[error("faixa criptografada; OLD_AES foi removido")]
+    Encrypted,
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -42,6 +46,7 @@ impl PlaybackError {
             Self::Unavailable => DenialReason::Unavailable,
             Self::CredentialRevoked => DenialReason::CredentialRevoked,
             Self::RateLimited(_) => DenialReason::Unavailable,
+            Self::DrmUnavailable | Self::Encrypted => DenialReason::Unavailable,
             Self::Other(_) => DenialReason::Unavailable,
         }
     }
@@ -482,6 +487,7 @@ impl V1Client {
             {
                 return Err(PlaybackError::Preview);
             }
+            info.ensure_clear()?;
             return Ok(info);
         }
     }
@@ -685,6 +691,34 @@ mod tests {
         assert!(!text.contains("127.0.0.1"), "{text}");
         assert!(!text.contains("http"), "{text}");
         assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn playback_info_rejects_a_drm_license() {
+        let body = r#"{"licenseUrl":"https://example.invalid/license"}"#;
+        let (base, hits) = server(&[&ok_json(body)]);
+        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base url");
+        let error = client
+            .playback_info(1, "LOSSLESS")
+            .await
+            .expect_err("licenseUrl deve recusar");
+        assert!(matches!(&error, PlaybackError::DrmUnavailable));
+        let text = error.to_string();
+        assert!(!text.contains("example.invalid"), "{text}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn playback_info_rejects_drm_data() {
+        let body = r#"{"drmData":{"drmSystem":"WIDEVINE","licenseUrl":"https://example.invalid"}}"#;
+        let (base, hits) = server(&[&ok_json(body)]);
+        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base url");
+        let error = client
+            .playback_info(1, "LOSSLESS")
+            .await
+            .expect_err("drmData deve recusar");
+        assert!(matches!(&error, PlaybackError::DrmUnavailable));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     fn recording_server(responses: &[&str]) -> (String, Arc<Mutex<Vec<String>>>) {
