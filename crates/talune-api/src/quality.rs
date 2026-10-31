@@ -15,15 +15,15 @@ impl Ceiling {
     }
 
     pub fn declared(&self) -> Option<Quality> {
-        self.declared
+        self.declared.clone()
     }
 
     pub fn measured(&self) -> Option<Quality> {
-        self.measured
+        self.measured.clone()
     }
 
     pub fn effective(&self) -> Option<Quality> {
-        match (self.declared, self.measured) {
+        match (self.declared.clone(), self.measured.clone()) {
             (Some(declared), Some(measured)) => Some(declared.min(measured)),
             (Some(declared), None) => Some(declared),
             (None, Some(measured)) => Some(measured),
@@ -40,12 +40,12 @@ impl Ceiling {
 
     pub fn observe(&mut self, requested: Quality, returned: Option<Quality>) -> Option<Quality> {
         let returned = returned?;
-        let capped = returned.min(requested);
-        self.measured = Some(match self.measured {
-            Some(current) => current.min(capped),
-            None => capped,
+        let capped = returned.clone().min(requested);
+        self.measured = Some(match self.measured.clone() {
+            Some(current) => current.min(capped.clone()),
+            None => capped.clone(),
         });
-        Some(self.measured.unwrap_or(capped))
+        Some(self.measured.clone().unwrap_or(capped))
     }
 
     pub fn is_downgrade(&self, requested: Quality) -> bool {

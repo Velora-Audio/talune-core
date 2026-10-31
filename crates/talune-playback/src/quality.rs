@@ -6,7 +6,7 @@ pub fn ladder(requested: &str, ceiling: Option<&Ceiling>) -> Vec<&'static str> {
         return Vec::new();
     };
     let capped = ceiling
-        .map(|ceiling| ceiling.clamp(requested))
+        .map(|ceiling| ceiling.clamp(requested.clone()))
         .unwrap_or(requested);
     if capped.as_str() == "LOW" {
         return vec!["LOW"];
