@@ -1413,11 +1413,15 @@ fn gapless_switch_clears_stale_buffering() {
     wait_buffering(&harness.player, Some(true), Duration::from_secs(2));
 
     ended.store(true, Ordering::SeqCst);
-    let switched = collect_until(
+    let mut switched = collect_until(
         &mut harness.events,
         Duration::from_secs(3),
         |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 2),
     );
+    switched.extend(drain_events(
+        &mut harness.events,
+        Duration::from_millis(200),
+    ));
     assert_eq!(buffering_count(&switched, Some(true)), 0, "{switched:?}");
     assert_eq!(buffering_count(&switched, None), 1, "{switched:?}");
     assert_eq!(buffering_count(&switched, Some(false)), 0, "{switched:?}");
