@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use std::fs;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use talune_api::{PlaybackInfo, V1Client};
 
 pub mod cache;
@@ -52,20 +53,68 @@ pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<
     cache::store(track_id, actual_quality, extension, &plain)
 }
 
+const FETCH_ATTEMPTS: u32 = 3;
+const FETCH_WINDOW: Duration = Duration::from_secs(2);
+const FETCH_PAUSE: Duration = Duration::from_millis(50);
+
 async fn fetch_audio(http: &reqwest::Client, url: &str, context: &'static str) -> Result<Vec<u8>> {
-    let response = http
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| http_error(context, error))?;
-    let response = response
-        .error_for_status()
-        .map_err(|error| http_error(context, error))?;
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| http_error(context, error))?;
-    Ok(bytes.to_vec())
+    let started = Instant::now();
+    let mut bytes = Vec::new();
+    let mut last_error = None;
+    for attempt in 0..FETCH_ATTEMPTS {
+        let mut request = http.get(url);
+        if !bytes.is_empty() {
+            request = request.header(reqwest::header::RANGE, format!("bytes={}-", bytes.len()));
+        }
+        match request.send().await {
+            Ok(mut response) => {
+                let status = response.status();
+                if !status.is_success() {
+                    let retryable = status.is_server_error()
+                        || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+                    let error = response
+                        .error_for_status()
+                        .expect_err("status não é sucesso");
+                    last_error = Some(http_error(context, error));
+                    if !retryable || attempt + 1 == FETCH_ATTEMPTS {
+                        return Err(last_error.expect("erro registrado"));
+                    }
+                } else {
+                    if status != reqwest::StatusCode::PARTIAL_CONTENT && !bytes.is_empty() {
+                        bytes.clear();
+                    }
+                    let mut progressed = false;
+                    loop {
+                        match response.chunk().await {
+                            Ok(Some(chunk)) => {
+                                bytes.extend_from_slice(&chunk);
+                                progressed = true;
+                            }
+                            Ok(None) => return Ok(bytes),
+                            Err(error) => {
+                                last_error = Some(http_error(context, error));
+                                break;
+                            }
+                        }
+                    }
+                    if !progressed && attempt + 1 == FETCH_ATTEMPTS {
+                        return Err(last_error.unwrap_or_else(|| anyhow!(context)));
+                    }
+                }
+            }
+            Err(error) => {
+                last_error = Some(http_error(context, error));
+                if attempt + 1 == FETCH_ATTEMPTS {
+                    return Err(last_error.expect("erro registrado"));
+                }
+            }
+        }
+        if started.elapsed() >= FETCH_WINDOW {
+            break;
+        }
+        tokio::time::sleep(FETCH_PAUSE).await;
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!(context)))
 }
 
 pub fn http_error(context: &'static str, error: reqwest::Error) -> anyhow::Error {
@@ -96,7 +145,10 @@ pub fn decode_cached(path: &PathBuf) -> Result<Decoded> {
 pub fn decode(path: &PathBuf) -> Result<Decoded> {
     let file = fs::File::open(path)?;
     let extension = path.extension().and_then(|value| value.to_str());
-    decode_reader(file, extension)
+    let trim = extension
+        .filter(|extension| matches!(*extension, "m4a" | "mp4"))
+        .and_then(|_| stream::mp4::trim_from_path(path));
+    stream::decode::decode_reader_with_trim(file, extension, trim)
 }
 
 #[cfg(test)]
@@ -125,6 +177,32 @@ mod tests {
                 let _ = stream.write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nContent-Type: audio/mp4\r\n\r\nabc",
                 );
+            }
+        });
+        port
+    }
+
+    fn resume_server() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for index in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_ascii_lowercase();
+                if index == 0 {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nabcd",
+                    );
+                } else {
+                    assert!(request.contains("range: bytes=4-"), "{request}");
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/8\r\nContent-Length: 4\r\nConnection: close\r\n\r\nefgh",
+                    );
+                }
             }
         });
         port
@@ -174,6 +252,15 @@ mod tests {
         let error = http_error("probe de range", raw);
         assert_secret_absent(&error);
         assert!(error.to_string().contains("probe de range"));
+    }
+
+    #[tokio::test]
+    async fn buffered_download_resumes_at_the_first_missing_byte() {
+        let url = format!("http://127.0.0.1:{}/audio", resume_server());
+        let bytes = fetch_audio(crate::stream::http::client(), &url, "baixar áudio")
+            .await
+            .expect("download retomado");
+        assert_eq!(bytes, b"abcdefgh");
     }
 
     #[tokio::test]

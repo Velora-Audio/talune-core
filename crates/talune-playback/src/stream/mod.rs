@@ -2,6 +2,7 @@ pub mod decode;
 pub mod fetch;
 pub mod file;
 pub mod http;
+pub mod mp4;
 pub mod reader;
 pub mod source;
 

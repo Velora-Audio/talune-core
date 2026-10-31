@@ -1,3 +1,4 @@
+use crate::stream::mp4::Trim;
 use crate::Decoded;
 use anyhow::{anyhow, Result};
 use std::collections::VecDeque;
@@ -5,28 +6,145 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::packet::Packet;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 use talune_player::{AudioFormat, Pull, SourceError};
 
+enum Decoder {
+    Symphonia(Box<dyn AudioDecoder>),
+    Aac {
+        decoder: Box<rusty_aac::AacDecoder>,
+        config: Box<[u8]>,
+    },
+}
+
+impl Decoder {
+    fn new(params: &AudioCodecParameters) -> Result<(Self, Option<u32>)> {
+        if params.codec == CODEC_ID_AAC {
+            if let Some(config) = params.extra_data.as_deref() {
+                if let Ok(decoder) = rusty_aac::AacDecoder::with_config_bytes(config) {
+                    let rate = decoder.output_sample_rate();
+                    return Ok((
+                        Self::Aac {
+                            decoder: Box::new(decoder),
+                            config: config.into(),
+                        },
+                        rate,
+                    ));
+                }
+            }
+        }
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+        Ok((Self::Symphonia(decoder), params.sample_rate))
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Symphonia(decoder) => decoder.reset(),
+            Self::Aac { decoder, config } => {
+                if let Ok(fresh) = rusty_aac::AacDecoder::with_config_bytes(config) {
+                    **decoder = fresh;
+                }
+            }
+        }
+    }
+
+    fn decode(
+        &mut self,
+        packet: &Packet,
+        output_bits: u16,
+        valid_bits: u16,
+    ) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Symphonia(decoder) => {
+                let decoded = match decoder.decode(packet) {
+                    Ok(decoded) => decoded,
+                    Err(symphonia::core::errors::Error::DecodeError(_)) => return Ok(None),
+                    Err(error) => return Err(error.into()),
+                };
+                let samples = decoded.samples_interleaved();
+                if samples == 0 {
+                    return Ok(None);
+                }
+                let mut bytes = Vec::with_capacity(samples * usize::from(output_bits / 8));
+                if output_bits == 16 {
+                    let mut pcm = vec![0i16; samples];
+                    decoded.copy_to_slice_interleaved::<i16, _>(&mut pcm);
+                    for sample in pcm {
+                        bytes.extend_from_slice(&sample.to_le_bytes());
+                    }
+                } else {
+                    let mut pcm = vec![0i32; samples];
+                    decoded.copy_to_slice_interleaved::<i32, _>(&mut pcm);
+                    for sample in pcm {
+                        bytes.extend_from_slice(&sample.to_le_bytes());
+                    }
+                }
+                Ok(Some(bytes))
+            }
+            Self::Aac { decoder, .. } => match decoder.decode(&packet.data, None) {
+                Ok(audio) if audio.frames() > 0 => {
+                    Ok(Some(float_pcm(&audio.samples, output_bits, valid_bits)))
+                }
+                Ok(_) | Err(rusty_aac::Error::Again | rusty_aac::Error::Eof) => Ok(None),
+                Err(rusty_aac::Error::InvalidData(_)) => Ok(None),
+                Err(error) => Err(anyhow!("AAC não suportado: {error}")),
+            },
+        }
+    }
+}
+
+fn float_pcm(samples: &[f32], output_bits: u16, valid_bits: u16) -> Vec<u8> {
+    if output_bits == 16 {
+        let mut bytes = Vec::with_capacity(samples.len() * 2);
+        for sample in samples {
+            let value = (sample * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16;
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        return bytes;
+    }
+    let bits = valid_bits.clamp(1, 32);
+    let scale = (1u64 << (bits - 1)) as f32;
+    let min = -(1i64 << (bits - 1)) as f32;
+    let max = ((1i64 << (bits - 1)) - 1) as f32;
+    let mut bytes = Vec::with_capacity(samples.len() * 4);
+    for sample in samples {
+        let value = (sample * scale).round().clamp(min, max) as i32;
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
 pub struct PcmDecoder {
     format: Box<dyn FormatReader>,
-    decoder: Box<dyn AudioDecoder>,
+    decoder: Decoder,
     track_id: u32,
     time_base: TimeBase,
     audio: AudioFormat,
     output_bits: u16,
     total_frames: Option<u64>,
-    samples16: Vec<i16>,
-    samples32: Vec<i32>,
+    trim_offset: u64,
+    skip_frames: u64,
+    remaining_frames: Option<u64>,
 }
 
 impl PcmDecoder {
     pub fn open<R: MediaSource + 'static>(source: R, hint: Option<&str>) -> Result<Self> {
+        Self::open_with_trim(source, hint, None)
+    }
+
+    pub fn open_with_trim<R: MediaSource + 'static>(
+        source: R,
+        hint: Option<&str>,
+        trim: Option<Trim>,
+    ) -> Result<Self> {
         let stream = MediaSourceStream::new(Box::new(source), Default::default());
         let mut probe_hint = Hint::new();
         if let Some(extension) = hint {
@@ -56,7 +174,7 @@ impl PcmDecoder {
             .as_ref()
             .and_then(|params| params.audio())
             .ok_or_else(|| anyhow!("parâmetros de áudio ausentes"))?;
-        let sample_rate = params
+        let coded_rate = params
             .sample_rate
             .ok_or_else(|| anyhow!("sample rate ausente"))?;
         let channels = params
@@ -67,8 +185,19 @@ impl PcmDecoder {
         let source_bits = params.bits_per_sample.unwrap_or(16);
         let output_bits: u16 = if source_bits <= 16 { 16 } else { 32 };
         let valid_bits = source_bits.min(u32::from(output_bits)) as u16;
-        let decoder = symphonia::default::get_codecs()
-            .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+        let (decoder, output_rate) = Decoder::new(params)?;
+        let sample_rate = output_rate.unwrap_or(coded_rate);
+        let frames = trim.map(|trim| trim.frames(sample_rate));
+        let trim_offset = frames.map_or(0, |frames| frames.offset);
+        let total_frames = frames.and_then(|frames| frames.length).or_else(|| {
+            track.num_frames.filter(|frames| *frames > 0).map(|frames| {
+                if sample_rate == coded_rate {
+                    frames
+                } else {
+                    frames.saturating_mul(u64::from(sample_rate)) / u64::from(coded_rate.max(1))
+                }
+            })
+        });
 
         Ok(Self {
             format,
@@ -85,9 +214,10 @@ impl PcmDecoder {
                 valid_bits,
             },
             output_bits,
-            total_frames: track.num_frames.filter(|frames| *frames > 0),
-            samples16: Vec::new(),
-            samples32: Vec::new(),
+            total_frames,
+            trim_offset,
+            skip_frames: trim_offset,
+            remaining_frames: frames.and_then(|frames| frames.length),
         })
     }
 
@@ -101,8 +231,10 @@ impl PcmDecoder {
 
     pub fn seek_to(&mut self, frame: u64) -> Result<u64> {
         let rate = u64::from(self.audio.sample_rate.max(1));
-        let seconds = i64::try_from(frame / rate).map_err(|_| anyhow!("tempo de seek inválido"))?;
-        let nanos = ((frame % rate) as f64 / rate as f64 * 1e9) as u32;
+        let target = frame.saturating_add(self.trim_offset);
+        let seconds =
+            i64::try_from(target / rate).map_err(|_| anyhow!("tempo de seek inválido"))?;
+        let nanos = ((target % rate) as f64 / rate as f64 * 1e9) as u32;
         let time = Time::try_new(seconds, nanos.min(999_999_999))
             .ok_or_else(|| anyhow!("tempo de seek inválido"))?;
         let seeked = self.format.seek(
@@ -113,7 +245,11 @@ impl PcmDecoder {
             },
         )?;
         self.decoder.reset();
-        Ok(self.frames_at(seeked.actual_ts))
+        let actual_file = self.frames_at(seeked.actual_ts);
+        self.skip_frames = self.trim_offset.saturating_sub(actual_file);
+        let actual = actual_file.saturating_sub(self.trim_offset);
+        self.remaining_frames = self.total_frames.map(|total| total.saturating_sub(actual));
+        Ok(actual)
     }
 
     fn frames_at(&self, timestamp: Timestamp) -> u64 {
@@ -125,26 +261,42 @@ impl PcmDecoder {
 
     pub fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
         loop {
+            if self.remaining_frames == Some(0) {
+                return Ok(None);
+            }
             let Some(packet) = self.format.next_packet()? else {
                 return Ok(None);
             };
             if packet.track_id != self.track_id {
                 continue;
             }
-            let decoded = self.decoder.decode(&packet)?;
-            let samples = decoded.samples_interleaved();
-            let mut bytes = Vec::with_capacity(samples * usize::from(self.output_bits / 8));
-            if self.output_bits == 16 {
-                self.samples16.resize(samples, 0);
-                decoded.copy_to_slice_interleaved::<i16, _>(&mut self.samples16[..]);
-                for sample in &self.samples16 {
-                    bytes.extend_from_slice(&sample.to_le_bytes());
+            let Some(mut bytes) =
+                self.decoder
+                    .decode(&packet, self.output_bits, self.audio.valid_bits)?
+            else {
+                continue;
+            };
+            let frame_bytes = usize::from(self.audio.channels) * usize::from(self.output_bits / 8);
+            if frame_bytes == 0 {
+                return Ok(None);
+            }
+            let frames = bytes.len() / frame_bytes;
+            if self.skip_frames > 0 {
+                let drop = self.skip_frames.min(frames as u64) as usize;
+                bytes.drain(..drop * frame_bytes);
+                self.skip_frames -= drop as u64;
+                if bytes.is_empty() {
+                    continue;
                 }
-            } else {
-                self.samples32.resize(samples, 0);
-                decoded.copy_to_slice_interleaved::<i32, _>(&mut self.samples32[..]);
-                for sample in &self.samples32 {
-                    bytes.extend_from_slice(&sample.to_le_bytes());
+            }
+            if let Some(remaining) = self.remaining_frames {
+                let frames = (bytes.len() / frame_bytes) as u64;
+                if frames > remaining {
+                    bytes.truncate(remaining as usize * frame_bytes);
+                }
+                self.remaining_frames = Some(remaining.saturating_sub(frames.min(remaining)));
+                if bytes.is_empty() {
+                    return Ok(None);
                 }
             }
             return Ok(Some(bytes));
@@ -153,7 +305,15 @@ impl PcmDecoder {
 }
 
 pub fn decode_reader<R: MediaSource + 'static>(source: R, hint: Option<&str>) -> Result<Decoded> {
-    let mut decoder = PcmDecoder::open(source, hint)?;
+    decode_reader_with_trim(source, hint, None)
+}
+
+pub fn decode_reader_with_trim<R: MediaSource + 'static>(
+    source: R,
+    hint: Option<&str>,
+    trim: Option<Trim>,
+) -> Result<Decoded> {
+    let mut decoder = PcmDecoder::open_with_trim(source, hint, trim)?;
     let format = decoder.format();
     let mut pcm = Vec::with_capacity(
         format.sample_rate as usize * format.channels as usize * (format.bits as usize / 8) * 60,

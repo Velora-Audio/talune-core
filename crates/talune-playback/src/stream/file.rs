@@ -28,7 +28,10 @@ impl FileSource {
     fn open_inner(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
         let extension = path.extension().and_then(|value| value.to_str());
-        let decoder = PcmDecoder::open(file, extension)?;
+        let trim = extension
+            .filter(|extension| matches!(*extension, "m4a" | "mp4"))
+            .and_then(|_| crate::stream::mp4::trim_from_path(path));
+        let decoder = PcmDecoder::open_with_trim(file, extension, trim)?;
         let format = decoder.format();
         let total_frames = decoder.total_frames();
         Ok(Self {
