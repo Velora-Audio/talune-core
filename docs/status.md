@@ -40,7 +40,7 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 144 testes no core, incluindo 25 de integração do player com saída e
+- 157 testes no core, incluindo 27 de integração do player com saída e
   resolver falsos e 14 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
   `taluned-win`.
@@ -67,8 +67,9 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 - **Áudio**: DASH FLAC usa streaming por segmento; BTS legado ainda baixa a
   faixa inteira e não tem `Range`.
 - **HE-AAC**: `LOW` não tem SBR no Symphonia; não prometer áudio correto.
-- **Plataforma**: CoreAudio validado em macOS; WASAPI ainda precisa validar
-  `StreamMode::Streaming`. Sinks Android/Linux não existem.
+- **Plataforma**: CoreAudio validado em macOS; WASAPI shared validado com
+  `StreamMode::Streaming`, exclusive ainda pendente. Sinks Android/Linux não
+  existem.
 - **UI**: nenhuma tela.
 
 ## Pendências
@@ -79,7 +80,8 @@ Data: 2026-10-30. Fase: core portátil com player compartilhado e streaming DASH
 - Cache com expiração por idade e criptografia.
 - Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
 - Volume de hardware e release device explícito.
-- Streaming BTS por `Range` e validação WASAPI com `StreamMode::Streaming`.
+- Streaming BTS por `Range` cancelado (sem URL BTS; tudo medido é DASH);
+  validação WASAPI com `StreamMode::Streaming` pendente só em exclusive/DAC.
 - Implementar `credential.rs`, seleção por candidato e medição de teto.
 
 ## Critério para a primeira UI

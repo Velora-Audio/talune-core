@@ -1471,7 +1471,10 @@ git commit -m "feat(playback): stream legacy encrypted audio"
 
 ### Task 23: Windows em streaming e default
 
-> **Bloqueada em 2026-10-30:** não há host Windows/WASAPI para validar exclusive com `Streaming`; o default continua `Buffered` até essa prova.
+> **Parcial em 2026-10-31:** shared validado no Windows em 2026-10-30 (código
+> em `talune-windows` c75af40, device Odyssey G5 shared, LOSSLESS 44,1/16,
+> primeiro som em 0,4 s frio e 0,3 s quente); exclusive/DAC, bit-perfect,
+> gapless e corte de rede não medidos; default continua `Buffered`.
 
 **Files:**
 - Modify: `talune-windows/engine` (resolver)

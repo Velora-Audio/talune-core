@@ -108,6 +108,10 @@ produção sem override, ou logar o identificador para "diagnosticar".
 - `client_secret`, quando existir, vive apenas em build local e em
   configuração remota autenticada. Nunca em repositório, fixture ou doc.
 - Token de usuário vai para `SecretStore` da plataforma (`ADR` de segurança).
+- Backends hoje: Keychain no macOS; `FileStore` (`0600`, texto em disco) fora
+  dele, só para CLI dev. DPAPI/Credential Manager no Windows pertencem a
+  `talune-windows`; o core aceita store injetado
+  (`store::{load,save,clear}_tokens_with`).
 - Nenhum log recebe token, URL assinada, `client_id` ou secret.
 - Credencial de terceiro não é padrão em release e não é documentada com
   valor.

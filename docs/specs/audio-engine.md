@@ -1,7 +1,8 @@
 # Audio engine spec
 
-Última atualização: 2026-10-28. Código: `crates/talune-playback/src/lib.rs`,
-`talune-windows/engine/src/win.rs` e `talune-windows/engine/src/player.rs`.
+Última atualização: 2026-10-31. Código: `crates/talune-playback/src/lib.rs`,
+`crates/talune-player` e engines em `talune-windows/engine` e
+`talune-apple/native`.
 
 ## 1. Objetivo
 
@@ -17,19 +18,31 @@ O motor é síncrono e tem três peças:
 | --- | --- | --- |
 | `prepare` | playbackinfo + download + decifrar + cache FLAC | Windows/macOS/Linux |
 | `decode` | Symphonia 0.6.1 → PCM LE empacotado (S16/S32), ver [decoding](decoding.md) | todas as plataformas |
-| `Output` (Windows) | WASAPI exclusive, event-driven | `talune-windows/engine` |
-| `Output` (macOS) | CoreAudio com hog mode | `talune-apple/native`, não validado |
-| `play_queue` | fila com prefetch e reabertura por formato | `talune-windows/engine` |
+| `StreamSource` | DASH FLAC por segmento: fetch em série + decode em thread + ring PCM 3 s | core, opt-in `Streaming` |
+| `Output` (Windows) | WASAPI shared/exclusive + fallback | `talune-windows/engine` |
+| `Output` (macOS) | CoreAudio com hog mode | `talune-apple/native`, shared validado |
+| `talune-player` | fila, preload, gapless, recuperação sobre traits de saída | core, sem device |
 
 O core não exporta `play_queue` nem `list_devices`; esses símbolos pertencem ao
 engine de plataforma.
 
 ## 3. Pipeline atual
 
+Modo `Buffered` (default):
+
 ```
-playbackinfo → BTS → download completo → (OLD_AES?) → cache FLAC
+playbackinfo → BTS/DASH → download completo → (OLD_AES?) → cache FLAC/M4A
   → decode Symphonia (full, em memória) → PCM LE
-  → Output WASAPI exclusive (event-driven)
+  → Output WASAPI/CoreAudio
+```
+
+Modo `Streaming` (opt-in):
+
+```
+playbackinfo → manifest DASH FLAC
+  → GET init + segmento 0 → probe → primeiro som
+  → fetch em série + decode em thread → ring PCM 3 s → player puxa PCM
+  → write-through do init + segmentos em .part
 ```
 
 Modelo de escrita: por faixa inteira, com chunks por `get_available_space_in_frames`,
@@ -63,14 +76,15 @@ Fim de faixa/troca de formato: `drain` = sleep 400 ms + `stop_stream`.
 
 Comportamento atual:
 
-- Faixa `i+1` é baixada e decodificada em background enquanto `i` toca.
+- Faixa `i+1` é aberta em background pelo `talune-player` nos últimos 30 s
+  (`maybe_preload`); no modo `Buffered` baixa e decodifica, no modo
+  `Streaming` abre `init` + primeiro segmento.
 - Formato igual → mesmo `Output`, escrita contínua, sem reabrir dispositivo.
 - Formato diferente → drain por padding + reabertura no novo formato.
 
 Pendências de gapless (não implementado):
 
-- Streaming por HTTP range (hoje: download completo antes de tocar).
-- Ring buffer entre decoder e saída.
+- Streaming BTS por HTTP range (cancelado: tudo medido é DASH; ver Task 21).
 - Crossfade opcional (fora do MVP).
 
 ## 7. Bit-perfect
@@ -104,15 +118,19 @@ ou captura com loopback virtual.
 - Não há expiração por idade; a política é tamanho + recência.
 - Risco conhecido: plaintext em disco; o cache é local e não é sincronizado.
 
-## 9. macOS - CoreAudio (código inicial, não validado)
+## 9. macOS - CoreAudio (validado 2026-10-29/30)
 
 - Backend em `talune-apple/native/src/coreaudio.rs` com `coreaudio-rs` 0.14.
 - Hog mode via `toggle_hog_mode`; sample rate físico via
   `set_device_sample_rate` e `set_device_physical_stream_format`.
 - Callback interleaved i16/i32 com fila compartilhada e `Condvar`.
 - `play_queue`/`list_devices` em `talune-apple-native`.
-- Status: não compila hoje e não foi testado. Precisa de um Mac para corrigir,
-  compilar e validar.
+- Validado ponta a ponta em 2026-10-29: sessão do desktop, BTS FLAC `OLD_AES`,
+  decode e saída CoreAudio (shared, 44.1 kHz/16).
+- Streaming DASH validado em 2026-10-30 com `StreamMode::Streaming`: 16/44,
+  96/24 e 192/24, primeiro som em 0,2–1,2 s, seek de 30 s, fallback
+  exclusive → shared.
+- Pendente: exclusive/DAC/bit-perfect no macOS.
 - Critério de aceite: mesma linha `BIT-PERFECT` e faixa 44.1/16 saindo em
   44.1/16 com hog mode.
 

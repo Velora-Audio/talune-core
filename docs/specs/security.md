@@ -1,6 +1,6 @@
 # Security and privacy spec
 
-Última atualização: 2026-10-25.
+Última atualização: 2026-10-31.
 
 ## 1. Ativos
 
@@ -17,7 +17,9 @@
 | --- | --- | --- |
 | Secret em commit | crítico | `.env` no `.gitignore`; `status` mostra secret mascarado |
 | Token em log | alto | nenhum comando imprime token; URL só scheme/host/path |
-| Token em disco plano | médio | `%APPDATA%\Talune\tokens.json`; DPAPI é pendência conhecida |
+| Token em disco plano | médio | `SecretStore` da plataforma (Keychain no
+macOS; arquivo `0600` fora dele, só para CLI dev); fora do macOS o texto
+segue em disco até o DPAPI |
 | URL assinada vazada | médio | CLI não imprime query string |
 | MITM | alto | TLS via rustls em todas as chamadas |
 | Token de terceiros vazar | crítico | nada de client id/secret de terceiros no repo |
@@ -39,12 +41,16 @@
 
 | Dado | Onde hoje | Planejado |
 | --- | --- | --- |
-| Tokens | `%APPDATA%\Talune\tokens.json` (escrita atômica `.tmp` + rename) | DPAPI/Credential Manager antes do MVP gráfico |
+| Tokens | `SecretStore` da plataforma (Keychain no macOS; arquivo `0600` fora
+dele, só para CLI dev), com migração única do `tokens.json` legado | DPAPI/Credential Manager no Windows (dono: `talune-windows`) antes do MVP gráfico |
 | FLAC decifrado | `%LOCALAPPDATA%\Talune\<id>.flac`, sem expiração | LRU + limpeza ao fechar |
 | Secret dev | `.env` local, fora do Git | backend de login no app distribuído |
 
-O arquivo de tokens é JSON plano: aceitável só enquanto o projeto é CLI de
-desenvolvimento. Migration para DPAPI é pré-requisito da fase 3.
+O `FileStore` fora do macOS é texto em disco com `0600`: aceitável só
+enquanto o projeto é CLI de desenvolvimento. DPAPI no Windows é
+pré-requisito da fase 3 e pertence a `talune-windows`; o core expõe o
+`SecretStore` para injeção (`store::{load,save,clear}_tokens_with`) e mantém
+o `default_store` só para o CLI dev.
 
 ## 5. Fluxo legado experimental (ADR 0002)
 

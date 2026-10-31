@@ -37,7 +37,7 @@ o código vence: corrija o documento antes de continuar.
 | Histórico de reprodução | `talune-windows/engine` | feito |
 | Letras (texto e sincronizada) | `v1.rs` + CLI | feito |
 | Cache de faixa LRU | `cache.rs` | feito |
-| Prefetch da próxima faixa | `talune-windows/engine` | feito |
+| Preload da próxima faixa (últimos 30 s) | `crates/talune-player` | feito |
 | Rádio, mixes e autoplay | `v1.rs` + engine | feito |
 | Eventos do motor (broadcast) | `talune-windows/engine/src/player.rs` | feito |
 | Shared com fallback + valid bits + volume | `engine/src/win.rs`, `player.rs` | feito |
@@ -73,13 +73,14 @@ Windows e CoreAudio já saíram do core:
 | `mac.rs` | core | `talune-apple/native` |
 
 Pendente: criar `talune-ffi`, mover o transporte Unix/macOS e validar
-`StreamMode::Streaming` no WASAPI.
+`StreamMode::Streaming` no WASAPI exclusive (shared validado em 2026-10-30).
 
 ## 5. Próximos passos
 
 1. Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
 2. Criar `talune-ffi` e gerar bindings Swift e Kotlin.
-3. Validar `StreamMode::Streaming` no `talune-windows/engine`.
+3. Validar `StreamMode::Streaming` no `talune-windows/engine` em exclusive/DAC
+   (shared validado em 2026-10-30; default continua `Buffered`).
 4. Primeira tela Windows sobre `taluned-win`.
 5. Repos Apple e Android só quando houver fatia de UI.
 

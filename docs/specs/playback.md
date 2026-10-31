@@ -1,6 +1,6 @@
 # Playback spec
 
-Última atualização: 2026-10-30. Código: `crates/talune-api/src/v1.rs`,
+Última atualização: 2026-10-31. Código: `crates/talune-api/src/v1.rs`,
 `manifest.rs`, `decryption.rs`; `crates/talune-playback/src/lib.rs`.
 Detalhes de saída de áudio em [audio-engine](audio-engine.md).
 
@@ -162,8 +162,10 @@ resample, sem DSP, sem mixagem do SO.
 
 Indicador atual: linha impressa pelo CLI no formato
 `device: <nome> · <Hz> · <ch> · <bit> · BIT-PERFECT | FORMAT CONVERTED`.
-O `Output` guarda o formato negociado pelo WASAPI e recusa abrir quando ele
-difere do formato decodificado; não há conversão (ver [audio-engine](audio-engine.md)).
+O formato negociado pertence ao `Output` do engine (`talune-windows/engine`,
+`talune-apple/native`); o player compartilhado (`talune-player`) só consome
+`Source` pelos traits `Output`/`OutputFactory`. Sem conversão no core
+(ver [audio-engine](audio-engine.md)).
 
 ## 10. Critérios de aceite
 

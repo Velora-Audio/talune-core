@@ -105,9 +105,12 @@ Pare e pergunte antes de:
 - **Access tier**: app de desenvolvedor recebe preview de 30 s
   (`FULL_REQUIRES_HIGHER_ACCESS_TIER`); v1 exige `r_usr`, internal-only.
 - **Modo legado**: depende de sessão do desktop oficial; token expira em ~4 h.
-- **Áudio**: sem streaming por range e sem ring buffer.
+- **Áudio**: DASH FLAC usa streaming por segmento (opt-in `StreamMode::Streaming`,
+  ring PCM de 3 s); BTS legado segue sem `Range`. Default continua `Buffered`.
 - **Plataforma**: WASAPI, controller e daemon vivem em `talune-windows/engine`.
-  CoreAudio vive em `talune-apple/native`, ainda não validado em macOS.
+  CoreAudio vive em `talune-apple/native`, validado em macOS em 2026-10-29/30
+  (shared; streaming DASH 16/44, 96/24 e 192/24). WASAPI shared validado com
+  `Streaming` em 2026-10-30; exclusive/DAC pendente.
 
 ## 10. Shell
 
