@@ -2,10 +2,15 @@ name: ci
 
 on:
   push:
+    branches: [main, develop]
   pull_request:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -29,6 +34,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: talune-core
       - name: fmt
         run: cargo fmt --all --check
       - name: clippy
