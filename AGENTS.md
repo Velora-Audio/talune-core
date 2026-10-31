@@ -104,6 +104,9 @@ e `talune-android` ↔ `talune-apple/ios`.
 - O que depende de áudio, device, janela, permissão de sistema ou ciclo de vida
   fica na camada nativa de cada plataforma. WASAPI e CoreAudio podem divergir sem
   quebrar a paridade de experiência.
+- Recurso do TIDAL — auth, catálogo, biblioteca, faixa e fila — é implementado uma
+  vez aqui e consumido pelos quatro clientes. Bug corrigido aqui corrige os
+  quatro; não reimplemente no app.
 
 ## 9. Condições de parada
 
