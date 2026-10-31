@@ -123,9 +123,30 @@ Se um alias do PowerShell interceptar, chame `ls.exe`/`grep.exe` ou remova o
 alias. `NUL` substitui `/dev/null`. O escape do PowerShell é crase, não `\`.
 `dir`, `more`, `expand`, `kill`, `timeout` e `whoami` não são fornecidos.
 
+## Fluxo de branches
+
+| Branch | Papel | Origem | Destino |
+| --- | --- | --- | --- |
+| `main` | estável; só release e tag | `release/*` | tag |
+| `develop` | integração; default branch | `feat/`, `fix/`, `docs/*` | `main` via release |
+| `feat/`, `fix/`, `docs/*` etc. | trabalho curto | `develop` | PR para `develop` |
+| `release/x.y.z` | estabilização | `develop` | PR para `main` |
+| `hotfix/*` | correção urgente | `main` | PR para `main`, depois backmerge em `develop` |
+
+Regras de merge:
+
+- Feature, fix e docs entram por squash em `develop`; um PR vira um commit.
+- Release entra em `main` por merge commit, seguida da tag `vX.Y.Z`.
+- Hotfix entra em `main` por squash e volta em `develop` por merge.
+- Nunca mergear `develop` numa feature; rebase a feature em `develop`.
+- Nunca commit ou push direto em `main` ou `develop`.
+- Nunca `--no-verify`.
+- Branch mergeada é apagada.
+- PR para `develop` exige CI verde; PR para `main` exige branch `release/*` ou `hotfix/*`.
+- Não existe staging.
+
 ## Git e branches
 
-- `main` é protegida por convenção: não commite nem faça push direto nela.
 - Crie branch curta: `feat/...`, `fix/...`, `docs/...`, `test/...`, `refactor/...`, `chore/...`, `ci/...`, `build/...`, `perf/...`, `hotfix/...`, `release/...`, `audit/...` ou `integration/...`.
 - Instale os hooks locais com `./scripts/install-git-hooks.sh` (macOS/Linux) ou `.\scripts\install-git-hooks.ps1` (Windows).
 - Os hooks bloqueiam commit/push em `main`/`develop`, validam Conventional Commits e checam whitespace.
