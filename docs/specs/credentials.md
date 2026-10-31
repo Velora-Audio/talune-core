@@ -127,7 +127,8 @@ produção sem override, ou logar o identificador para "diagnosticar".
   `talune-windows`; Keychain nativo Apple e EncryptedSharedPreferences Android
   são injetados pelos apps. O core expõe
   `store::{load,save,clear}_tokens_with` e, para o engine migrar o cofre do
-  CLI, `secret::file_store()`.
+  CLI, `secret::file_store()`, marcado `doc(hidden)`: API de ponte/dev sem
+  ACL no Windows, não para app distribuído.
 - Nenhum log recebe token, URL assinada, `client_id` ou secret.
 - Credencial de terceiro não é padrão em release e não é documentada com
   valor. A exceção é o client ID Android público já adotado, registrado no

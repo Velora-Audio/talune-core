@@ -79,6 +79,7 @@ impl FileStore {
     }
 }
 
+#[doc(hidden)]
 pub fn file_store() -> Arc<dyn SecretStore> {
     Arc::new(FileStore)
 }
