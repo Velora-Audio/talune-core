@@ -101,8 +101,9 @@ e `talune-android` ↔ `talune-apple/ios`.
   Android), mas o comportamento não.
 - Feature que muda comportamento entra na spec e nos testes deste repo antes de
   chegar a qualquer cliente.
-- Só fica no app o que depende de janela, device, permissão de sistema ou ciclo
-  de vida da plataforma.
+- O que depende de áudio, device, janela, permissão de sistema ou ciclo de vida
+  fica na camada nativa de cada plataforma. WASAPI e CoreAudio podem divergir sem
+  quebrar a paridade de experiência.
 
 ## 9. Condições de parada
 
