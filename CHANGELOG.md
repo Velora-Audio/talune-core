@@ -7,6 +7,31 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Docs sincronizados com o streaming DASH: `AGENTS.md`, `docs/route.md`,
+  `docs/status.md`, `specs/audio-engine.md`, `specs/playback.md`,
+  `specs/security.md` e `specs/credentials.md` (Task 23 parcial, contagem de
+  testes, fronteiras de engine, `SecretStore` por plataforma).
+- `StreamSource::open` cai para a rede quando o cache quente está corrompido
+  (o arquivo inválido é removido e a faixa é baixada de novo).
+- `total_frames` do streaming usa arredondamento em vez de truncamento, para
+  o refetch não recusar a faixa por 1 frame de erro.
+- `cleanup_parts` roda em `spawn_blocking` para não bloquear o executor na
+  abertura da faixa.
+- Teste `gapless_switch_clears_stale_buffering` drena a janela após o
+  `TrackStarted`: o clear de buffering é emitido na iteração seguinte do
+  player, então a coleta podia terminar antes dele (flake, sem bug de
+  máquina de estados).
+- `Ceiling`/`ladder` compilam com `Quality` sem `Copy` (protocolo passa a
+  aceitar qualidade desconhecida); sem mudança de semântica.
+
+### Added
+
+- `talune-api`: `store::{load,save,clear}_tokens_with(&dyn SecretStore)` para
+  a plataforma injetar seu cofre; `default_store` segue só para CLI dev.
+  `SecretStore` reexportado na raiz do crate.
+
 ### Changed
 
 - Auth segue o padrão de mercado (ADR 0010): cliente mobile, PKCE com redirect
