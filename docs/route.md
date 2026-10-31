@@ -1,6 +1,6 @@
 # Rota do Talune Core
 
-Atualizado em 2026-10-30. Este repositório inicia um histórico novo.
+Atualizado em 2026-10-31. Este repositório inicia um histórico novo.
 
 Leia este arquivo antes de qualquer tarefa. Se código e documento divergirem,
 o código vence: corrija o documento antes de continuar.
@@ -18,7 +18,7 @@ o código vence: corrija o documento antes de continuar.
 
 | Área | Onde | Estado |
 | --- | --- | --- |
-| OAuth PKCE + refresh | `talune-api/src/auth.rs` | feito |
+| OAuth PKCE + refresh single-flight + cofre injetado | `talune-api/src/auth.rs`, `store.rs`, `secret.rs` | feito; app ainda precisa injetar store nativo |
 | Sessão desktop (INTERNAL/PARTNER) | `desktop_session.rs` | feito |
 | v1 catálogo/playbackinfo | `v1.rs` | feito |
 | v2 search/track/manifest | `v2.rs` | feito |

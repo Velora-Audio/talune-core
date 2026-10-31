@@ -37,7 +37,8 @@ Auth/DRM NÃO estão resolvidos por esta branch.
 ## P0/P1 remanescentes
 
 1. `Auth` persiste por `default_store` em login/refresh; falta `Auth::with_store`
-   ou equivalente (dono: repo do app).
+   ou equivalente (dono: repo do app). Resolvido na branch
+   `feat/community-auth` com `Auth::new(config, store)`; ver ADR 0011.
 2. `desktop_session` sem gate de política.
 3. `licenseUrl`/`drmData` não aplicados.
 4. OLD_AES (BTS legado) e client id de terceiro seguem no código; política DRM

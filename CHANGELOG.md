@@ -31,11 +31,23 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 - `talune-api`: `store::{load,save,clear}_tokens_with(&dyn SecretStore)` para
   a plataforma injetar seu cofre; `default_store` segue só para CLI dev.
   `SecretStore` reexportado na raiz do crate.
+- `talune-api`: `Auth::new(config, store)` exige `SecretStore` injetado;
+  sessão em memória, refresh single-flight e `TokenSource` para o `V1Client`.
+  `default_store` passa a devolver `Arc<dyn SecretStore>` e `SecretStore` exige
+  `Send + Sync`.
+- `talune-api`: access token só em memória no caminho refreshable; cofre grava
+  refresh + metadados, migra `tokens.json` e reporta cofre corrompido.
+- `talune-api`: `get_json` repete 429 com `Retry-After`, como `playback_info`.
 
 ### Changed
 
 - Auth segue o padrão de mercado (ADR 0010): cliente mobile, PKCE com redirect
 externo, escopos `r_usr w_usr`, sem secret.
+- Auth segue a política de comunidade do ADR 0011: client ID Android público
+documentado sem valor, storage por cofre, refresh single-flight e risco de
+ToS explícito.
+- CLI `logout` revoga no servidor e limpa o cofre; `status`, `sync-token` e
+`import-token` usam o `SecretStore` do CLI.
 
 ### Added
 
