@@ -13,7 +13,7 @@ SQLite, favoritos, busca multi-entidade, shuffle e fila persistida.
 
 ## Fase 2 — Áudio Windows (concluída)
 
-Download, `OLD_AES`, cache FLAC, Symphonia, WASAPI exclusive, seleção de
+Download em claro, cache FLAC, Symphonia, WASAPI exclusive, seleção de
 dispositivo, prefetch e indicador de bit-perfect.
 
 Pendências de qualidade: gapless auditável, 96/24 validado, recuperação de DAC

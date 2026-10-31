@@ -7,6 +7,20 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Changed
+
+- Playback v1 recusa `licenseUrl`, `drmData`, `ContentProtection` e BTS
+  cifrado com erro tipado (`DrmUnavailable`/`Encrypted`), sem buscar licença,
+  iniciar CDM ou cair de tier para contornar proteção (ADR 0012).
+- BTS e DASH FLAC em claro seguem funcionando; cache, seek e streaming não
+  mudam.
+
+### Removed
+
+- Caminho `OLD_AES`: `decryption.rs`, master key, `prepare_legacy`, comando
+  `decrypt-probe` e dependências `aes`/`cbc`/`ctr`. `legacy=true` agora retorna
+  `PlaybackError::Encrypted`.
+
 ### Fixed
 
 - Docs sincronizados com o streaming DASH: `AGENTS.md`, `docs/route.md`,

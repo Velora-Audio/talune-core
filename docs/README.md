@@ -17,7 +17,7 @@
 
 - [Produto](specs/product.md): visão, personas e escopo.
 - [Autenticação](specs/auth.md): OAuth PKCE, sessão e tokens.
-- [Playback](specs/playback.md): v1, manifest BTS, OLD_AES e fila.
+- [Playback](specs/playback.md): v1, BTS/DASH em claro, recusa de DRM e fila.
 - [Decoding](specs/decoding.md): FLAC/AAC para PCM, limites e verificação.
 - [Motor de áudio](specs/audio-engine.md): abstração, WASAPI, dispositivos.
 - [CLI](specs/cli.md): comandos, flags e exemplos.

@@ -1,7 +1,7 @@
 # Playback spec
 
 Última atualização: 2026-10-31. Código: `crates/talune-api/src/v1.rs`,
-`manifest.rs`, `decryption.rs`; `crates/talune-playback/src/lib.rs`.
+`manifest.rs`; `crates/talune-playback/src/lib.rs`, `dash.rs`, `stream/`.
 Detalhes de saída de áudio em [audio-engine](audio-engine.md).
 
 ## 1. Objetivo
@@ -39,15 +39,16 @@ faixa limpa o campo antes do novo `track.started`, mas o `playback.state` de
 clear pode chegar depois do `track.started`. `FileSource` e `DecodedSource`
 nunca reportam buffering.
 
-### 2.2 BTS legado (experimental, ADR 0002)
+### 2.2 BTS em claro (experimental, ADR 0002)
 
 ```
 sessão do desktop oficial (sync-token / import-token)
   → cache hit? devolve o arquivo e encerra
   → GET /v1/tracks/{id}/playbackinfopostpaywall
+  → recusa se licenseUrl/drmData/ContentProtection existir
   → manifest BTS (base64)
+  → recusa se encryptionKey/keyId/encryptionType != NONE
   → download completo da primeira URL
-  → se keyId: deriva chave OLD_AES e decifra
   → grava FLAC em cache
   → decode Symphonia → PCM empacotado
   → WASAPI exclusive
@@ -62,21 +63,31 @@ Parâmetros do playbackinfo:
 
 ## 3. Regras de DRM
 
-O Talune **não contorna Widevine/FairPlay**.
+O Talune **não contorna Widevine/FairPlay/PlayReady** e **não busca licença**.
+Decisão completa no [ADR 0012](../adr/0012-community-playback-drm-policy.md).
 
-No modo legado experimental, o BTS pode vir com `encryptionType: OLD_AES` e
-`keyId`. Esse caminho é permitido apenas com sessão própria do usuário, como
-modo opt-in e sem redistribuição (ADR 0002).
+O caminho de playback recusa com erro tipado, antes de baixar áudio:
 
-Se qualquer condição abaixo for verdadeira em um cenário não coberto pelo
-OLD_AES, o caminho recusa a faixa:
+| Sinal | Erro |
+| --- | --- |
+| `licenseUrl` não vazio no playbackinfo | `PlaybackError::DrmUnavailable` |
+| `drmData` presente no playbackinfo | `PlaybackError::DrmUnavailable` |
+| `ContentProtection` em qualquer nível do MPD | `PlaybackError::DrmUnavailable` |
+| BTS com `encryptionKey`, `keyId` ou `encryptionType != NONE` | `PlaybackError::Encrypted` |
 
-- `licenseUrl` presente e não vazio;
-- `manifestMimeType` fora de `application/vnd.tidal.bts`;
-- DRM de vídeo (Widevine/FairPlay);
-- URL de áudio responde 403/DRM desconhecido.
+Comportamento:
 
-Comportamento: erro explícito, sem tentar CDM.
+- Não há CDM, keystore, proxy de licença, chave embutida nem fallback que
+  contorne a proteção.
+- A escada de qualidade não tenta outro tier depois de `drm_unavailable` ou
+  `Encrypted`. Só um tier em claro devolvido pelo servidor na mesma resposta
+  pode tocar.
+- O modo legado (`TidalResolver::new(..., true)` / `StreamSource::open(...,
+  true)`) é recusado com `PlaybackError::Encrypted`; não existe opt-in
+  `OLD_AES`.
+- O cache antigo de builds que decifravam `OLD_AES` pode conter FLAC em claro.
+  Ele não é usado para criar novo caminho de decifra; limpe com
+  `talune cache clear` ao atualizar de uma build anterior.
 
 ## 4. Manifest BTS
 
@@ -86,27 +97,22 @@ Campos consumidos (`BtsManifest` em `manifest.rs`):
 | --- | --- |
 | `mimeType`, `codecs` | badge de qualidade (futuro) |
 | `urls` | primeira URL é a usada; podem haver múltiplas CDNs |
-| `encryptionKey` | marca `encrypted()` |
-| `encryptionType`, `keyId` | `security_token()` para derivar chave OLD_AES |
+| `encryptionKey` | se não vazio, recusa `Encrypted` |
+| `encryptionType` | qualquer valor diferente de `NONE` recusa `Encrypted` |
+| `keyId` | se não vazio, recusa `Encrypted` |
 
 - A URL é assinada; não logar query string (o CLI imprime só scheme/host/path).
-- Cache do áudio decifrado: `%LOCALAPPDATA%\Talune\<id>.flac`.
-- Testes unitários cobrem parse BTS com e sem `encryptionKey`
+- Cache do áudio em claro: `%LOCALAPPDATA%\Talune\<id>.flac`.
+- `security_token()` foi removido; o `keyId` não é mais exposto para derivação.
+- Testes unitários cobrem parse BTS claro e recusa de cifra
   (`manifest_tests.rs`).
 
-## 5. Descriptografia OLD_AES
+## 5. Descriptografia
 
-`decryption.rs` (testado):
-
-1. `keyId` é base64: `[16 bytes IV][ciphertext]`.
-2. O IV decifra com AES-256-CBC usando a master key pública; o plaintext
-   entrega `key[16]` + `nonce[8]`.
-3. O payload usa AES-128-CTR (`Ctr64BE`) com IV = nonce + zeros.
-
-A master key é pública e não é segredo do usuário.
-O caminho é usado só quando `keyId` está presente no manifest e o chamador
-passa `prepare_legacy` ou liga `TALUNE_LEGACY=1`. O padrão recusa a faixa
-criptografada.
+Não existe caminho de descriptografia no produto. `decryption.rs`, a master key
+e as dependências `aes`/`cbc`/`ctr` foram removidos. Um manifesto BTS cifrado
+recebe `PlaybackError::Encrypted`; um MPD com `ContentProtection` recebe
+`PlaybackError::DrmUnavailable`.
 
 ## 6. Decode
 
@@ -149,7 +155,10 @@ O core planeja a fila em `queue.rs`; o engine Windows executa em
 | rede, timeout ou 5xx no segmento | retry com backoff exponencial dentro de janela de 10 s; depois `FetchError::Network`/`FetchError::Status`, sem URL |
 | 403/410/404 ou rede no init ou no segmento 0 | `playback_info` refeito uma vez, plano DASH refeito, init e segmento 0 baixados de novo; sem segunda tentativa |
 | manifest sem URL | erro `manifest sem URL` |
-| `keyId` ausente + `encryptionKey` presente | baixa cifrado e falha no decode |
+| `licenseUrl`/`drmData` no playbackinfo | `PlaybackError::DrmUnavailable`, sem download |
+| `ContentProtection` no MPD | `PlaybackError::DrmUnavailable`, sem segmento |
+| BTS com `encryptionKey`/`keyId`/`encryptionType != NONE` | `PlaybackError::Encrypted`, sem download |
+| modo legado pedido (`legacy=true`) | `PlaybackError::Encrypted`, sem rede |
 | WASAPI recusa formato | erro `formato exclusivo` |
 | Dispositivo não encontrado | erro `dispositivo não encontrado: <nome>` |
 | Resposta curta no probe | erro `resposta curta` |
@@ -170,7 +179,10 @@ O formato negociado pertence ao `Output` do engine (`talune-windows/engine`,
 ## 10. Critérios de aceite
 
 - `probe` retorna `fLaC` e `licenseUrl` vazio.
-- `decrypt-probe` confirma magic `fLaC` após decifrar.
+- playbackinfo com `licenseUrl`/`drmData` retorna `DrmUnavailable` sem GET de
+  áudio.
+- MPD com `ContentProtection` retorna `DrmUnavailable` sem segmento.
+- BTS com `keyId` retorna `Encrypted` sem GET de áudio.
 - Faixa 44.1/16 toca em 44.1/16 no WASAPI exclusive.
 - Fila com várias faixas do mesmo álbum não reabre o dispositivo entre faixas.
 - Nenhum log contém token ou URL assinada.

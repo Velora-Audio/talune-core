@@ -88,6 +88,9 @@ impl StreamSource {
         quality: &str,
         legacy: bool,
     ) -> Result<Self> {
+        if legacy {
+            return Err(anyhow::Error::new(PlaybackError::Encrypted));
+        }
         let _ =
             tokio::task::spawn_blocking(|| cache::cleanup_parts(Duration::from_secs(24 * 60 * 60)))
                 .await;
@@ -101,6 +104,7 @@ impl StreamSource {
         let mut expected_format = None;
         let (actual_quality, prepared) = loop {
             let info = client.playback_info(track_id, quality).await?;
+            info.ensure_clear()?;
             ensure_full_track(&info)?;
             let actual_quality = info.audio_quality.as_deref().unwrap_or(quality).to_string();
             if actual_quality != quality {
@@ -109,9 +113,6 @@ impl StreamSource {
                         return Ok(source);
                     }
                 }
-            }
-            if legacy {
-                return Err(StreamUnsupported("modo legado".to_string()).into());
             }
             match prepare_stream(&info, &actual_quality, &mut expected_format).await {
                 Ok(prepared) => break (actual_quality, prepared),
@@ -546,6 +547,7 @@ async fn prepare_stream(
     actual_quality: &str,
     expected_format: &mut Option<AudioFormat>,
 ) -> Result<StreamPrepared> {
+    info.ensure_clear()?;
     if !info.is_dash() {
         return Err(StreamUnsupported("manifesto não é DASH".to_string()).into());
     }
@@ -622,6 +624,7 @@ async fn reload_plan(
         .playback_info(track_id, quality)
         .await
         .map_err(playback_error)?;
+    info.ensure_clear().map_err(playback_error)?;
     ensure_full_track(&info).map_err(network_error)?;
     if !info.is_dash() {
         return Err(SourceError::Decode("manifesto não é DASH".to_string()));
@@ -927,6 +930,20 @@ mod tests {
             }
         });
         (port, hits)
+    }
+
+    #[tokio::test]
+    async fn legacy_stream_is_refused() {
+        let track_id = i64::from(rand::random::<u32>()) + 1_000_000_000;
+        let client = V1Client::new("token".to_string(), "BR");
+        let error = match StreamSource::open(client, track_id, "LOSSLESS", true).await {
+            Ok(_) => panic!("modo legado deve recusar"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            error.downcast_ref::<PlaybackError>(),
+            Some(PlaybackError::Encrypted)
+        ));
     }
 
     #[tokio::test]

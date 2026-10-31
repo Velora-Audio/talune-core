@@ -22,14 +22,15 @@
 | URL assinada vazada | médio | CLI não imprime query string |
 | MITM | alto | TLS via rustls em todas as chamadas |
 | Token de terceiros vazar | crítico | nada de client id/secret de terceiros no repo |
-| DRM bypass | crítico | proibido no código |
+| DRM bypass | crítico | `licenseUrl`/`drmData`/`ContentProtection`/BTS cifrado recusam com erro tipado; sem CDM, licença ou chave |
 
 ## 3. Regras
 
 1. Nenhum segredo hardcoded.
 2. Nenhum token em log, crash report ou telemetria.
 3. Nenhuma URL de áudio completa em log.
-4. Nenhum bypass de Widevine/FairPlay.
+4. Nenhum bypass de Widevine/FairPlay/PlayReady e nenhuma busca de licença,
+   CDM ou chave.
 5. Nenhum client id/secret de terceiros no repositório, exceto o client ID
    Android público já adotado (identificador, não segredo; ADR 0011). O client
    interno do desktop é referido genericamente.
@@ -48,7 +49,7 @@
 | Access token | Só memória de `Auth` no caminho refreshable | — |
 | Refresh + metadados | `SecretStore` injetado, com migração única do `tokens.json` legado | DPAPI/Credential Manager no Windows (dono: `talune-windows`); Keychain nativo Apple; Keystore/EncryptedSharedPreferences Android |
 | Token legado sem refresh | `SecretStore`, por exceção documentada | remove com o modo legado |
-| FLAC decifrado | `%LOCALAPPDATA%\Talune\<id>.flac`, sem expiração | LRU + limpeza ao fechar |
+| FLAC em claro | `%LOCALAPPDATA%\Talune\<id>.flac`, sem expiração | LRU + limpeza ao fechar; builds antigas podem ter cache derivado de OLD_AES, limpar ao migrar |
 | Secret dev | `.env` local, fora do Git | backend de login no app distribuído |
 
 O `FileStore` fora do macOS é texto em disco com `0600`: aceitável só
@@ -103,7 +104,7 @@ O usuário é responsável pela própria conta e pelo uso do software.
 
 - Implementar DPAPI/Credential Manager em `talune-windows` e injetar o store.
 - Injetar Keychain nativo em `talune-apple` e Keystore em `talune-android`.
-- Timeout no download do caminho de áudio (`prepare`, `decrypt-probe`).
+- Timeout no download do caminho de áudio (`prepare`).
 - Limite/limpeza do cache FLAC plaintext.
 - Secret scan no CI.
 - Pinning de certificado no host de auth.

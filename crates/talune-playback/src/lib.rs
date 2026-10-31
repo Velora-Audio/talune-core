@@ -1,8 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use std::fs;
 use std::path::PathBuf;
-use talune_api::decryption;
-use talune_api::{BtsManifest, PlaybackInfo, V1Client};
+use talune_api::{PlaybackInfo, V1Client};
 
 pub mod cache;
 pub mod dash;
@@ -15,24 +14,12 @@ pub use stream::decode::{decode_reader, PcmDecoder};
 pub use talune_player::Decoded;
 
 pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<PathBuf> {
-    prepare_inner(client, track_id, quality, false).await
-}
-
-pub async fn prepare_legacy(client: &V1Client, track_id: i64, quality: &str) -> Result<PathBuf> {
-    prepare_inner(client, track_id, quality, true).await
-}
-
-async fn prepare_inner(
-    client: &V1Client,
-    track_id: i64,
-    quality: &str,
-    allow_legacy: bool,
-) -> Result<PathBuf> {
     if let Some(path) = cache::find(track_id, quality)? {
         return Ok(path);
     }
 
     let info = client.playback_info(track_id, quality).await?;
+    info.ensure_clear()?;
     ensure_full_track(&info)?;
 
     let actual_quality = info.audio_quality.as_deref().unwrap_or(quality);
@@ -56,16 +43,9 @@ async fn prepare_inner(
         (bytes, "m4a")
     } else {
         let bts = info.bts()?;
-        let legacy_token = legacy_token(&bts, allow_legacy)?;
+        bts.ensure_clear()?;
         let url = bts.urls.first().context("manifest sem URL")?.clone();
-        let encrypted = fetch_audio(http, &url, "baixar áudio").await?;
-        let plain = match legacy_token {
-            Some(token) => {
-                let key = decryption::derive_old_aes_key(token)?;
-                decryption::decrypt_with_key(&key, &encrypted)
-            }
-            None => encrypted,
-        };
+        let plain = fetch_audio(http, &url, "baixar áudio").await?;
         (plain, "flac")
     };
 
@@ -103,13 +83,6 @@ pub(crate) fn ensure_full_track(info: &PlaybackInfo) -> Result<()> {
     Ok(())
 }
 
-fn legacy_token(bts: &BtsManifest, allow_legacy: bool) -> Result<Option<&str>> {
-    match bts.security_token() {
-        Some(_) if !allow_legacy => Err(anyhow!("faixa criptografada; modo legado desligado")),
-        token => Ok(token),
-    }
-}
-
 pub fn decode_cached(path: &PathBuf) -> Result<Decoded> {
     match decode(path) {
         Ok(decoded) => Ok(decoded),
@@ -128,10 +101,10 @@ pub fn decode(path: &PathBuf) -> Result<Decoded> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_full_track, fetch_audio, http_error, legacy_token};
+    use super::{ensure_full_track, fetch_audio, http_error};
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use talune_api::{BtsManifest, PlaybackInfo};
+    use talune_api::{BtsManifest, PlaybackError, PlaybackInfo};
 
     const SECRET: &str = "buffered-signed-token";
 
@@ -223,6 +196,7 @@ mod tests {
             manifest_mime_type: None,
             manifest: None,
             license_url: None,
+            drm_data: None,
             streaming_session_id: None,
             asset_presentation: presentation.map(str::to_string),
         }
@@ -248,13 +222,12 @@ mod tests {
     }
 
     #[test]
-    fn encrypted_track_requires_legacy_mode() {
-        assert!(legacy_token(&bts(Some("token")), false).is_err());
-        assert_eq!(
-            legacy_token(&bts(Some("token")), true).unwrap(),
-            Some("token")
-        );
-        assert_eq!(legacy_token(&bts(None), false).unwrap(), None);
-        assert_eq!(legacy_token(&bts(Some("")), false).unwrap(), None);
+    fn encrypted_bts_is_refused() {
+        assert!(matches!(
+            bts(Some("token")).ensure_clear(),
+            Err(PlaybackError::Encrypted)
+        ));
+        assert!(bts(Some("")).ensure_clear().is_ok());
+        assert!(bts(None).ensure_clear().is_ok());
     }
 }

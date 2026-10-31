@@ -25,7 +25,6 @@ parseados **antes** de carregar config, então erro de CLI não depende do
 | `v2-user` | v2 | sim |
 | `v2-manifest` | v2 | sim |
 | `v2-probe` | v2 | sim |
-| `decrypt-probe` | legado | sim (INTERNAL/PARTNER) |
 | `play` | áudio | sim (INTERNAL/PARTNER) |
 | `queue` | áudio | sim (INTERNAL/PARTNER) |
 | `devices` | áudio | não |
@@ -207,7 +206,8 @@ bts.urls: 3
 primeira URL: https://.../...
 ```
 
-`bts.encrypted: true` indica `encryptionKey` ou `keyId` (OLD_AES).
+`bts.encrypted: true` indica `encryptionKey`, `keyId` ou `encryptionType !=
+NONE`. Nesse caso o playback recusa com `PlaybackError::Encrypted`.
 
 ### `probe <id> --quality LOSSLESS`
 
@@ -218,8 +218,8 @@ probe: 206 Partial Content · audio/flac · bytes 0-4095/31997058 · 4096 bytes
 magic: [66, 4c, 61, 43]
 ```
 
-`magic: [66, 4c, 61, 43]` é `fLaC` em texto plano. Se o manifest tiver `keyId`,
-os bytes viram cifrados — usar `decrypt-probe` neste caso.
+`magic: [66, 4c, 61, 43]` é `fLaC` em texto plano. Manifesto cifrado ou
+protegido é recusado antes do GET.
 
 ## 4. API v2 (openapi.tidal.com)
 
@@ -256,24 +256,7 @@ maior.
 
 `v2-manifest` + GET com `Range: bytes=0-4095` na URI DASH (MPD, não FLAC).
 
-## 5. Legado: descriptografia
-
-### `decrypt-probe <id> --quality LOSSLESS`
-
-Playbackinfo → BTS → `keyId` → deriva chave OLD_AES → GET
-`Range: bytes=0-4095` → decifra → imprime magic. Guarda: resposta com menos de
-4 bytes gera erro (`resposta curta`).
-
-```
-$ talune decrypt-probe 123456
-...
-encrypted=true decrypted_magic=[66, 4c, 61, 43]
-decrypt ok: FLAC
-```
-
-`decrypt ok: FLAC` confirma o caminho OLD_AES de ponta a ponta.
-
-## 6. Áudio
+## 5. Áudio
 
 ### `play <id> --quality LOSSLESS [--seconds <n>] [--start <s>] [--device <id-ou-nome>] [--exclusive]`
 
@@ -406,12 +389,13 @@ talune daemon device.select --params-file tmp\device.json
 talune daemon exclusive.set --params-file tmp\exclusive.json
 ```
 
-## 7. Segurança e avisos
+## 6. Segurança e avisos
 
 - `status` mascara o secret; nenhum comando imprime access token, refresh
   token ou query string de URL assinada.
 - `import-token` aceita token só via stdin.
-- `sync-token`/`decrypt-probe`/`play`/`queue` são o modo legado experimental
-  (ADR 0002): exigem sessão do desktop oficial, violam ToS e risco de ban.
+- `sync-token`/`play`/`queue` usam a sessão do desktop oficial no modo legado
+  experimental (ADR 0002): violam ToS e têm risco de ban. `OLD_AES` e
+  `decrypt-probe` não existem mais; conteúdo cifrado ou DRM é recusado.
 - Refresh + metadados ficam no `SecretStore`; access token só em memória.
   `tokens.json` legado é migrado e removido. `logout` revoga e limpa o cofre.

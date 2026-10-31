@@ -25,7 +25,7 @@ o app oficial no uso diário, com biblioteca, busca, fila, letras, rádio, mixes
 | Autenticação OAuth PKCE | feito |
 | Sessão do desktop oficial (legado) | feito, experimental |
 | Catálogo v1/v2 | feito |
-| BTS + OLD_AES | feito |
+| BTS + DASH em claro | feito; DRM/OLD_AES recusam |
 | DASH/AAC | parcial, download completo |
 | FLAC + AAC-LC + decode | feito, Symphonia 0.6.1, full-file |
 | WASAPI shared | feito |
@@ -47,7 +47,7 @@ o app oficial no uso diário, com biblioteca, busca, fila, letras, rádio, mixes
 ## 3. Componentes
 
 ```
-crates/talune-api       OAuth, tokens, v1/v2, BTS, OLD_AES, sessão desktop
+crates/talune-api       OAuth, tokens, v1/v2, BTS, DRM refusal, sessão desktop
 crates/talune-playback  download, decode, DASH, fila e cache
 crates/talune-library   SQLite: favoritos, downloads, labels, histórico, fila
 crates/talune-cli       binário talune e cliente do daemon
@@ -85,9 +85,8 @@ Windows. Apple usa UniFFI; Android usa `TalunePlaybackService`.
 
 ```
 playbackinfo
-  -> BTS (FLAC + OLD_AES) ou DASH (AAC/fMP4)
+  -> BTS (FLAC) ou DASH (FLAC/AAC) em claro
   -> download
-  -> decrypt (BTS)
   -> decode Symphonia
   -> PCM inteiro intercalado
   -> WASAPI shared ou exclusive

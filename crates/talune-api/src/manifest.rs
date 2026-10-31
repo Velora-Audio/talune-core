@@ -1,7 +1,9 @@
+use crate::v1::PlaybackError;
 use anyhow::{anyhow, Context, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +14,7 @@ pub struct PlaybackInfo {
     pub manifest_mime_type: Option<String>,
     pub manifest: Option<String>,
     pub license_url: Option<String>,
+    pub drm_data: Option<Value>,
     pub streaming_session_id: Option<String>,
     pub asset_presentation: Option<String>,
 }
@@ -44,6 +47,21 @@ impl PlaybackInfo {
             })
             .unwrap_or(false)
     }
+
+    pub fn drm_protected(&self) -> bool {
+        self.license_url
+            .as_deref()
+            .is_some_and(|url| !url.trim().is_empty())
+            || self.drm_data.is_some()
+    }
+
+    pub fn ensure_clear(&self) -> Result<(), PlaybackError> {
+        if self.drm_protected() {
+            Err(PlaybackError::DrmUnavailable)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -66,16 +84,25 @@ impl BtsManifest {
     pub fn encrypted(&self) -> bool {
         self.encryption_key
             .as_ref()
-            .map(|key| !key.is_empty())
+            .map(|key| !key.trim().is_empty())
             .unwrap_or(false)
             || self
                 .key_id
                 .as_ref()
-                .map(|key| !key.is_empty())
+                .map(|key| !key.trim().is_empty())
                 .unwrap_or(false)
+            || self
+                .encryption_type
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty() && !value.eq_ignore_ascii_case("NONE"))
     }
 
-    pub fn security_token(&self) -> Option<&str> {
-        self.key_id.as_deref().filter(|value| !value.is_empty())
+    pub fn ensure_clear(&self) -> Result<(), PlaybackError> {
+        if self.encrypted() {
+            Err(PlaybackError::Encrypted)
+        } else {
+            Ok(())
+        }
     }
 }

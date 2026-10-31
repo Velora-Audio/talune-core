@@ -1,5 +1,9 @@
 # ADR 0002 — Sessão oficial e OLD_AES no modo legado
 
+Status: substituído em 2026-10-31 pelo [ADR 0012](0012-community-playback-drm-policy.md)
+quanto ao `OLD_AES`. A sessão do desktop oficial (leitura e `sync-token`)
+continua no modo legado experimental; a decifra foi removida.
+
 ## Contexto
 
 O caminho oficial (developer app + v2/SDK) entrega apenas preview no desktop:

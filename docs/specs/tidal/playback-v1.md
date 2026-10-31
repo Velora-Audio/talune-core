@@ -40,7 +40,9 @@ Authorization: Bearer <user token>
 
 ## Regra
 
-- `licenseUrl` vazio + sem `drmData` = FLAC.
-- `encryptionType: OLD_AES` + `keyId`: modo legado experimental (ADR 0002),
-  somente com sessão própria.
+- `licenseUrl` vazio e sem `drmData` = áudio em claro.
+- `licenseUrl`/`drmData`/`ContentProtection`: `PlaybackError::DrmUnavailable`;
+  não buscar licença, não iniciar CDM, não contornar.
+- `encryptionKey`, `keyId` ou `encryptionType != NONE`: `PlaybackError::Encrypted`.
+  `OLD_AES` foi removido; não há opt-in.
 - Widevine/FairPlay/DRM de vídeo: recusar; não contornar.

@@ -36,6 +36,9 @@ Auth/DRM NÃO estão resolvidos por esta branch.
 
 ## P0/P1 remanescentes
 
+Atualização 2026-10-31: itens 3 e 4 foram tratados na branch
+`feat/community-playback` (ADR 0012); os demais seguem abertos.
+
 1. `Auth` persiste por `default_store` em login/refresh; falta `Auth::with_store`
    ou equivalente (dono: repo do app). Resolvido na branch
    `feat/community-auth` com `Auth::new(config, store)`; ver ADR 0011.

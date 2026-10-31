@@ -1,6 +1,6 @@
 use crate::quality::{ladder, next_lower};
 use crate::stream::{StreamMode, StreamSource, StreamUnsupported};
-use crate::{decode_cached, prepare, prepare_legacy};
+use crate::{decode_cached, prepare};
 use anyhow::anyhow;
 use std::sync::Arc;
 use talune_api::{Ceiling, PlaybackError, V1Client};
@@ -46,11 +46,10 @@ impl Resolver for TidalResolver {
             .to_string();
         let legacy = self.legacy;
         Box::pin(async move {
-            let path = if legacy {
-                prepare_legacy(&client, track_id, &quality).await?
-            } else {
-                prepare(&client, track_id, &quality).await?
-            };
+            if legacy {
+                return Err(anyhow::Error::new(PlaybackError::Encrypted));
+            }
+            let path = prepare(&client, track_id, &quality).await?;
             tokio::task::spawn_blocking(move || decode_cached(&path))
                 .await
                 .map_err(|error| anyhow!("decode: {error}"))?
@@ -67,14 +66,17 @@ impl Resolver for TidalResolver {
         let legacy = self.legacy;
         let mode = self.mode;
         Box::pin(async move {
+            if legacy {
+                return Err(anyhow::Error::new(PlaybackError::Encrypted));
+            }
             loop {
                 let result = if mode == StreamMode::Buffered {
-                    buffered_open(client.clone(), legacy, track_id, &current).await
+                    buffered_open(client.clone(), track_id, &current).await
                 } else {
-                    match StreamSource::open(client.clone(), track_id, &current, legacy).await {
+                    match StreamSource::open(client.clone(), track_id, &current, false).await {
                         Ok(source) => Ok(Box::new(source) as Box<dyn Source>),
                         Err(error) if error.downcast_ref::<StreamUnsupported>().is_some() => {
-                            buffered_open(client.clone(), legacy, track_id, &current).await
+                            buffered_open(client.clone(), track_id, &current).await
                         }
                         Err(error) => Err(error),
                     }
@@ -102,15 +104,10 @@ impl Resolver for TidalResolver {
 
 async fn buffered_open(
     client: V1Client,
-    legacy: bool,
     track_id: i64,
     quality: &str,
 ) -> anyhow::Result<Box<dyn Source>> {
-    let path = if legacy {
-        prepare_legacy(&client, track_id, quality).await?
-    } else {
-        prepare(&client, track_id, quality).await?
-    };
+    let path = prepare(&client, track_id, quality).await?;
     let decoded = tokio::task::spawn_blocking(move || decode_cached(&path))
         .await
         .map_err(|error| anyhow!("decode: {error}"))??;
@@ -137,6 +134,57 @@ mod tests {
     fn defaults_to_buffered_mode() {
         let resolver = TidalResolver::new(V1Client::new("token".to_string(), "BR"), false);
         assert_eq!(resolver.mode, StreamMode::Buffered);
+    }
+
+    #[tokio::test]
+    async fn legacy_flag_is_refused() {
+        let resolver = TidalResolver::new(V1Client::new("token".to_string(), "BR"), true);
+        let error = match resolver.open(1, "LOSSLESS").await {
+            Ok(_) => panic!("modo legado deve recusar"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            error.downcast_ref::<PlaybackError>(),
+            Some(PlaybackError::Encrypted)
+        ));
+    }
+
+    #[tokio::test]
+    async fn drm_refusal_does_not_walk_the_quality_ladder() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buffer = [0u8; 4096];
+                let _ = socket.read(&mut buffer).await;
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let body = r#"{"licenseUrl":"https://example.invalid/license"}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let track_id = i64::from(rand::random::<u32>()) + 1_000_000_000;
+        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base");
+        let resolver = TidalResolver::new(client, false);
+        let error = match resolver.open(track_id, "HI_RES_LOSSLESS").await {
+            Ok(_) => panic!("DRM deve recusar"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            error.downcast_ref::<PlaybackError>(),
+            Some(PlaybackError::DrmUnavailable)
+        ));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

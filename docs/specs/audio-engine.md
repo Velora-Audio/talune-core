@@ -31,7 +31,7 @@ engine de plataforma.
 Modo `Buffered` (default):
 
 ```
-playbackinfo → BTS/DASH → download completo → (OLD_AES?) → cache FLAC/M4A
+playbackinfo → BTS/DASH → download completo → cache FLAC/M4A
   → decode Symphonia (full, em memória) → PCM LE
   → Output WASAPI/CoreAudio
 ```
@@ -125,7 +125,7 @@ ou captura com loopback virtual.
   `set_device_sample_rate` e `set_device_physical_stream_format`.
 - Callback interleaved i16/i32 com fila compartilhada e `Condvar`.
 - `play_queue`/`list_devices` em `talune-apple-native`.
-- Validado ponta a ponta em 2026-10-29: sessão do desktop, BTS FLAC `OLD_AES`,
+- Validado ponta a ponta em 2026-10-29: sessão do desktop, BTS FLAC em claro,
   decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em 2026-10-30 com `StreamMode::Streaming`: 16/44,
   96/24 e 192/24, primeiro som em 0,2–1,2 s, seek de 30 s, fallback

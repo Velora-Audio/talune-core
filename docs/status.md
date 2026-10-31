@@ -19,7 +19,10 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
   retry único em 401, sem refresh em cadeia. Leituras v1 e `playback_info`
   repetem 429 com `Retry-After` limitado.
 - Parser BTS e probe HTTP Range.
-- Caminho legado experimental com `OLD_AES` e ticket de playback.
+- Playback v1 em claro: BTS FLAC e DASH FLAC; `licenseUrl`/`drmData`/
+  `ContentProtection`/BTS cifrado recusam com erro tipado, sem CDM ou licença.
+- Caminho `OLD_AES` removido do produto (`decryption.rs`, chave e deps
+  `aes`/`cbc`/`ctr` fora do workspace).
 - Decode FLAC/AAC-LC para PCM com Symphonia 0.6.1 e features mínimas.
 - Regressão de decode medida: FLAC 16/24 com hash PCM estável; AAC-LC com
   diferença máxima de 1 LSB.
@@ -59,7 +62,7 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Core consome `talune-protocol` por path; CI faz checkout do protocolo.
 - Contrato `talune-protocol` v1.3 (aditivo), tag `v1.3.0` na `main`.
 
-- Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC `OLD_AES`, decode e saída CoreAudio (shared, 44.1 kHz/16).
+- Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC em claro, decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em macOS em 2026-10-30: 16/44, 96/24 e 192/24,
   primeiro som em 0,2–1,2 s, seek de 30 s, fallback exclusive → shared.
 
@@ -83,7 +86,8 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Expor `talune-ffi`.
 - Fixtures de conformidade no CI.
 - Decisão sobre HE-AAC (`LOW`).
-- Cache com expiração por idade e criptografia.
+- Cache com expiração por idade e criptografia; versionar procedência para
+  ignorar cache criado por build com `OLD_AES`.
 - Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
 - Volume de hardware e release device explícito.
 - Streaming BTS por `Range` cancelado (sem URL BTS; tudo medido é DASH);
