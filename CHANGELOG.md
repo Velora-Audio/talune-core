@@ -27,6 +27,9 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   a mesma qualidade é reaberta em `Buffered` e o sink recebe
   `StreamFallback` (`unsupported|transport|decode`). Erros terminais (DRM,
   criptografia, credencial, tier, rate limit, cancelamento) não caem.
+- `talune-player`: `Resolver::open_buffered` (default `open`) permite ao player
+  reabrir uma source que falhou no meio da faixa pelo caminho completo, uma
+  vez, a partir da posição ouvida.
 
 - `talune-protocol` sobe para v1.8 (0.6.0).
 

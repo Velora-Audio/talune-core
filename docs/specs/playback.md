@@ -41,6 +41,11 @@ rate limit e cancelamento) não fazem fallback; `TierTooLow`/`Preview`
 continuam descendo a escada de qualidade. A engine Windows registra o
 `StreamFallback` no log.
 
+Se a source falhar no meio da faixa, o player reabre uma vez pelo
+`Resolver::open_buffered` (padrão: `open`) a partir da posição ouvida. O
+`TidalResolver` usa o pipeline `Buffered` nessa reabertura. Uma segunda falha
+encerra a faixa com erro.
+
 Rebuffer: ring PCM vazio com decoder ainda aberto não é fim de faixa. Depois de
 250 ms o player emite `playback.state` com `buffering: true` e publica o campo
 no snapshot `status`; quando o ring volta a receber PCM, emite

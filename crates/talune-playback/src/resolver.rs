@@ -146,6 +146,34 @@ impl Resolver for TidalResolver {
         let client = self.client.clone();
         Box::pin(async move { client.track_radio(seed, RADIO_LIMIT).await })
     }
+
+    fn open_buffered(&self, track_id: i64, quality: &str) -> OpenFuture {
+        let client = self.client.clone();
+        let mut current = ladder(quality, self.ceiling.as_ref())
+            .first()
+            .copied()
+            .unwrap_or(quality)
+            .to_string();
+        let legacy = self.legacy;
+        Box::pin(async move {
+            if legacy {
+                return Err(anyhow::Error::new(PlaybackError::Encrypted));
+            }
+            loop {
+                match buffered_open(client.clone(), track_id, &current).await {
+                    Ok(source) => return Ok(source),
+                    Err(error) if denied(&error) => {
+                        if let Some(next) = next_lower(&current) {
+                            current = next.to_string();
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        })
+    }
 }
 
 async fn buffered_open(

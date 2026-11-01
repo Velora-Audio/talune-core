@@ -306,6 +306,83 @@ impl Resolver for TrackSeekResolver {
     }
 }
 
+struct FailAfterSource {
+    decoded: Decoded,
+    fail_at: usize,
+    cursor: usize,
+}
+
+impl Source for FailAfterSource {
+    fn format(&self) -> AudioFormat {
+        self.decoded.format()
+    }
+
+    fn total_frames(&self) -> Option<u64> {
+        Some(self.decoded.frames() as u64)
+    }
+
+    fn pull(&mut self, out: &mut [u8], max_frames: usize) -> Pull {
+        if self.cursor >= self.fail_at {
+            std::thread::sleep(Duration::from_millis(50));
+            return Pull::Failed(SourceError::Network("stream caiu".to_string()));
+        }
+        let frame_bytes = self.decoded.frame_bytes();
+        let remaining = self.fail_at.saturating_sub(self.cursor);
+        if remaining == 0 {
+            return Pull::End;
+        }
+        let frames = max_frames.min(64).min(remaining);
+        let start = self.cursor * frame_bytes;
+        let end = start + frames * frame_bytes;
+        out[..frames * frame_bytes].copy_from_slice(&self.decoded.pcm[start..end]);
+        self.cursor += frames;
+        Pull::Frames(frames)
+    }
+
+    fn seek(&mut self, frame: u64) -> Result<(), SourceError> {
+        self.cursor = usize::try_from(frame)
+            .unwrap_or(usize::MAX)
+            .min(self.decoded.frames());
+        Ok(())
+    }
+
+    fn buffered_frames(&self) -> usize {
+        self.decoded.frames().saturating_sub(self.cursor)
+    }
+}
+
+struct FlakyResolver {
+    decoded: Decoded,
+    opens: Arc<AtomicUsize>,
+    buffered_opens: Arc<AtomicUsize>,
+}
+
+impl Resolver for FlakyResolver {
+    fn load(&self, _track_id: i64, _quality: &str) -> LoadFuture {
+        Box::pin(async { Err(anyhow::anyhow!("use open")) })
+    }
+
+    fn open(&self, _track_id: i64, _quality: &str) -> OpenFuture {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        let decoded = self.decoded.clone();
+        Box::pin(async move {
+            Ok(Box::new(FailAfterSource {
+                decoded,
+                fail_at: 200,
+                cursor: 0,
+            }) as Box<dyn Source>)
+        })
+    }
+
+    fn open_buffered(&self, _track_id: i64, _quality: &str) -> OpenFuture {
+        self.buffered_opens.fetch_add(1, Ordering::SeqCst);
+        let decoded = self.decoded.clone();
+        Box::pin(
+            async move { Ok(Box::new(DecodedSource::new(Arc::new(decoded))) as Box<dyn Source>) },
+        )
+    }
+}
+
 struct StallingSource {
     decoded: Decoded,
     cursor: usize,
@@ -560,6 +637,20 @@ fn tone(value: i16, frames: usize, sample_rate: u32) -> Decoded {
     }
 }
 
+fn ramp(frames: usize, sample_rate: u32) -> Decoded {
+    let mut pcm = Vec::with_capacity(frames * 2);
+    for frame in 0..frames {
+        pcm.extend_from_slice(&(frame as i16).to_le_bytes());
+    }
+    Decoded {
+        sample_rate,
+        channels: 1,
+        bits: 16,
+        valid_bits: 16,
+        pcm,
+    }
+}
+
 struct Harness {
     _runtime: Runtime,
     state: Arc<Mutex<FakeState>>,
@@ -730,6 +821,31 @@ fn slow_resolver_does_not_stall_the_current_track() {
     std::thread::sleep(Duration::from_millis(200));
     let state = harness.state.lock().unwrap();
     assert_eq!(state.streams[0], first.pcm);
+}
+
+#[test]
+fn source_failure_restarts_in_buffered_mode_from_the_heard_position() {
+    let decoded = ramp(1600, RATE);
+    let opens = Arc::new(AtomicUsize::new(0));
+    let buffered_opens = Arc::new(AtomicUsize::new(0));
+    let resolver = Arc::new(FlakyResolver {
+        decoded: decoded.clone(),
+        opens: opens.clone(),
+        buffered_opens: buffered_opens.clone(),
+    });
+    let mut harness = harness_resolver(resolver, false);
+    harness.player.play(request(vec![1], false));
+    let events = collect_until(&mut harness.events, Duration::from_secs(3), stopped);
+    assert_eq!(started_ids(&events), vec![1, 1], "{events:?}");
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    assert_eq!(buffered_opens.load(Ordering::SeqCst), 1);
+    let state = harness.state.lock().unwrap();
+    assert_eq!(state.streams.len(), 2);
+    let second = &state.streams[1];
+    assert!(second.len() >= 2, "fallback sem áudio");
+    let first_frame = i16::from_le_bytes([second[0], second[1]]);
+    assert!(first_frame > 0, "fallback reiniciou no zero");
+    assert!(first_frame < decoded.frames() as i16);
 }
 
 #[test]
