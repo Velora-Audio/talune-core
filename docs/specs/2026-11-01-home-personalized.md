@@ -67,6 +67,8 @@ Sem rede. Fixtures sintéticas:
 - Seção vazia é omitida.
 - Guest nunca usa fixture de `for_you`.
 - Teto de seções.
+- `pages/mix` sintético: `MIX_HEADER` + `TRACK_LIST`, capa pública, capa derivada da primeira faixa e URL assinada recusada.
+- Playlist sintética com `uuid`/`squareImage`; `image_id` público/assinado/ausente; fallback de playlist.
 
 ## 7. Validação real
 
@@ -82,7 +84,9 @@ CLI `talune catalog-home --limit 20` com a sessão existente em 2026-11-01:
 
 ## 8. Limitações e decisões em aberto
 
-- Mix aparece como `playlist` com `subtype="mix"`. O detalhe de playlist em `catalog.playlist` ainda chama `playlists/{id}`; um id de mix não resolve nesse endpoint. A lacuna fica registrada: para abrir o mix é preciso uma rota de detalhe que use `pages/mix?mixId=...` (já usada por `V1Client::mix_tracks`), fora desta fatia.
+- Mix aparece como `playlist` com `subtype="mix"`. Resolvido em 2026-11-01: `catalog.playlist` detecta id de 30 hex, chama `pages/mix?mixId=...` (mesma rota de `V1Client::mix_tracks`) e usa `playlists/{id}` como fallback em 404. Metadados vêm do `MIX_HEADER`; faixas, do `TRACK_LIST`.
+- Capa de mix: o payload real só traz `images.{SMALL,MEDIUM,LARGE}.url` em `images.tidal.com` (URL assinada) e `graphic.images` com `dummy-placeholder`. O core não coloca URL assinada no fio; quando não há imagem pública, o detalhe deriva a capa da primeira faixa do mix. A home do Windows usa placeholder com iniciais.
+- Playlist real não tem `id` no payload de `playlists/{id}`; usa `uuid`. `id_string` cai para `uuid` e a capa pública vem de `squareImage`.
 - `pages/for_you` não tem contrato público versionado; é endpoint legado observado em tidalfast e TidalSwift. O core o trata como legado e mantém fallback.
 - O `last_source()` continua reportando apenas a fonte da home base (`v1 pages/home` ou `v2 dynamicPages`). A origem personalizada não muda esse valor.
 - `pages/my_collection_my_mixes` pode vir com título vazio; nesse caso a seção usa "Seus mixes".

@@ -16,6 +16,13 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   com dedupe de item `(type, id)`, dedupe de seção `(kind, id)`, seções vazias
   omitidas e teto de 12 seções. Mix usa `playlist` com `subtype=mix` e imagem
   opaca. Spec em `docs/specs/2026-11-01-home-personalized.md`.
+- `talune-api`: `Catalog::playlist` detecta id de mix (30 hex) e serve
+  `pages/mix?mixId=...` com `MIX_HEADER`/`TRACK_LIST`, fallback
+  `playlists/{id}` em 404. Playlist real resolve por `uuid` e capa
+  `squareImage`. A capa do mix é pública quando existe; senão deriva da
+  primeira faixa, sem URL assinada.
+- `talune-api`: `image_id` recusa URL assinada, query, fragmento e userinfo;
+  `mix_image` aceita `images`, `detailImages`, `mixImages` e campos públicos.
 - `talune-library`: `Library::query` para álbuns, artistas, faixas, playlists e
   favoritos, com `limit` 1..100, `offset`, `total` e ordenação `added`,
   `alphabetical`, `release` e `artist`. Schema v3 acrescenta capa, data,
@@ -39,8 +46,8 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 - `talune-api`: item de `MIX_LIST` passa de `type=mix` para
   `item_types::PLAYLIST` com `subtype=mix`. O app só navega `artist`, `album`,
-  `playlist` e `track`; `mix` era descartado. O detalhe do mix ainda não é
-  resolvido por `catalog.playlist` (lacuna registrada na spec).
+  `playlist` e `track`; `mix` era descartado. `catalog.playlist` agora resolve
+  o mix por `pages/mix`, com fallback para `playlists/{id}`.
 - `talune-playback`: `TidalResolver` ganha `with_fallback_sink`. Quando a
   abertura do `Streaming` falha por manifesto não-DASH, transporte ou decode,
   a mesma qualidade é reaberta em `Buffered` e o sink recebe

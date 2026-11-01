@@ -106,9 +106,11 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
   `pages/my_collection_my_mixes` quando o `for_you` falha ou vem vazio. As
   seções personalizadas vêm primeiro, com dedupe de item `(type, id)`, dedupe
   de seção `(kind, id)` e teto de 12 seções. Mix usa `playlist` com
-  `subtype=mix` para o app exibir no filtro; falta a rota de detalhe por
-  `pages/mix`. Medido em 2026-11-01: 4 seções personalizadas + 3 de
-  `pages/home`. Spec em
+  `subtype=mix`; `catalog.playlist` detecta o id de 30 hex e serve
+  `pages/mix?mixId=...` com fallback `playlists/{id}`. A capa do mix é
+  pública quando existe; senão o detalhe deriva da primeira faixa, sem expor
+  URL assinada. Playlist usa `uuid`/`squareImage`. Medido em 2026-11-01: 4
+  seções personalizadas + 3 de `pages/home`. Spec em
   [specs/2026-11-01-home-personalized.md](specs/2026-11-01-home-personalized.md).
 - Contrato `talune-protocol` v1.4 (aditivo) integrado e publicado em
   `origin/main` em 2026-10-31; tag pendente de review.
