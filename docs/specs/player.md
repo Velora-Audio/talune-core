@@ -52,6 +52,9 @@ app/engine ── Player (handle) ── canal de comandos ── thread do play
 - `open(track_id, quality)` devolve `Box<dyn Source>`; o default embrulha
   `load` em `DecodedSource` e `TidalResolver` pode devolver `StreamSource`
   (DASH segmentado);
+- `open_buffered(track_id, quality)` devolve a source pelo caminho completo;
+  o default chama `open`, e o `TidalResolver` força `Buffered`. O player usa
+  esse método uma vez quando a source falha no meio da faixa;
 - `radio(seed)` devolve ids de faixas para autoplay (opcional; padrão vazio).
 
 `Source` é pull-based: `format`, `total_frames`, `pull(out, max_frames)`,
@@ -60,7 +63,9 @@ app/engine ── Player (handle) ── canal de comandos ── thread do play
 
 Implementação TIDAL: `talune_playback::resolver::TidalResolver`, com
 `prepare`, `decode_cached`, `track_radio` (limite 20), `with_mode`
-(`Buffered`/`Streaming`) e `with_ceiling`. O flag legado continua no resolver.
+(`Buffered`/`Streaming`), `with_ceiling` e `with_fallback_sink`. O sink recebe
+`StreamFallback` (`unsupported|transport|decode`) quando a abertura do
+`Streaming` cai para `Buffered`. O flag legado continua no resolver.
 
 ## 3. Comandos
 
@@ -152,6 +157,8 @@ Implementação TIDAL: `talune_playback::resolver::TidalResolver`, com
 - Volume de software só em shared.
 - Volume de hardware e release explícito de device não existem.
 - DASH FLAC usa `StreamSource`; BTS legado continua baixando a faixa inteira.
+- Falha de source reabre uma vez em `Buffered` a partir da posição ouvida; se
+  a reabertura também falhar, a faixa encerra com `playback_failed`.
 - Trim de AAC não cobre o streaming DASH contínuo.
 
 ## 12. Testes

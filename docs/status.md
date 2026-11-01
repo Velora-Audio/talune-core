@@ -1,6 +1,6 @@
 # Status
 
-Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
+Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
 
 ## Feito
 
@@ -14,6 +14,23 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - `Auth::new(config, store)` recebe `SecretStore` injetado; access token só em
   memória; refresh + metadados no cofre; migração de `tokens.json` e erros de
   cofre corrompido.
+- Login device em duas etapas + `LoginManager` (spec
+  `2026-10-31-auth-device-login-split.md`, ADR 0015):
+  `Auth::start_device_login` devolve o desafio sem stdout nem navegador;
+  `DeviceLogin::complete` faz polling cancelável; `login()` é idempotente;
+  `logout()` é idempotente, cancela o pendente e limpa o cofre injetado;
+  eventos `Pending`/`LoggedIn`/`LoggedOut`/`Failed` saem uma vez por transição;
+  `Auth` opera sem sessão e refresh rejeitado (`invalid_grant`) derruba a sessão
+  via gancho síncrono; `Auth::login_device` segue como invólucro para o CLI
+  (`talune login --device` preserva saída e abertura de navegador).
+- Login externo PKCE em duas etapas (protocolo v1.7):
+  `Auth::start_external_login` gera verifier, challenge S256, state e URL sem
+  rede; `ExternalLogin::finish` valida state/error e troca o code sem gravar;
+  `LoginManager::login(External)` guarda o pendente e `complete_external`
+  grava pelo `SecretStore` e emite `LoggedIn` uma vez; `login_external` segue
+  como invólucro do CLI. Erros tipados para state inválido, URL sem code,
+  `access_denied`, `invalid_grant`, 429/5xx e corpo ilegível. Spec em
+  `docs/specs/auth.md` seção 2.2.
 - Refresh single-flight entre clones; `Auth` implementa `TokenSource`.
 - Cliente v1 e v2: search, track, album, playbackinfo e manifests.
 - `TokenSource` no `V1Client`: token em estado compartilhado entre clones e um
@@ -35,6 +52,10 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Regressão de decode medida: FLAC 16/24 com hash PCM estável; AAC-LC com
   diferença máxima de 1 LSB.
 - WASAPI shared/exclusive, seleção de dispositivo, retry e bit-perfect.
+- `talune-playback`: `queue::shuffle_tracks(tracks, seed, pivot)` público para
+  embaralhar uma lista com seed u32 e pivot, com o mesmo `StdRng` e
+  Fisher-Yates de `Queue::shuffle`. Pivot fica em primeiro; pivot ausente ou
+  desconhecido usa a primeira faixa; lista vazia devolve lista vazia.
 - Player compartilhado em `talune-player`: fila, repeat, shuffle da cauda,
   autoplay por rádio, preload e eventos tipados.
 - `Source` pull-based (`DecodedSource`, `FileSource`, `StreamSource`) e fim por
@@ -56,19 +77,51 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 191 testes no core, incluindo 66 em `talune-api` (auth, cofre, refresh
-  single-flight, 429), 27 de integração do player com saída e resolver falsos
-  e 14 de streaming/reader/ring.
+- 146 testes em `talune-api` (auth, cofre, refresh single-flight, 429,
+  catálogo v1.6 sem rede, busca por escopo), 27 de integração do player com
+  saída e resolver falsos e 14 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
   `taluned-win`.
 - Biblioteca SQLite com favoritos, downloads, labels e fila.
+- Listagem da biblioteca (`talune-library::Library::query`): álbuns, artistas,
+  faixas, playlists e favoritos com paginação, total e ordenação. Schema v3
+  guarda capa, data, duração, explicit, descrição e contagem; `LibraryError`
+  tipado na abertura e `QueryError` tipado na consulta. CLI `talune library
+  query`. Spec em [specs/library.md](specs/library.md).
 - Busca multi-entidade, sugestões e correção.
+- Busca local na biblioteca (protocolo v1.9): `Library::search` com `types`,
+  `sort` (`relevance`, `added`, `updated`, `alphabetical`, `release`, `artist`,
+  `label`, `random`, `listen`), `reverse`, `limit` e filtros `downloaded`,
+  `hires`, `label` e `artist_id` no SQL. Ranking lexical reutiliza
+  `SearchEntry::score`; `SearchResults::from_entries` e `retain_types` ficam no
+  `talune-api`. `genre` é ignorado por falta de coluna. Spec em
+  [specs/search.md](specs/search.md) §8.
 - Rádio, mixes, autoplay e letras.
 - CLI `talune` como cliente de desenvolvimento.
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
-- Core consome `talune-protocol` v1.4 (0.2.0) por path; `StatusSnapshot.seq`
-  opcional é preservado e o player segue emitindo eventos sem sequência local.
+<<<<<<< HEAD
+- Core portátil consome `talune-protocol` v1.9 (0.7.0) por path; busca aceita
+  escopo catálogo/biblioteca, tipos, ordenação e filtros. O player emite
+  `playback.state` com `position_ms` e `duration_ms` e implementa `previous`.
+  Spec em `talune-protocol/docs/specs/2026-11-01-search-scope-filters.md`.
+- Catálogo v1.6 no core: `catalog.home` real via `pages/home` (v1 200, 3 seções em 2026-10-31); `artist`/`album`/`playlist`/`more`, `guest_available()`, cursor opaco e CLI `catalog-home`. Detalhes em [specs/2026-10-31-catalog-guest.md](specs/2026-10-31-catalog-guest.md). Engine/app pendentes.
+- Home personalizada para usuário: `catalog.home` consulta `pages/for_you`
+  (`deviceType=BROWSER`, fallback `DESKTOP`) antes de `pages/home` e usa
+  `pages/my_collection_my_mixes` quando o `for_you` falha ou vem vazio. As
+  seções personalizadas vêm primeiro, com dedupe de item `(type, id)`, dedupe
+  de seção `(kind, id)` e teto de 12 seções. Mix usa `playlist` com
+  `subtype=mix`; `catalog.playlist` detecta o id de 30 hex e serve
+  `pages/mix?mixId=...` com fallback `playlists/{id}`. A capa do mix é
+  pública quando existe; senão o detalhe deriva da primeira faixa, sem expor
+  URL assinada. Playlist usa `uuid`/`squareImage`. Medido em 2026-11-01: 4
+  seções personalizadas + 3 de `pages/home`. Spec em
+  [specs/2026-11-01-home-personalized.md](specs/2026-11-01-home-personalized.md).
+- Contrato único, transporte por plataforma: Windows/Linux por IPC e
+  macOS/iOS/Android por FFI in-process ([ADR 0016](adr/0016-transport-per-platform.md)).
+- Spec normativa da ponte FFI de runtime, auth e catálogo em
+  [specs/2026-11-01-ffi-runtime-auth.md](specs/2026-11-01-ffi-runtime-auth.md);
+  `talune-ffi` ainda não existe.
 - Contrato `talune-protocol` v1.4 (aditivo) integrado e publicado em
   `origin/main` em 2026-10-31; tag pendente de review.
 
@@ -94,11 +147,18 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - **Plataforma**: CoreAudio validado em macOS; WASAPI shared validado com
   `StreamMode::Streaming`, exclusive ainda pendente. Sinks Android/Linux não
   existem.
+- **FFI**: `talune-ffi` não existe; Apple e Android não têm como consumir auth
+  ou catálogo do core. Linux tem só o contrato IPC, sem engine.
 - **UI**: nenhuma tela.
 
 ## Pendências
 
-- Expor `talune-ffi`.
+- Implementar `talune-ffi` e bindings Swift/Kotlin conforme
+  [spec](specs/2026-11-01-ffi-runtime-auth.md); Apple e Android estão bloqueados
+  até lá.
+- Integrar a branch `feat/catalog-home` do engine Windows à linha principal;
+  ela já serve `auth.login`/`auth.status`/`auth.logout`, `auth.changed` e
+  `catalog.*`. Depois, ligar o app à home e ao login reais.
 - Fixtures de conformidade no CI.
 - Aplicar trim de AAC no streaming DASH contínuo.
 - Cache com expiração por idade e criptografia; versionar procedência para

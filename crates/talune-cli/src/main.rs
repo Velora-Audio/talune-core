@@ -2,7 +2,10 @@ use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use talune_api::{Auth, Config, V1Client, V2Client};
+use talune_api::{
+    Auth, Catalog, CatalogSource, Config, LoginCancel, StoredTokens, V1Client, V2Client,
+};
+use talune_protocol::payloads::CatalogHomeParams;
 use url::Url;
 
 #[derive(Parser)]
@@ -22,6 +25,7 @@ enum Command {
     },
     Logout,
     Status,
+    #[cfg(feature = "legacy-desktop-session")]
     SyncToken,
     ImportToken {
         #[arg(long, default_value_t = 3600)]
@@ -73,6 +77,16 @@ enum Command {
         id: i64,
     },
     Mixes,
+    CatalogHome {
+        #[arg(short, long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        country: Option<String>,
+        #[arg(long)]
+        locale: Option<String>,
+        #[arg(long, value_parser = ["auto", "v1", "v2"], default_value = "auto")]
+        source: String,
+    },
     Mix {
         id: String,
         #[arg(short, long, default_value = "LOSSLESS")]
@@ -227,6 +241,16 @@ enum LibraryAction {
     Stats,
     Labels,
     Index,
+    Query {
+        #[arg(long, default_value = "albums")]
+        kind: String,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+        #[arg(long, default_value = "added")]
+        sort: String,
+    },
     Reset,
 }
 
@@ -242,7 +266,7 @@ async fn main() -> Result<()> {
         Command::Login { device, paste } => {
             let redirect = config.redirect_uri.clone();
             let tokens = if device {
-                auth.login_device().await?
+                login_device(&auth).await?
             } else if paste || !is_loopback(&redirect) {
                 auth.login_external(&redirect).await?
             } else {
@@ -261,6 +285,7 @@ async fn main() -> Result<()> {
             }
             println!("tokens removidos");
         }
+        #[cfg(feature = "legacy-desktop-session")]
         Command::SyncToken => {
             let tokens = talune_api::desktop_session::find_desktop_token()?;
             talune_api::store::save_tokens_with(store.as_ref(), &tokens)?;
@@ -507,6 +532,26 @@ async fn main() -> Result<()> {
                     let count = library.index_downloads(&dir)?;
                     println!("downloads indexados: {count}");
                 }
+                LibraryAction::Query {
+                    kind,
+                    limit,
+                    offset,
+                    sort,
+                } => {
+                    let page = library.query(&kind, limit, offset, Some(&sort))?;
+                    println!("total: {}", page.total);
+                    for item in page.items {
+                        match item.subtitle {
+                            Some(subtitle) if !subtitle.is_empty() => {
+                                println!(
+                                    "{}  {}  {}  {}",
+                                    item.item_type, item.id, item.title, subtitle
+                                )
+                            }
+                            _ => println!("{}  {}  {}", item.item_type, item.id, item.title),
+                        }
+                    }
+                }
                 LibraryAction::Reset => {
                     library.reset()?;
                     println!("biblioteca apagada");
@@ -526,6 +571,71 @@ async fn main() -> Result<()> {
                         println!("{}  {} — {}", mix.id, mix.title, subtitle)
                     }
                     _ => println!("{}  {}", mix.id, mix.title),
+                }
+            }
+        }
+        Command::CatalogHome {
+            limit,
+            country,
+            locale,
+            source,
+        } => {
+            let source = match source.as_str() {
+                "v1" => CatalogSource::Legacy,
+                "v2" => CatalogSource::OpenApi,
+                _ => CatalogSource::Auto,
+            };
+            let catalog = Catalog::new(auth.clone()).with_source(source);
+            let params = CatalogHomeParams {
+                limit,
+                country,
+                locale,
+                seed: None,
+            };
+            match catalog.home(&params).await {
+                Ok(page) => {
+                    let status = catalog
+                        .last_status()
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "-".to_string());
+                    println!("fonte: {}", catalog.last_source());
+                    println!("http: {status}");
+                    println!(
+                        "audiencia: {} pais: {} locale: {}",
+                        page.audience.as_deref().unwrap_or("?"),
+                        page.country.as_deref().unwrap_or("?"),
+                        page.locale.as_deref().unwrap_or("?")
+                    );
+                    println!("secoes: {}", page.sections.len());
+                    for section in &page.sections {
+                        let total = section
+                            .total
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "-".to_string());
+                        println!(
+                            "[{}] {} {} — {} itens (total {})",
+                            section.kind,
+                            section.id,
+                            section.title,
+                            section.items.len(),
+                            total
+                        );
+                        for item in &section.items {
+                            println!("  {} {} — {}", item.item_type, item.id, item.title);
+                        }
+                    }
+                }
+                Err(error) => {
+                    let status = catalog
+                        .last_status()
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "-".to_string());
+                    return Err(anyhow!(
+                        "catalog-home: {} ({}) http {}",
+                        error.code(),
+                        error.message(),
+                        status
+                    ));
                 }
             }
         }
@@ -1278,6 +1388,26 @@ async fn probe(url: &str) -> Result<()> {
         println!("magic: {:02x?}", &bytes[..4]);
     }
     Ok(())
+}
+
+async fn login_device(auth: &Auth) -> Result<StoredTokens> {
+    let login = auth.start_device_login().await?;
+    let challenge = login.challenge();
+    println!(
+        "Autorize em {} com o código {}",
+        challenge.verification_uri,
+        challenge.user_code.as_deref().unwrap_or_default()
+    );
+    match &challenge.verification_uri_complete {
+        Some(complete) => {
+            println!("Ou abra direto: {complete}");
+            let _ = webbrowser::open(complete);
+        }
+        None => {
+            let _ = webbrowser::open(&challenge.verification_uri);
+        }
+    }
+    Ok(login.complete(&LoginCancel::new()).await?)
 }
 
 fn is_loopback(uri: &str) -> bool {

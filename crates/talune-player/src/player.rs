@@ -89,6 +89,7 @@ enum Command {
     Stop,
     Seek(f64),
     Next,
+    Previous,
     Jump(usize),
     Append(Vec<i64>),
     SetQueue { tracks: Vec<i64>, index: usize },
@@ -180,6 +181,10 @@ impl Player {
 
     pub fn next(&self) {
         self.send(Command::Next);
+    }
+
+    pub fn previous(&self) {
+        self.send(Command::Previous);
     }
 
     pub fn jump(&self, index: usize) {
@@ -387,6 +392,7 @@ struct Engine {
     buffering: Option<bool>,
     buffering_since: Option<Instant>,
     buffering_dirty: bool,
+    buffered_fallback: bool,
     last_position: Instant,
     scratch: Vec<u8>,
     pending: Vec<u8>,
@@ -444,6 +450,7 @@ impl Engine {
             buffering: None,
             buffering_since: None,
             buffering_dirty: false,
+            buffered_fallback: false,
             last_position: Instant::now(),
             scratch: Vec::new(),
             pending: Vec::new(),
@@ -499,6 +506,7 @@ impl Engine {
             Command::Stop => self.stop(),
             Command::Seek(seconds) => self.seek(seconds),
             Command::Next => self.skip(),
+            Command::Previous => self.previous(),
             Command::Jump(index) => {
                 if index < self.queue.len() {
                     self.start_track(index, 0.0);
@@ -568,6 +576,7 @@ impl Engine {
             return;
         };
         self.reset_buffering();
+        self.buffered_fallback = false;
         let ready = match std::mem::replace(&mut self.next, NextSlot::Idle) {
             NextSlot::Ready(loaded) if loaded.index == index && loaded.track_id == track_id => {
                 Some(loaded.source)
@@ -591,18 +600,28 @@ impl Engine {
             Some(source) => self.begin_current(index, track_id, source, start_seconds),
             None => {
                 self.loading_current = true;
-                self.spawn_track(LoadKind::Current { start_seconds }, index, track_id);
+                self.spawn_track(LoadKind::Current { start_seconds }, index, track_id, false);
             }
         }
     }
 
-    fn spawn_track(&self, kind: LoadKind, index: usize, track_id: i64) -> TaskHandle<()> {
+    fn spawn_track(
+        &self,
+        kind: LoadKind,
+        index: usize,
+        track_id: i64,
+        buffered: bool,
+    ) -> TaskHandle<()> {
         let resolver = self.resolver.clone();
         let quality = self.quality.clone();
         let tx = self.loads_tx.clone();
         let generation = self.generation;
         self.runtime.spawn(async move {
-            let result = resolver.open(track_id, &quality).await;
+            let result = if buffered {
+                resolver.open_buffered(track_id, &quality).await
+            } else {
+                resolver.open(track_id, &quality).await
+            };
             let _ = tx.send(Loader::Track {
                 generation,
                 kind,
@@ -705,10 +724,12 @@ impl Engine {
         if self.status == Status::Paused {
             self.paused_frame = Some(frame as usize);
             self.emit_started();
+            self.emit_state();
             return;
         }
         if self.open_for_front() {
             self.emit_started();
+            self.emit_state();
         }
     }
 
@@ -806,7 +827,7 @@ impl Engine {
             } if *index == target && *id == track_id => return,
             _ => {}
         }
-        let task = self.spawn_track(LoadKind::Next, target, track_id);
+        let task = self.spawn_track(LoadKind::Next, target, track_id, false);
         self.replace_next(NextSlot::Loading {
             index: target,
             track_id,
@@ -888,7 +909,7 @@ impl Engine {
                 WriteOutcome::Wrote(_) => return,
                 WriteOutcome::Ended => self.back_ended = true,
                 WriteOutcome::Failed(message) => {
-                    self.fail(error_codes::PLAYBACK_FAILED, &message);
+                    self.source_failed(&message);
                     return;
                 }
             }
@@ -1284,6 +1305,19 @@ impl Engine {
         self.loading_current = false;
         self.limit_ms = None;
         self.skip_after_radio = false;
+        self.buffered_fallback = false;
+    }
+
+    fn previous(&mut self) {
+        let Some(front) = self.segments.front().cloned() else {
+            return;
+        };
+        if front.index > 0 {
+            self.start_track(front.index - 1, 0.0);
+            self.emit_queue();
+        } else {
+            self.seek(0.0);
+        }
     }
 
     fn skip(&mut self) {
@@ -1329,6 +1363,7 @@ impl Engine {
             self.paused_frame = Some(frame);
         }
         self.emit(PlayerEvent::Position(self.position()));
+        self.emit_state();
     }
 
     fn reopen_heard(&mut self) {
@@ -1562,6 +1597,46 @@ impl Engine {
         self.output = None;
     }
 
+    fn source_failed(&mut self, message: &str) {
+        let front = if self.buffered_fallback {
+            None
+        } else {
+            self.segments.front().map(|front| {
+                (
+                    front.index,
+                    front.track_id,
+                    front.format.sample_rate,
+                    front.offset,
+                )
+            })
+        };
+        if let Some((index, track_id, sample_rate, offset)) = front {
+            let seconds =
+                self.heard_frame().unwrap_or(offset) as f64 / f64::from(sample_rate.max(1));
+            self.buffered_fallback = true;
+            self.generation += 1;
+            self.loading_current = true;
+            self.reset_buffering();
+            self.close_output();
+            self.reset_next();
+            self.segments.clear();
+            self.pending.clear();
+            self.back_ended = false;
+            self.index = index;
+            self.error = None;
+            self.spawn_track(
+                LoadKind::Current {
+                    start_seconds: seconds,
+                },
+                index,
+                track_id,
+                true,
+            );
+            return;
+        }
+        self.fail(error_codes::PLAYBACK_FAILED, message);
+    }
+
     fn fail(&mut self, code: &str, message: &str) {
         self.error = Some(message.to_string());
         self.report(code, message);
@@ -1595,7 +1670,7 @@ impl Engine {
     }
 
     fn flush_buffering(&mut self) {
-        if self.buffering_dirty {
+        if self.buffering_dirty && !self.loading_current {
             self.emit_state();
         }
     }
@@ -1628,9 +1703,12 @@ impl Engine {
 
     fn emit_state(&mut self) {
         self.buffering_dirty = false;
+        let position = self.position();
         self.emit(PlayerEvent::State(PlaybackState {
             status: self.status.as_str().to_string(),
             buffering: self.buffering,
+            position_ms: Some(position.position_ms),
+            duration_ms: Some(position.duration_ms),
         }));
     }
 

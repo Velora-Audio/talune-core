@@ -1,6 +1,8 @@
 pub mod auth;
+pub mod catalog;
 pub mod config;
 pub mod credential;
+#[cfg(feature = "legacy-desktop-session")]
 pub mod desktop_session;
 pub mod manifest;
 pub mod quality;
@@ -11,8 +13,12 @@ pub mod v1;
 pub mod v2;
 
 pub use auth::token_user_id;
-pub use auth::Auth;
 pub use auth::TokenSource;
+pub use auth::{
+    Auth, DeviceLogin, LoginCancel, LoginChallenge, LoginError, LoginEvent, LoginFlow,
+    LoginManager, LoginState, LoginStatus,
+};
+pub use catalog::{Catalog, CatalogError, CatalogSource};
 pub use config::Config;
 pub use credential::{Candidates, Credential, Flow};
 pub use manifest::{BtsManifest, PlaybackInfo};

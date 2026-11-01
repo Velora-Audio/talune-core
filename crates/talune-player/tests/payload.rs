@@ -37,6 +37,8 @@ fn playback_state_omits_buffering_when_unset() {
     let state = PlaybackState {
         status: playback_states::PLAYING.to_string(),
         buffering: None,
+        position_ms: None,
+        duration_ms: None,
     };
     assert_eq!(
         encode(&state),
@@ -49,6 +51,8 @@ fn playback_state_serializes_buffering_when_set() {
     let state = PlaybackState {
         status: playback_states::PLAYING.to_string(),
         buffering: Some(true),
+        position_ms: None,
+        duration_ms: None,
     };
     assert_eq!(
         encode(&state),

@@ -1639,8 +1639,10 @@ dependencies = [
  "talune-api",
  "talune-library",
  "talune-playback",
+ "talune-protocol",
  "tokio",
  "url",
+ "webbrowser",
 ]
 
 [[package]]
@@ -1654,6 +1656,8 @@ dependencies = [
  "serde",
  "serde_json",
  "talune-api",
+ "talune-protocol",
+ "thiserror",
  "tokio",
 ]
 
@@ -1687,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "talune-protocol"
-version = "0.2.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",

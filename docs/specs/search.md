@@ -14,6 +14,11 @@ GET https://api.tidal.com/v1/search
   &countryCode=<BR>
 ```
 
+Desde o protocolo v1.9, `types` é aplicado localmente em
+`SearchResults::retain_types`; a API continua recebendo os quatro tipos. `sort`
+diferente de `relevance` degrada para `relevance`, e `reverse` e filtros de
+biblioteca são ignorados no catálogo.
+
 Sugestões:
 
 ```
@@ -87,9 +92,71 @@ Saída do `search`: linha `top`, depois seções `tracks`, `albums`, `artists`,
 - autocomplete por tipo;
 - correção por edição.
 
-## 8. Limitações
+## 8. Busca na biblioteca (protocolo v1.9)
+
+`Library::search(&SearchRequest)` consulta `favorites`, `downloads` e
+`play_history` e devolve `talune_api::SearchResults`.
+
+```rust
+SearchRequest {
+    query: String,
+    types: Vec<String>,
+    sort: SearchSort,
+    reverse: bool,
+    seed: u64,
+    filter: SearchFilter,
+    limit: u32,
+}
+```
+
+- `query` vazia devolve resultado vazio; navegar sem texto é papel de
+  `library.query`.
+- `types` vazio significa os quatro tipos; `tracks`, `albums`, `artists` e
+  `playlists` restringem `entity_type`. Valor desconhecido é ignorado.
+- `limit` fora de 1..100 devolve `QueryError::InvalidLimit`.
+- `total_*` conta antes do `limit`; `limit` corta cada seção.
+- `top` e o score lexical vêm de `talune_api::SearchEntry::score`: NFKD sem
+  acento, caixa baixa, classe exata/prefixo/palavras/substring. Popularidade é
+  0 no banco local.
+- `SearchResults::from_entries` calcula totais, `top` e o corte por seção.
+
+### 8.1 Filtros
+
+`SearchFilter { downloaded, hires, label, artist_id }`, combinados com E e
+aplicados no SQL:
+
+- `downloaded`: faixa por `downloads.track_id`; álbum ou artista por faixa
+  favoritada e baixada do álbum/artista; playlist não tem mapa e devolve vazio.
+- `hires`: `favorites.audio_quality = 'HI_RES_LOSSLESS'`.
+- `label`: igualdade em `favorites.label`.
+- `artist_id`: `favorites.artist_id`, ou o próprio artista quando o tipo é
+  `artist`.
+- `genre` não existe no schema; o contrato aceita e a biblioteca ignora.
+
+### 8.2 Ordenação
+
+| `sort` | Chave |
+| --- | --- |
+| `relevance` | score lexical, depois título |
+| `added` | `created_ms` decrescente |
+| `updated` | `synced_at` decrescente |
+| `alphabetical` | `title` sem caixa |
+| `release` | `release_date` decrescente, vazio por último |
+| `artist` | `subtitle` (nome do artista) ou `title`, depois título |
+| `label` | `label`, vazio por último |
+| `random` | FNV-1a de `seed`, tipo e id |
+| `listen` | `MAX(play_history.played_at)` decrescente, nunca tocado por último |
+
+`reverse` inverte o comparador inteiro. Empate resolve por título sem caixa e
+id, então a ordem é estável. `random` usa o id do request como seed no engine;
+a mesma request reproduz a mesma ordem. Só faixa tem histórico; álbum, artista
+e playlist ficam sem chave em `listen` e ordenam por título.
+
+## 9. Limitações
 
 - Sem paginação além do `limit` por tipo.
 - Sem filtro por gênero (API não expõe).
 - Correção só local; a TIDAL não devolve `queryCorrection` no v1.
 - Sugestões dependem de rede a cada tecla; a UI deve aplicar debounce.
+- Busca local carrega o conjunto filtrado e ordena em Rust; bibliotecas muito
+  grandes ainda não têm índice de busca.

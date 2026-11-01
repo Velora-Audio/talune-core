@@ -8,6 +8,9 @@ license.workspace = true
 name = "talune"
 path = "src/main.rs"
 
+[features]
+legacy-desktop-session = ["talune-api/legacy-desktop-session"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
@@ -19,5 +22,7 @@ serde_json.workspace = true
 talune-api = { path = "../talune-api" }
 talune-library = { path = "../talune-library" }
 talune-playback = { path = "../talune-playback" }
+talune-protocol.workspace = true
 tokio.workspace = true
 url.workspace = true
+webbrowser.workspace = true

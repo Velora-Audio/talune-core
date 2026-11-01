@@ -1,0 +1,2436 @@
+use crate::auth::Auth;
+use crate::store::StoredTokens;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
+use std::sync::Arc;
+use talune_protocol::payloads::{
+    CatalogDetailParams, CatalogHomeParams, CatalogItem, CatalogMoreParams, CatalogPage,
+    CatalogSection, ImageTemplate, Quality,
+};
+use talune_protocol::{audiences, item_types, section_layouts};
+
+const API_BASE: &str = "https://api.tidal.com/v1";
+const OPENAPI_BASE: &str = "https://openapi.tidal.com/v2";
+const IMAGE_URL: &str = "https://resources.tidal.com/images/{id}/{size}x{size}.jpg";
+const HOME_IMAGE_SIZES: [u32; 2] = [160, 320];
+const ALBUM_IMAGE_SIZES: [u32; 5] = [80, 160, 320, 640, 1280];
+const ARTIST_IMAGE_SIZES: [u32; 4] = [160, 320, 480, 750];
+const PLAYLIST_IMAGE_SIZES: [u32; 6] = [160, 320, 480, 640, 750, 1080];
+const DEFAULT_LOCALE: &str = "pt-BR";
+const DEFAULT_HOME_LIMIT: u32 = 20;
+const DEFAULT_MORE_LIMIT: u32 = 50;
+const MAX_LIMIT: u32 = 100;
+const MAX_HOME_SECTIONS: usize = 12;
+const PERSONALIZED_DEVICES: [&str; 2] = ["BROWSER", "DESKTOP"];
+const PERSONALIZED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+const MAX_RETRY_AFTER_SECS: u64 = 30;
+const HOME_TTL_SECONDS: u64 = 300;
+const DETAIL_TTL_SECONDS: u64 = 600;
+const CLIENT_VERSION: &str = "2026.10.31";
+
+const SOURCE_NONE: u8 = 0;
+const SOURCE_LEGACY: u8 = 1;
+const SOURCE_OPENAPI: u8 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CatalogSource {
+    #[default]
+    Auto,
+    Legacy,
+    OpenApi,
+}
+
+impl CatalogSource {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Legacy => "v1 pages/home",
+            Self::OpenApi => "v2 dynamicPages",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogError {
+    Unauthorized,
+    NotFound,
+    RateLimited(Option<u64>),
+    InvalidRequest(&'static str),
+    Internal(&'static str),
+}
+
+impl CatalogError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Unauthorized => "unauthorized",
+            Self::NotFound => "not_found",
+            Self::RateLimited(_) => "rate_limited",
+            Self::InvalidRequest(_) => "invalid_request",
+            Self::Internal(_) => "internal",
+        }
+    }
+
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Unauthorized | Self::RateLimited(_) | Self::Internal(_)
+        )
+    }
+
+    pub fn retry_after_seconds(&self) -> Option<u64> {
+        match self {
+            Self::RateLimited(value) => *value,
+            _ => None,
+        }
+    }
+
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::Unauthorized => "sessão necessária",
+            Self::NotFound => "conteúdo não encontrado",
+            Self::RateLimited(_) => "limite do serviço",
+            Self::InvalidRequest(text) => text,
+            Self::Internal(text) => text,
+        }
+    }
+
+    fn from_status(status: u16, retry_after: Option<u64>) -> Self {
+        match status {
+            401 => Self::Unauthorized,
+            404 => Self::NotFound,
+            429 => Self::RateLimited(retry_after.map(|value| value.min(MAX_RETRY_AFTER_SECS))),
+            _ => Self::Internal("serviço indisponível"),
+        }
+    }
+}
+
+impl std::fmt::Display for CatalogError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for CatalogError {}
+
+#[derive(Clone)]
+pub struct Catalog {
+    auth: Auth,
+    http: reqwest::Client,
+    base: String,
+    openapi_base: String,
+    source: CatalogSource,
+    guest: Arc<tokio::sync::Mutex<Option<StoredTokens>>>,
+    last_source: Arc<AtomicU8>,
+    last_status: Arc<AtomicU16>,
+}
+
+struct TokenUse {
+    token: String,
+    audience: &'static str,
+}
+
+struct PageContext {
+    country: String,
+    locale: String,
+    limit: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Cursor {
+    v: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    section: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default)]
+    offset: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    locale: Option<String>,
+}
+
+impl Catalog {
+    pub fn new(auth: Auth) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            auth,
+            http,
+            base: API_BASE.to_string(),
+            openapi_base: OPENAPI_BASE.to_string(),
+            source: CatalogSource::Auto,
+            guest: Arc::new(tokio::sync::Mutex::new(None)),
+            last_source: Arc::new(AtomicU8::new(SOURCE_NONE)),
+            last_status: Arc::new(AtomicU16::new(0)),
+        }
+    }
+
+    pub fn with_source(mut self, source: CatalogSource) -> Self {
+        self.source = source;
+        self
+    }
+
+    pub fn guest_available(&self) -> bool {
+        self.auth.config().client_secret.is_some()
+    }
+
+    pub fn last_source(&self) -> &'static str {
+        match self.last_source.load(Ordering::Relaxed) {
+            SOURCE_LEGACY => "v1 pages/home",
+            SOURCE_OPENAPI => "v2 dynamicPages",
+            _ => CatalogSource::Auto.name(),
+        }
+    }
+
+    pub fn last_status(&self) -> Option<u16> {
+        match self.last_status.load(Ordering::Relaxed) {
+            0 => None,
+            value => Some(value),
+        }
+    }
+
+    pub async fn home(
+        &self,
+        params: &CatalogHomeParams,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let context = self.context(
+            params.limit,
+            params.country.as_deref(),
+            params.locale.as_deref(),
+            DEFAULT_HOME_LIMIT,
+        )?;
+        let result = tokio::time::timeout(CALL_TIMEOUT, self.home_inner(&context, params))
+            .await
+            .map_err(|_| CatalogError::Internal("tempo esgotado"))?;
+        result
+    }
+
+    pub async fn artist(
+        &self,
+        params: &CatalogDetailParams,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let id = numeric_id(&params.id)?;
+        let context = self.context(
+            params.limit,
+            params.country.as_deref(),
+            params.locale.as_deref(),
+            DEFAULT_HOME_LIMIT,
+        )?;
+        tokio::time::timeout(CALL_TIMEOUT, self.artist_inner(id, &context))
+            .await
+            .map_err(|_| CatalogError::Internal("tempo esgotado"))?
+    }
+
+    pub async fn album(
+        &self,
+        params: &CatalogDetailParams,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let id = numeric_id(&params.id)?;
+        let context = self.context(
+            params.limit,
+            params.country.as_deref(),
+            params.locale.as_deref(),
+            DEFAULT_HOME_LIMIT,
+        )?;
+        tokio::time::timeout(CALL_TIMEOUT, self.album_inner(id, &context))
+            .await
+            .map_err(|_| CatalogError::Internal("tempo esgotado"))?
+    }
+
+    pub async fn playlist(
+        &self,
+        params: &CatalogDetailParams,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let id = text_id(&params.id)?;
+        let context = self.context(
+            params.limit,
+            params.country.as_deref(),
+            params.locale.as_deref(),
+            DEFAULT_HOME_LIMIT,
+        )?;
+        tokio::time::timeout(CALL_TIMEOUT, self.playlist_inner(&id, &context))
+            .await
+            .map_err(|_| CatalogError::Internal("tempo esgotado"))?
+    }
+
+    pub async fn more(
+        &self,
+        params: &CatalogMoreParams,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let cursor = decode_cursor(&params.cursor)?;
+        let limit = clamp_limit(params.limit, DEFAULT_MORE_LIMIT)?;
+        tokio::time::timeout(CALL_TIMEOUT, self.more_inner(cursor, limit))
+            .await
+            .map_err(|_| CatalogError::Internal("tempo esgotado"))?
+    }
+
+    fn context(
+        &self,
+        limit: Option<u32>,
+        country: Option<&str>,
+        locale: Option<&str>,
+        default_limit: u32,
+    ) -> std::result::Result<PageContext, CatalogError> {
+        let limit = clamp_limit(limit, default_limit)?;
+        let country = country
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.to_ascii_uppercase())
+            .unwrap_or_else(|| self.auth.config().country.clone());
+        let locale = locale
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(DEFAULT_LOCALE)
+            .to_string();
+        Ok(PageContext {
+            country,
+            locale,
+            limit,
+        })
+    }
+
+    async fn token(&self) -> std::result::Result<TokenUse, CatalogError> {
+        if let Ok(tokens) = self.auth.valid_tokens().await {
+            if !tokens.access_token.is_empty() {
+                return Ok(TokenUse {
+                    token: tokens.access_token,
+                    audience: audiences::USER,
+                });
+            }
+        }
+        if !self.guest_available() {
+            return Err(CatalogError::Unauthorized);
+        }
+        let mut guard = self.guest.lock().await;
+        if let Some(tokens) = guard.as_ref() {
+            if tokens.has_access_token() && !tokens.is_expired() {
+                return Ok(TokenUse {
+                    token: tokens.access_token.clone(),
+                    audience: audiences::GUEST,
+                });
+            }
+        }
+        let tokens = self
+            .auth
+            .client_credentials()
+            .await
+            .map_err(|_| CatalogError::Internal("credencial de serviço indisponível"))?;
+        if !tokens.has_access_token() {
+            return Err(CatalogError::Internal("credencial de serviço indisponível"));
+        }
+        let token = tokens.access_token.clone();
+        *guard = Some(tokens);
+        Ok(TokenUse {
+            token,
+            audience: audiences::GUEST,
+        })
+    }
+
+    async fn home_inner(
+        &self,
+        context: &PageContext,
+        params: &CatalogHomeParams,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let token = self.token().await?;
+        let generic = self.generic_sections(context, &token.token).await?;
+        let status = self.last_status.load(Ordering::Relaxed);
+        let personalized =
+            if token.audience == audiences::USER && self.source != CatalogSource::OpenApi {
+                tokio::time::timeout(
+                    PERSONALIZED_TIMEOUT,
+                    self.fetch_personalized_sections(context, &token.token),
+                )
+                .await
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+        self.last_status.store(status, Ordering::Relaxed);
+        let sections = home_sections(token.audience, personalized, generic);
+        let mut page = CatalogPage::new(sections);
+        page.audience = Some(token.audience.to_string());
+        page.country = Some(context.country.clone());
+        page.locale = Some(context.locale.clone());
+        page.seed = params.seed.clone();
+        page.ttl_seconds = Some(HOME_TTL_SECONDS);
+        page.images = image_template(HOME_IMAGE_SIZES);
+        Ok(page)
+    }
+
+    async fn generic_sections(
+        &self,
+        context: &PageContext,
+        token: &str,
+    ) -> std::result::Result<Vec<CatalogSection>, CatalogError> {
+        let legacy = if self.source == CatalogSource::OpenApi {
+            Err(CatalogError::NotFound)
+        } else {
+            self.fetch_home_legacy(context, token).await
+        };
+        match legacy {
+            Ok(value) => {
+                self.record_source(SOURCE_LEGACY);
+                Ok(normalize_v1_page(&value, context))
+            }
+            Err(CatalogError::NotFound) if self.source != CatalogSource::Legacy => {
+                let value = self.fetch_home_openapi(context, token).await?;
+                self.record_source(SOURCE_OPENAPI);
+                Ok(normalize_v2_page(&value, context))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn fetch_personalized_sections(
+        &self,
+        context: &PageContext,
+        token: &str,
+    ) -> Vec<CatalogSection> {
+        let mut for_you = None;
+        for device in PERSONALIZED_DEVICES {
+            if let Ok(value) = self
+                .fetch_personal_page("pages/for_you", device, context, token)
+                .await
+            {
+                for_you = Some(value);
+                break;
+            }
+        }
+        let sections = personalized_from_pages(for_you.as_ref(), None, context);
+        if !sections.is_empty() {
+            return sections;
+        }
+        let my_mixes = self
+            .fetch_personal_page("pages/my_collection_my_mixes", "BROWSER", context, token)
+            .await
+            .ok();
+        personalized_from_pages(None, my_mixes.as_ref(), context)
+    }
+
+    async fn fetch_personal_page(
+        &self,
+        path: &str,
+        device: &str,
+        context: &PageContext,
+        token: &str,
+    ) -> std::result::Result<Value, CatalogError> {
+        self.get_json(
+            path,
+            &[
+                ("countryCode", context.country.clone()),
+                ("deviceType", device.to_string()),
+                ("locale", context.locale.clone()),
+            ],
+            token,
+        )
+        .await
+    }
+
+    async fn artist_inner(
+        &self,
+        id: i64,
+        context: &PageContext,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let token = self.token().await?;
+        let artist = self
+            .get_json(
+                &format!("artists/{id}"),
+                &self.standard_query(context),
+                &token.token,
+            )
+            .await?;
+        let item = item_from_v1("ARTIST", &artist).ok_or(CatalogError::NotFound)?;
+        let mut sections = Vec::new();
+
+        if let Ok(value) = self
+            .get_json(
+                &format!("artists/{id}/toptracks"),
+                &self.paged_query(context, context.limit, 0),
+                &token.token,
+            )
+            .await
+        {
+            let items = map_items("TRACK", &value, context.limit);
+            push_section(
+                &mut sections,
+                CatalogSection::new("top_tracks", "top_tracks", "Mais tocadas", items),
+                section_layouts::LIST,
+            );
+        }
+
+        for (kind, filter, title) in [
+            ("albums", "ALBUMS", "Álbuns"),
+            ("singles", "EPSANDSINGLES", "Singles e EPs"),
+            ("compilations", "COMPILATIONS", "Coletâneas"),
+        ] {
+            if let Ok(value) = self
+                .get_json(
+                    &format!("artists/{id}/albums"),
+                    &[
+                        ("countryCode", context.country.clone()),
+                        ("filter", filter.to_string()),
+                        ("limit", context.limit.to_string()),
+                        ("offset", "0".to_string()),
+                    ],
+                    &token.token,
+                )
+                .await
+            {
+                let items = sort_albums(dedupe_albums(map_items("ALBUM", &value, context.limit)));
+                push_section(
+                    &mut sections,
+                    CatalogSection::new(kind, kind, title, items),
+                    section_layouts::GRID,
+                );
+            }
+        }
+
+        let mut page = CatalogPage::new(sections);
+        page.item = Some(item);
+        page.audience = Some(token.audience.to_string());
+        page.country = Some(context.country.clone());
+        page.locale = Some(context.locale.clone());
+        page.ttl_seconds = Some(DETAIL_TTL_SECONDS);
+        page.images = image_template(ARTIST_IMAGE_SIZES);
+        Ok(page)
+    }
+
+    async fn album_inner(
+        &self,
+        id: i64,
+        context: &PageContext,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let token = self.token().await?;
+        let album = self
+            .get_json(
+                &format!("albums/{id}"),
+                &self.standard_query(context),
+                &token.token,
+            )
+            .await?;
+        let item = item_from_v1("ALBUM", &album).ok_or(CatalogError::NotFound)?;
+        let tracks = self
+            .get_json(
+                &format!("albums/{id}/tracks"),
+                &self.paged_query(context, context.limit, 0),
+                &token.token,
+            )
+            .await?;
+        let sections = track_section(
+            "tracks",
+            "Faixas",
+            &tracks,
+            context.limit,
+            Cursor {
+                v: 1,
+                path: None,
+                detail: Some("album".to_string()),
+                id: Some(id.to_string()),
+                section: Some("tracks".to_string()),
+                kind: Some("tracks".to_string()),
+                title: Some("Faixas".to_string()),
+                offset: 0,
+                country: Some(context.country.clone()),
+                locale: Some(context.locale.clone()),
+            },
+        );
+        let mut page = CatalogPage::new(sections);
+        page.item = Some(item);
+        page.audience = Some(token.audience.to_string());
+        page.country = Some(context.country.clone());
+        page.locale = Some(context.locale.clone());
+        page.ttl_seconds = Some(DETAIL_TTL_SECONDS);
+        page.images = image_template(ALBUM_IMAGE_SIZES);
+        Ok(page)
+    }
+
+    async fn playlist_inner(
+        &self,
+        id: &str,
+        context: &PageContext,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let token = self.token().await?;
+        if is_mix_id(id) {
+            match self.mix_inner(id, context, &token).await {
+                Ok(page) => return Ok(page),
+                Err(CatalogError::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.playlist_v1_inner(id, context, &token).await
+    }
+
+    async fn mix_inner(
+        &self,
+        id: &str,
+        context: &PageContext,
+        token: &TokenUse,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let value = self
+            .get_json(
+                "pages/mix",
+                &[
+                    ("mixId", id.to_string()),
+                    ("countryCode", context.country.clone()),
+                    ("deviceType", "BROWSER".to_string()),
+                    ("locale", context.locale.clone()),
+                ],
+                &token.token,
+            )
+            .await?;
+        let (item, section) =
+            normalize_mix_page(id, &value, context).ok_or(CatalogError::NotFound)?;
+        let mut sections = Vec::new();
+        if let Some(section) = section {
+            sections.push(section);
+        }
+        let mut page = CatalogPage::new(sections);
+        page.item = Some(item);
+        page.audience = Some(token.audience.to_string());
+        page.country = Some(context.country.clone());
+        page.locale = Some(context.locale.clone());
+        page.ttl_seconds = Some(DETAIL_TTL_SECONDS);
+        page.images = image_template(PLAYLIST_IMAGE_SIZES);
+        Ok(page)
+    }
+
+    async fn playlist_v1_inner(
+        &self,
+        id: &str,
+        context: &PageContext,
+        token: &TokenUse,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let playlist = self
+            .get_json(
+                &format!("playlists/{id}"),
+                &self.standard_query(context),
+                &token.token,
+            )
+            .await?;
+        let item = item_from_v1("PLAYLIST", &playlist).ok_or(CatalogError::NotFound)?;
+        let tracks = self
+            .get_json(
+                &format!("playlists/{id}/tracks"),
+                &self.paged_query(context, context.limit, 0),
+                &token.token,
+            )
+            .await?;
+        let sections = track_section(
+            "tracks",
+            "Faixas",
+            &tracks,
+            context.limit,
+            Cursor {
+                v: 1,
+                path: None,
+                detail: Some("playlist".to_string()),
+                id: Some(id.to_string()),
+                section: Some("tracks".to_string()),
+                kind: Some("tracks".to_string()),
+                title: Some("Faixas".to_string()),
+                offset: 0,
+                country: Some(context.country.clone()),
+                locale: Some(context.locale.clone()),
+            },
+        );
+        let mut page = CatalogPage::new(sections);
+        page.item = Some(item);
+        page.audience = Some(token.audience.to_string());
+        page.country = Some(context.country.clone());
+        page.locale = Some(context.locale.clone());
+        page.ttl_seconds = Some(DETAIL_TTL_SECONDS);
+        page.images = image_template(PLAYLIST_IMAGE_SIZES);
+        Ok(page)
+    }
+
+    async fn more_inner(
+        &self,
+        cursor: Cursor,
+        limit: u32,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let token = self.token().await?;
+        let country = cursor
+            .country
+            .clone()
+            .unwrap_or_else(|| self.auth.config().country.clone());
+        let locale = cursor
+            .locale
+            .clone()
+            .unwrap_or_else(|| DEFAULT_LOCALE.to_string());
+        let section_id = cursor.section.clone().unwrap_or_else(|| "more".to_string());
+        let title = cursor.title.clone().unwrap_or_else(|| "Mais".to_string());
+        let kind = cursor.kind.clone().unwrap_or_else(|| "unknown".to_string());
+
+        let (items, total, next_path) = if let Some(detail) = cursor.detail.as_deref() {
+            let id = cursor
+                .id
+                .as_deref()
+                .ok_or(CatalogError::InvalidRequest("cursor inválido"))?;
+            let value = match detail {
+                "album" => {
+                    let id = numeric_id(id)?;
+                    self.get_json(
+                        &format!("albums/{id}/tracks"),
+                        &[
+                            ("countryCode", country.clone()),
+                            ("limit", limit.to_string()),
+                            ("offset", cursor.offset.to_string()),
+                        ],
+                        &token.token,
+                    )
+                    .await?
+                }
+                "playlist" => {
+                    let id = text_id(id)?;
+                    self.get_json(
+                        &format!("playlists/{id}/tracks"),
+                        &[
+                            ("countryCode", country.clone()),
+                            ("limit", limit.to_string()),
+                            ("offset", cursor.offset.to_string()),
+                        ],
+                        &token.token,
+                    )
+                    .await?
+                }
+                _ => return Err(CatalogError::InvalidRequest("cursor inválido")),
+            };
+            let raw = map_items("TRACK", &value, limit);
+            let total = value
+                .get("totalNumberOfItems")
+                .and_then(Value::as_u64)
+                .or_else(|| value.get("total").and_then(Value::as_u64));
+            (raw, total, None)
+        } else {
+            let path = cursor
+                .path
+                .as_deref()
+                .ok_or(CatalogError::InvalidRequest("cursor inválido"))?;
+            if !path.starts_with("pages/data/") {
+                return Err(CatalogError::InvalidRequest("cursor inválido"));
+            }
+            let value = self
+                .get_json(
+                    path,
+                    &[
+                        ("countryCode", country.clone()),
+                        ("deviceType", "DESKTOP".to_string()),
+                        ("locale", locale.clone()),
+                        ("limit", limit.to_string()),
+                        ("offset", cursor.offset.to_string()),
+                    ],
+                    &token.token,
+                )
+                .await?;
+            let source = match cursor.kind.as_deref() {
+                Some("track_list") => "TRACK",
+                Some("artist_list") => "ARTIST",
+                Some("playlist_list") => "PLAYLIST",
+                Some("mix_list") => "MIX",
+                Some("video_list") => "VIDEO",
+                _ => "ALBUM",
+            };
+            let items = map_items(source, &value, limit);
+            let items = if source == "ALBUM" {
+                sort_albums(dedupe_albums(items))
+            } else {
+                items
+            };
+            let total = value.get("totalNumberOfItems").and_then(Value::as_u64);
+            (items, total, Some(path.to_string()))
+        };
+
+        let next_cursor = match (total, next_path) {
+            (Some(total), Some(path)) if total > cursor.offset + items.len() as u64 => {
+                encode_cursor(&Cursor {
+                    v: 1,
+                    path: Some(path),
+                    detail: None,
+                    id: None,
+                    section: Some(section_id.clone()),
+                    kind: Some(kind.clone()),
+                    title: Some(title.clone()),
+                    offset: cursor.offset + items.len() as u64,
+                    country: Some(country.clone()),
+                    locale: Some(locale.clone()),
+                })
+            }
+            (Some(total), None) if total > cursor.offset + items.len() as u64 => {
+                encode_cursor(&Cursor {
+                    v: 1,
+                    path: None,
+                    detail: cursor.detail.clone(),
+                    id: cursor.id.clone(),
+                    section: Some(section_id.clone()),
+                    kind: Some(kind.clone()),
+                    title: Some(title.clone()),
+                    offset: cursor.offset + items.len() as u64,
+                    country: Some(country.clone()),
+                    locale: Some(locale.clone()),
+                })
+            }
+            _ => None,
+        };
+
+        let mut section = CatalogSection::new(section_id, kind, title, items);
+        section.layout = Some(section_layouts::GRID.to_string());
+        section.next_cursor = next_cursor;
+        section.total = total;
+
+        let mut page = CatalogPage::new(vec![section]);
+        page.audience = Some(token.audience.to_string());
+        page.country = Some(country);
+        page.locale = Some(locale);
+        page.ttl_seconds = Some(HOME_TTL_SECONDS);
+        page.images = image_template(HOME_IMAGE_SIZES);
+        Ok(page)
+    }
+
+    fn standard_query(&self, context: &PageContext) -> Vec<(&'static str, String)> {
+        vec![
+            ("countryCode", context.country.clone()),
+            ("deviceType", "DESKTOP".to_string()),
+            ("locale", context.locale.clone()),
+        ]
+    }
+
+    fn paged_query(
+        &self,
+        context: &PageContext,
+        limit: u32,
+        offset: u32,
+    ) -> Vec<(&'static str, String)> {
+        vec![
+            ("countryCode", context.country.clone()),
+            ("deviceType", "DESKTOP".to_string()),
+            ("locale", context.locale.clone()),
+            ("limit", limit.to_string()),
+            ("offset", offset.to_string()),
+        ]
+    }
+
+    async fn fetch_home_legacy(
+        &self,
+        context: &PageContext,
+        token: &str,
+    ) -> std::result::Result<Value, CatalogError> {
+        self.get_json("pages/home", &self.standard_query(context), token)
+            .await
+    }
+
+    async fn fetch_home_openapi(
+        &self,
+        context: &PageContext,
+        token: &str,
+    ) -> std::result::Result<Value, CatalogError> {
+        let mut last = CatalogError::NotFound;
+        for page_type in ["HOME_FREE", "HOME_STATIC"] {
+            let query = vec![
+                ("countryCode", context.country.clone()),
+                ("locale", context.locale.clone()),
+                ("deviceType", "DESKTOP".to_string()),
+                ("systemType", "DESKTOP".to_string()),
+                ("clientVersion", CLIENT_VERSION.to_string()),
+                ("include", "modules".to_string()),
+                ("filter[pageType]", page_type.to_string()),
+            ];
+            match self
+                .get_json_at(&self.openapi_base, "dynamicPages", &query, token, true)
+                .await
+            {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    let retry = page_type == "HOME_FREE"
+                        && matches!(error, CatalogError::NotFound | CatalogError::Internal(_));
+                    if !retry {
+                        return Err(error);
+                    }
+                    last = error;
+                }
+            }
+        }
+        Err(last)
+    }
+
+    async fn get_json(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        token: &str,
+    ) -> std::result::Result<Value, CatalogError> {
+        self.get_json_at(&self.base, path, query, token, false)
+            .await
+    }
+
+    async fn get_json_at(
+        &self,
+        base: &str,
+        path: &str,
+        query: &[(&str, String)],
+        token: &str,
+        jsonapi: bool,
+    ) -> std::result::Result<Value, CatalogError> {
+        let url = format!(
+            "{}/{}",
+            base.trim_end_matches('/'),
+            path.trim_start_matches('/')
+        );
+        let accept = if jsonapi {
+            "application/vnd.api+json"
+        } else {
+            "application/json"
+        };
+        let request = self
+            .http
+            .get(&url)
+            .query(query)
+            .timeout(REQUEST_TIMEOUT)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(ACCEPT, accept)
+            .header(USER_AGENT, "Talune/0.1 (Windows)");
+        let request = if jsonapi {
+            request.header("x-tidal-client-version", CLIENT_VERSION)
+        } else {
+            request
+        };
+        let response = request
+            .send()
+            .await
+            .map_err(|_| CatalogError::Internal("falha de rede"))?;
+        let status = response.status().as_u16();
+        self.last_status.store(status, Ordering::Relaxed);
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        let text = response
+            .text()
+            .await
+            .map_err(|_| CatalogError::Internal("resposta ilegível"))?;
+        if !(200..300).contains(&status) {
+            return Err(CatalogError::from_status(status, retry_after));
+        }
+        serde_json::from_str(&text).map_err(|_| CatalogError::Internal("resposta inválida"))
+    }
+
+    fn record_source(&self, source: u8) {
+        self.last_source.store(source, Ordering::Relaxed);
+    }
+}
+
+fn clamp_limit(limit: Option<u32>, default_limit: u32) -> std::result::Result<u32, CatalogError> {
+    let value = limit.unwrap_or(default_limit);
+    if !(1..=MAX_LIMIT).contains(&value) {
+        return Err(CatalogError::InvalidRequest("limite inválido"));
+    }
+    Ok(value)
+}
+
+fn text_id(id: &str) -> std::result::Result<String, CatalogError> {
+    let value = id.trim();
+    if value.is_empty() || value.len() > 128 {
+        return Err(CatalogError::InvalidRequest("id inválido"));
+    }
+    Ok(value.to_string())
+}
+
+fn numeric_id(id: &str) -> std::result::Result<i64, CatalogError> {
+    let value = text_id(id)?;
+    value
+        .parse::<i64>()
+        .map_err(|_| CatalogError::InvalidRequest("id inválido"))
+}
+
+fn encode_cursor(cursor: &Cursor) -> Option<String> {
+    serde_json::to_vec(cursor)
+        .ok()
+        .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
+        .filter(|value| value.len() <= 2048)
+}
+
+fn decode_cursor(raw: &str) -> std::result::Result<Cursor, CatalogError> {
+    if raw.is_empty() || raw.len() > 2048 {
+        return Err(CatalogError::InvalidRequest("cursor inválido"));
+    }
+    let bytes = URL_SAFE_NO_PAD
+        .decode(raw)
+        .map_err(|_| CatalogError::InvalidRequest("cursor inválido"))?;
+    let cursor: Cursor = serde_json::from_slice(&bytes)
+        .map_err(|_| CatalogError::InvalidRequest("cursor inválido"))?;
+    if cursor.v != 1 || (cursor.path.is_none() && cursor.detail.is_none()) {
+        return Err(CatalogError::InvalidRequest("cursor inválido"));
+    }
+    if let Some(path) = &cursor.path {
+        if !path.starts_with("pages/data/") {
+            return Err(CatalogError::InvalidRequest("cursor inválido"));
+        }
+    }
+    if let Some(detail) = &cursor.detail {
+        if !matches!(detail.as_str(), "album" | "playlist") {
+            return Err(CatalogError::InvalidRequest("cursor inválido"));
+        }
+    }
+    Ok(cursor)
+}
+
+fn image_template(sizes: impl AsRef<[u32]>) -> Option<ImageTemplate> {
+    Some(ImageTemplate {
+        url: IMAGE_URL.to_string(),
+        sizes: sizes.as_ref().to_vec(),
+    })
+}
+
+fn image_id(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if let Some((scheme, _)) = value.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("https") {
+            return None;
+        }
+        let url = url::Url::parse(value).ok()?;
+        if url.host_str()? != "resources.tidal.com"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return None;
+        }
+        let segments: Vec<&str> = url.path_segments()?.collect();
+        if segments.first().copied() != Some("images") || segments.len() < 3 {
+            return None;
+        }
+        let file = segments.last().copied()?;
+        let dimensions = file.strip_suffix(".jpg")?;
+        let (width, height) = dimensions.split_once('x')?;
+        if width != height {
+            return None;
+        }
+        let id = segments[1..segments.len() - 1].join("/");
+        return valid_image_id(&id);
+    }
+    let id = value.replace('-', "/");
+    valid_image_id(&id)
+}
+
+fn valid_image_id(id: &str) -> Option<String> {
+    if id.is_empty() || id.len() > 256 {
+        return None;
+    }
+    if !id
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || character == '/')
+    {
+        return None;
+    }
+    if id.starts_with('/') || id.ends_with('/') || id.contains("//") {
+        return None;
+    }
+    Some(id.to_string())
+}
+
+fn field_image(value: &Value, fields: &[&str]) -> Option<String> {
+    fields
+        .iter()
+        .find_map(|field| value.get(*field).and_then(Value::as_str).and_then(image_id))
+}
+
+fn id_string(value: &Value) -> Option<String> {
+    value
+        .get("id")
+        .and_then(|id| {
+            id.as_str()
+                .map(str::to_string)
+                .or_else(|| id.as_i64().map(|number| number.to_string()))
+        })
+        .or_else(|| {
+            value
+                .get("uuid")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+}
+
+fn number(value: &Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(|field| {
+        field
+            .as_u64()
+            .or_else(|| field.as_str().and_then(|text| text.parse::<u64>().ok()))
+    })
+}
+
+fn boolean(value: &Value, key: &str) -> Option<bool> {
+    value.get(key).and_then(Value::as_bool)
+}
+
+fn text(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+fn artist_names(value: &Value) -> Option<String> {
+    if let Some(names) = value.get("artists").and_then(Value::as_array) {
+        let joined = names
+            .iter()
+            .filter_map(|artist| artist.get("name").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !joined.is_empty() {
+            return Some(joined);
+        }
+    }
+    value
+        .get("artist")
+        .and_then(|artist| artist.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn playlist_owner(value: &Value) -> Option<String> {
+    if let Some(name) = value
+        .get("creator")
+        .and_then(|creator| creator.get("name"))
+        .and_then(Value::as_str)
+    {
+        return Some(name.to_string());
+    }
+    value
+        .get("creators")
+        .and_then(Value::as_array)
+        .and_then(|creators| creators.first())
+        .and_then(|creator| creator.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| Some("TIDAL".to_string()))
+}
+
+fn quality(value: &Value) -> Option<Quality> {
+    if let Some(quality) = value
+        .get("audioQuality")
+        .and_then(Value::as_str)
+        .and_then(Quality::parse)
+    {
+        return Some(quality);
+    }
+    value
+        .get("mediaMetadata")
+        .and_then(|metadata| metadata.get("tags"))
+        .and_then(Value::as_array)
+        .and_then(|tags| {
+            tags.iter()
+                .filter_map(Value::as_str)
+                .filter_map(Quality::parse)
+                .max()
+        })
+}
+
+fn album_subtype(raw: &str) -> Option<String> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "ALBUM" => Some("album".to_string()),
+        "EP" => Some("ep".to_string()),
+        "SINGLE" => Some("single".to_string()),
+        "COMPILATION" => Some("compilation".to_string()),
+        _ => None,
+    }
+}
+
+fn playlist_subtype(raw: &str) -> Option<String> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "EDITORIAL" => Some("editorial".to_string()),
+        "USER" | "PUBLIC" => Some("user".to_string()),
+        "ARTIST" => Some("artist".to_string()),
+        _ => None,
+    }
+}
+
+fn availability(value: &Value) -> Option<bool> {
+    for key in ["streamReady", "allowStreaming"] {
+        if boolean(value, key) == Some(false) {
+            return Some(false);
+        }
+    }
+    None
+}
+
+fn item_from_v1(kind: &str, value: &Value) -> Option<CatalogItem> {
+    let id = id_string(value)?;
+    match kind.to_ascii_uppercase().as_str() {
+        "ALBUM" => {
+            let mut item = CatalogItem::new(item_types::ALBUM, id, text(value, "title")?);
+            item.subtitle = artist_names(value);
+            item.image_id = field_image(value, &["cover"]);
+            item.duration_ms = number(value, "duration").map(|seconds| seconds * 1000);
+            item.explicit = boolean(value, "explicit");
+            item.quality = quality(value);
+            item.subtype = text(value, "type").and_then(|kind| album_subtype(&kind));
+            item.release_date = text(value, "releaseDate");
+            item.item_count = number(value, "numberOfTracks").map(|count| count as u32);
+            item.artist_id = voice_artist_id(value);
+            Some(item)
+        }
+        "ARTIST" => {
+            let mut item = CatalogItem::new(item_types::ARTIST, id, text(value, "name")?);
+            item.image_id = field_image(value, &["picture", "selectedAlbumCoverFallback"]);
+            item.followers = number(value, "numberOfFollowers");
+            item.description = text(value, "bio")
+                .or_else(|| text(value, "biography"))
+                .map(|body| clean_description(&body));
+            Some(item)
+        }
+        "PLAYLIST" => {
+            let mut item = CatalogItem::new(item_types::PLAYLIST, id, text(value, "title")?);
+            item.subtitle = playlist_owner(value);
+            item.image_id = field_image(value, &["squareImage", "imageId", "cover"]);
+            item.duration_ms = number(value, "duration").map(|seconds| seconds * 1000);
+            item.item_count = number(value, "numberOfTracks").map(|count| count as u32);
+            item.subtype = text(value, "type").and_then(|kind| playlist_subtype(&kind));
+            item.explicit = boolean(value, "explicit");
+            Some(item)
+        }
+        "MIX" => {
+            let mut item = CatalogItem::new(item_types::PLAYLIST, id, mix_title(value)?);
+            item.subtitle = mix_subtitle(value);
+            item.image_id = mix_image(value);
+            item.subtype = Some("mix".to_string());
+            Some(item)
+        }
+        "TRACK" => {
+            let mut item = CatalogItem::new(item_types::TRACK, id, text(value, "title")?);
+            item.subtitle = artist_names(value).or_else(|| {
+                value
+                    .get("artist")
+                    .and_then(|artist| artist.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+            item.image_id = field_image(value, &["cover"]).or_else(|| {
+                value
+                    .get("album")
+                    .and_then(|album| album.get("cover"))
+                    .and_then(Value::as_str)
+                    .and_then(image_id)
+            });
+            item.duration_ms = number(value, "duration").map(|seconds| seconds * 1000);
+            item.explicit = boolean(value, "explicit");
+            item.available = availability(value);
+            item.quality = quality(value);
+            item.track_number = number(value, "trackNumber").map(|number| number as u32);
+            item.volume_number = number(value, "volumeNumber").map(|number| number as u32);
+            item.artist_id = voice_artist_id(value);
+            item.album_id = value.get("album").and_then(id_string);
+            Some(item)
+        }
+        "VIDEO" => {
+            let mut item = CatalogItem::new("video", id, text(value, "title")?);
+            item.subtitle = artist_names(value);
+            item.duration_ms = number(value, "duration").map(|seconds| seconds * 1000);
+            item.explicit = boolean(value, "explicit");
+            Some(item)
+        }
+        _ => None,
+    }
+}
+
+fn voice_artist_id(value: &Value) -> Option<String> {
+    value.get("artist").and_then(id_string).or_else(|| {
+        value
+            .get("artists")
+            .and_then(|artists| artists.as_array())
+            .and_then(|artists| artists.first())
+            .and_then(id_string)
+    })
+}
+
+fn mix_title(value: &Value) -> Option<String> {
+    text(value, "title").or_else(|| {
+        value
+            .get("titleTextInfo")
+            .and_then(|info| info.get("text"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
+}
+
+fn mix_subtitle(value: &Value) -> Option<String> {
+    text(value, "subTitle").or_else(|| {
+        value
+            .get("subtitleTextInfo")
+            .and_then(|info| info.get("text"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
+}
+
+fn mix_image(value: &Value) -> Option<String> {
+    for field in ["images", "detailImages", "mixImages"] {
+        let Some(images) = value.get(field) else {
+            continue;
+        };
+        if let Some(id) = image_map(images) {
+            return Some(id);
+        }
+        if let Some(items) = images.as_array() {
+            if let Some(id) = items
+                .iter()
+                .filter_map(|image| image.get("url").and_then(Value::as_str))
+                .find_map(image_id)
+            {
+                return Some(id);
+            }
+        }
+    }
+    field_image(value, &["squareImage", "imageId", "cover"])
+}
+
+fn image_map(images: &Value) -> Option<String> {
+    ["MEDIUM", "SMALL", "LARGE"].iter().find_map(|size| {
+        images
+            .get(*size)
+            .and_then(|image| image.get("url"))
+            .and_then(Value::as_str)
+            .and_then(image_id)
+    })
+}
+
+fn is_mix_id(id: &str) -> bool {
+    let value = id.trim();
+    value.len() == 30 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn normalize_mix_page(
+    id: &str,
+    value: &Value,
+    context: &PageContext,
+) -> Option<(CatalogItem, Option<CatalogSection>)> {
+    let mut header = None;
+    let mut track_list = None;
+    for row in value
+        .get("rows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for module in row
+            .get("modules")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            match module.get("type").and_then(Value::as_str) {
+                Some("MIX_HEADER") if header.is_none() => header = Some(module),
+                Some("TRACK_LIST") if track_list.is_none() => track_list = Some(module),
+                _ => {}
+            }
+        }
+    }
+    let header = header?;
+    let mix = header.get("mix").unwrap_or(header);
+    let title = mix_title(mix).or_else(|| text(value, "title"))?;
+    let mut item = CatalogItem::new(item_types::PLAYLIST, id, title);
+    item.subtitle = mix_subtitle(mix).or_else(|| text(mix, "shortSubtitle"));
+    item.image_id = mix_image(mix);
+    item.subtype = Some("mix".to_string());
+
+    let mut total = None;
+    let tracks = match track_list {
+        Some(module) => {
+            let list = module.get("pagedList").unwrap_or(&Value::Null);
+            total = number(list, "totalNumberOfItems");
+            map_items("TRACK", list, context.limit)
+        }
+        None => Vec::new(),
+    };
+    if item.image_id.is_none() {
+        item.image_id = tracks.iter().find_map(|track| track.image_id.clone());
+    }
+    item.item_count = number(mix, "numberOfTracks")
+        .map(|count| count as u32)
+        .or_else(|| total.map(|count| count as u32))
+        .or_else(|| (!tracks.is_empty()).then_some(tracks.len() as u32));
+    let duration = tracks
+        .iter()
+        .filter_map(|track| track.duration_ms)
+        .fold(0u64, u64::saturating_add);
+    if duration > 0 {
+        item.duration_ms = Some(duration);
+    }
+    let section = if tracks.is_empty() {
+        None
+    } else {
+        let mut section = CatalogSection::new("tracks", "tracks", "Faixas", tracks);
+        section.layout = Some(section_layouts::LIST.to_string());
+        section.total = total;
+        Some(section)
+    };
+    Some((item, section))
+}
+
+fn map_items(source: &str, value: &Value, limit: u32) -> Vec<CatalogItem> {
+    let mut items = Vec::new();
+    for raw in value
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(limit as usize)
+    {
+        let mapped = if source.eq_ignore_ascii_case("MIXED") {
+            raw.get("type")
+                .and_then(Value::as_str)
+                .and_then(|kind| raw.get("item").and_then(|item| item_from_v1(kind, item)))
+        } else {
+            item_from_v1(source, raw)
+        };
+        if let Some(item) = mapped {
+            items.push(item);
+        }
+    }
+    dedupe_items(items)
+}
+
+fn dedupe_items(items: Vec<CatalogItem>) -> Vec<CatalogItem> {
+    let mut seen = std::collections::HashSet::new();
+    items
+        .into_iter()
+        .filter(|item| seen.insert((item.item_type.clone(), item.id.clone())))
+        .collect()
+}
+
+fn dedupe_albums(items: Vec<CatalogItem>) -> Vec<CatalogItem> {
+    fn key(item: &CatalogItem) -> (String, String) {
+        let title = item
+            .title
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        (title, item.subtype.clone().unwrap_or_default())
+    }
+    fn rank(item: &CatalogItem) -> (bool, u32, std::cmp::Reverse<u64>) {
+        (
+            item.explicit.unwrap_or(false),
+            item.item_count.unwrap_or(0),
+            std::cmp::Reverse(item.id.parse::<u64>().unwrap_or(u64::MAX)),
+        )
+    }
+    let mut best: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        best.entry(key(item))
+            .and_modify(|current| {
+                if rank(item) > rank(&items[*current]) {
+                    *current = index;
+                }
+            })
+            .or_insert(index);
+    }
+    let keep: std::collections::HashSet<usize> = best.into_values().collect();
+    items
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| keep.contains(index))
+        .map(|(_, item)| item)
+        .collect()
+}
+
+fn sort_albums(mut items: Vec<CatalogItem>) -> Vec<CatalogItem> {
+    items.sort_by(|left, right| right.release_date.cmp(&left.release_date));
+    items
+}
+
+fn push_section(sections: &mut Vec<CatalogSection>, mut section: CatalogSection, layout: &str) {
+    if section.items.is_empty() {
+        return;
+    }
+    section.layout = Some(layout.to_string());
+    sections.push(section);
+}
+
+fn track_section(
+    id: &str,
+    title: &str,
+    value: &Value,
+    limit: u32,
+    base_cursor: Cursor,
+) -> Vec<CatalogSection> {
+    let mut items = map_items("TRACK", value, limit);
+    items.sort_by_key(|item| {
+        (
+            item.volume_number.unwrap_or(1),
+            item.track_number.unwrap_or(0),
+        )
+    });
+    let total = value.get("totalNumberOfItems").and_then(Value::as_u64);
+    let next_cursor = match total {
+        Some(total) if total > base_cursor.offset + items.len() as u64 => {
+            let mut cursor = base_cursor;
+            cursor.offset += items.len() as u64;
+            encode_cursor(&cursor)
+        }
+        _ => None,
+    };
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let mut section = CatalogSection::new(id, "tracks", title, items);
+    section.layout = Some(section_layouts::LIST.to_string());
+    section.next_cursor = next_cursor;
+    section.total = total;
+    vec![section]
+}
+
+fn normalize_v1_page(value: &Value, context: &PageContext) -> Vec<CatalogSection> {
+    normalize_v1_page_with_title(value, context, "Destaques")
+}
+
+fn normalize_v1_page_with_title(
+    value: &Value,
+    context: &PageContext,
+    default_title: &str,
+) -> Vec<CatalogSection> {
+    let mut sections = Vec::new();
+    let mut index = 0usize;
+    for row in value
+        .get("rows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for module in row
+            .get("modules")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            index += 1;
+            let module_type = module
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            let (kind, item_source, layout) = match module_type.as_str() {
+                "ALBUM_LIST" => ("album_list", "ALBUM", section_layouts::GRID),
+                "ARTIST_LIST" => ("artist_list", "ARTIST", section_layouts::GRID),
+                "PLAYLIST_LIST" => ("playlist_list", "PLAYLIST", section_layouts::GRID),
+                "MIX_LIST" => ("mix_list", "MIX", section_layouts::GRID),
+                "TRACK_LIST" => ("track_list", "TRACK", section_layouts::LIST),
+                "VIDEO_LIST" => ("video_list", "VIDEO", section_layouts::GRID),
+                "MIXED_TYPES_LIST" => ("unknown", "MIXED", section_layouts::GRID),
+                _ => ("unknown", "UNKNOWN", section_layouts::GRID),
+            };
+            let list = module.get("pagedList");
+            let offset = list.and_then(|list| number(list, "offset")).unwrap_or(0);
+            let total = list.and_then(|list| number(list, "totalNumberOfItems"));
+            let mut items = if item_source == "UNKNOWN" {
+                Vec::new()
+            } else {
+                map_items(item_source, list.unwrap_or(&Value::Null), context.limit)
+            };
+            if item_source == "ALBUM" || kind == "album_list" {
+                items = sort_albums(dedupe_albums(items));
+            }
+            if items.is_empty() {
+                continue;
+            }
+            let title = text(module, "title").unwrap_or_else(|| default_title.to_string());
+            let section_id = module
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{kind}-{index}"));
+            let consumed = items.len() as u64;
+            let next_cursor = match (total, list.and_then(|list| text(list, "dataApiPath"))) {
+                (Some(total), Some(path))
+                    if total > offset + consumed && path.starts_with("pages/data/") =>
+                {
+                    encode_cursor(&Cursor {
+                        v: 1,
+                        path: Some(path),
+                        detail: None,
+                        id: None,
+                        section: Some(section_id.clone()),
+                        kind: Some(kind.to_string()),
+                        title: Some(title.clone()),
+                        offset: offset + consumed,
+                        country: Some(context.country.clone()),
+                        locale: Some(context.locale.clone()),
+                    })
+                }
+                _ => None,
+            };
+            let mut section = CatalogSection::new(section_id, kind, title, items);
+            section.subtitle = text(module, "description");
+            section.layout = Some(layout.to_string());
+            section.next_cursor = next_cursor;
+            section.total = total;
+            sections.push(section);
+        }
+    }
+    sections
+}
+
+fn personalized_from_pages(
+    for_you: Option<&Value>,
+    my_mixes: Option<&Value>,
+    context: &PageContext,
+) -> Vec<CatalogSection> {
+    if let Some(value) = for_you {
+        let sections = normalize_v1_page_with_title(value, context, "Para você");
+        if !sections.is_empty() {
+            return sections;
+        }
+    }
+    my_mixes
+        .map(|value| normalize_v1_page_with_title(value, context, "Seus mixes"))
+        .unwrap_or_default()
+}
+
+fn home_sections(
+    audience: &str,
+    personalized: Vec<CatalogSection>,
+    generic: Vec<CatalogSection>,
+) -> Vec<CatalogSection> {
+    let personalized = if audience == audiences::USER {
+        personalized
+    } else {
+        Vec::new()
+    };
+    merge_home_sections(personalized, generic)
+}
+
+fn merge_home_sections(
+    personalized: Vec<CatalogSection>,
+    generic: Vec<CatalogSection>,
+) -> Vec<CatalogSection> {
+    let mut seen_sections = std::collections::HashSet::new();
+    let mut seen_items = std::collections::HashSet::new();
+    let mut sections = Vec::new();
+    for mut section in personalized.into_iter().chain(generic) {
+        if !seen_sections.insert((section.kind.clone(), section.id.clone())) {
+            continue;
+        }
+        section
+            .items
+            .retain(|item| seen_items.insert((item.item_type.clone(), item.id.clone())));
+        if section.items.is_empty() {
+            continue;
+        }
+        sections.push(section);
+        if sections.len() >= MAX_HOME_SECTIONS {
+            break;
+        }
+    }
+    sections
+}
+
+fn kind_from_items(items: &[CatalogItem]) -> Option<&'static str> {
+    let first = items.first()?;
+    if items.iter().any(|item| item.item_type != first.item_type) {
+        return None;
+    }
+    match first.item_type.as_str() {
+        "album" => Some("album_list"),
+        "artist" => Some("artist_list"),
+        "playlist" => Some("playlist_list"),
+        "track" => Some("track_list"),
+        "video" => Some("video_list"),
+        _ => None,
+    }
+}
+
+fn normalize_v2_page(value: &Value, context: &PageContext) -> Vec<CatalogSection> {
+    let included = value
+        .get("included")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut modules = included
+        .iter()
+        .filter(|resource| {
+            resource
+                .get("type")
+                .and_then(Value::as_str)
+                .map(|kind| kind.to_ascii_lowercase().contains("module"))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if modules.is_empty() {
+        modules = value
+            .get("data")
+            .and_then(|data| data.get("dynamicModules"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+    }
+
+    let mut sections = Vec::new();
+    for (index, module) in modules.iter().enumerate() {
+        let attributes = module.get("attributes").unwrap_or(module);
+        let module_type = text(attributes, "moduleType")
+            .or_else(|| text(attributes, "type"))
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        let (base_kind, layout) = match module_type.as_str() {
+            "COMPACT_HORIZONTAL_LIST"
+            | "HORIZONTAL_LIST"
+            | "HORIZONTAL_LIST_WITH_CONTEXT"
+            | "GRID_CARD"
+            | "COMPACT_GRID_CARD" => ("unknown", section_layouts::GRID),
+            "TRACK_LIST" => ("track_list", section_layouts::LIST),
+            "ARTIST_LIST" => ("artist_list", section_layouts::GRID),
+            "PUBLIC_PLAYLIST_LIST" => ("playlist_list", section_layouts::GRID),
+            "SHORTCUT_LIST" => ("unknown", section_layouts::SHORTCUT),
+            _ => ("unknown", section_layouts::GRID),
+        };
+        let mut items = v2_module_items(module, attributes, &included, context.limit);
+        let kind = if base_kind == "unknown" {
+            kind_from_items(&items).unwrap_or(base_kind)
+        } else {
+            base_kind
+        };
+        if kind == "album_list" {
+            items = sort_albums(dedupe_albums(items));
+        }
+        if items.is_empty() {
+            continue;
+        }
+        let title = text(attributes, "title")
+            .or_else(|| text(attributes, "name"))
+            .unwrap_or_else(|| "Destaques".to_string());
+        let section_id = text(module, "id")
+            .or_else(|| text(attributes, "moduleId"))
+            .unwrap_or_else(|| format!("{kind}-{}", index + 1));
+        let mut section = CatalogSection::new(section_id, kind, title, items);
+        section.layout = Some(layout.to_string());
+        sections.push(section);
+    }
+    sections
+}
+
+fn v2_kind(raw: &str) -> &str {
+    match raw.to_ascii_uppercase().as_str() {
+        "ARTIST" | "ARTISTS" => "ARTIST",
+        "ALBUM" | "ALBUMS" => "ALBUM",
+        "PLAYLIST" | "PLAYLISTS" | "PUBLICPLAYLIST" | "PUBLIC_PLAYLISTS" => "PLAYLIST",
+        "TRACK" | "TRACKS" => "TRACK",
+        "VIDEO" | "VIDEOS" => "VIDEO",
+        "MIX" | "MIXES" => "MIX",
+        _ => raw,
+    }
+}
+
+fn clean_description(raw: &str) -> String {
+    const LIMIT: usize = 2000;
+    let mut out = String::with_capacity(raw.len().min(LIMIT));
+    let mut in_tag = false;
+    let mut pending_space = false;
+    for character in raw.chars() {
+        if in_tag {
+            if character == '>' {
+                in_tag = false;
+                pending_space = true;
+            }
+            continue;
+        }
+        if character == '<' {
+            in_tag = true;
+            continue;
+        }
+        if character.is_whitespace() {
+            pending_space = true;
+            continue;
+        }
+        if pending_space && !out.is_empty() {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push(character);
+        if out.len() >= LIMIT {
+            break;
+        }
+    }
+    while out.len() > LIMIT {
+        out.pop();
+    }
+    out
+}
+
+fn v2_module_items(
+    module: &Value,
+    attributes: &Value,
+    included: &[Value],
+    limit: u32,
+) -> Vec<CatalogItem> {
+    let mut references: Vec<(String, String)> = Vec::new();
+    if let Some(data) = module
+        .get("relationships")
+        .and_then(|relationships| relationships.get("items"))
+        .and_then(|items| items.get("data"))
+        .and_then(Value::as_array)
+    {
+        for reference in data {
+            if let (Some(kind), Some(id)) = (
+                reference.get("type").and_then(Value::as_str),
+                reference.get("id").and_then(|id| {
+                    id.as_str()
+                        .map(str::to_string)
+                        .or_else(|| id.as_i64().map(|number| number.to_string()))
+                }),
+            ) {
+                references.push((kind.to_string(), id));
+            }
+        }
+    }
+    if let Some(data) = attributes.get("items").and_then(Value::as_array) {
+        for entry in data {
+            if let (Some(kind), Some(id)) = (
+                entry.get("type").and_then(Value::as_str),
+                entry.get("id").and_then(Value::as_str),
+            ) {
+                references.push((kind.to_string(), id.to_string()));
+            }
+        }
+    }
+    let mut items = Vec::new();
+    for (kind, id) in references.into_iter().take(limit as usize) {
+        let resource = included.iter().find(|resource| {
+            resource.get("type").and_then(Value::as_str) == Some(kind.as_str())
+                && resource
+                    .get("id")
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| value.as_i64().map(|number| number.to_string()))
+                            .as_deref()
+                            == Some(id.as_str())
+                    })
+                    .unwrap_or(false)
+        });
+        let Some(resource) = resource else {
+            continue;
+        };
+        let entity = resource.get("attributes").unwrap_or(&Value::Null);
+        let mut entity = entity.clone();
+        if let Value::Object(map) = &mut entity {
+            if !map.contains_key("id") {
+                if let Some(resource_id) = resource.get("id").cloned() {
+                    map.insert("id".to_string(), resource_id);
+                }
+            }
+        }
+        if let Some(item) = item_from_v1(v2_kind(&kind), &entity) {
+            items.push(item);
+        }
+    }
+    dedupe_items(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context(limit: u32) -> PageContext {
+        PageContext {
+            country: "BR".to_string(),
+            locale: "pt-BR".to_string(),
+            limit,
+        }
+    }
+
+    fn for_you_value() -> Value {
+        serde_json::from_str(
+            r#"{
+              "rows": [
+                {"modules": [
+                  {
+                    "id": "mod-mixes",
+                    "type": "MIX_LIST",
+                    "title": "Custom mixes",
+                    "pagedList": {
+                      "dataApiPath": "pages/data/mixes",
+                      "offset": 0,
+                      "totalNumberOfItems": 3,
+                      "items": [
+                        {"id": "mix-1", "title": "My Mix 1", "subTitle": "A, B", "mixType": "DAILY_MIX", "images": {"MEDIUM": {"url": "https://resources.tidal.com/images/aa/bb/640x640.jpg"}}},
+                        {"id": "mix-1", "title": "My Mix 1", "subTitle": "A, B"},
+                        {"id": "mix-2", "title": "My Mix 2", "subTitle": "C"}
+                      ]
+                    }
+                  },
+                  {
+                    "id": "mod-playlists",
+                    "type": "PLAYLIST_LIST",
+                    "title": "Playlists",
+                    "pagedList": {
+                      "items": [
+                        {"id": "pl-1", "title": "Lista", "type": "EDITORIAL", "squareImage": "cc-dd"}
+                      ]
+                    }
+                  },
+                  {
+                    "id": "mod-empty",
+                    "type": "ALBUM_LIST",
+                    "title": "Vazio",
+                    "pagedList": {"items": []}
+                  }
+                ]}
+              ]
+            }"#,
+        )
+        .expect("json")
+    }
+
+    fn my_mixes_value() -> Value {
+        serde_json::from_str(
+            r#"{
+              "rows": [
+                {"modules": [
+                  {
+                    "id": "mod-my-mixes",
+                    "type": "MIX_LIST",
+                    "title": "",
+                    "pagedList": {
+                      "items": [
+                        {"id": "mix-9", "title": "My Mix 9", "subTitle": "D"}
+                      ]
+                    }
+                  }
+                ]}
+              ]
+            }"#,
+        )
+        .expect("json")
+    }
+
+    fn test_item(kind: &str, id: &str, title: &str) -> CatalogItem {
+        CatalogItem::new(kind, id, title)
+    }
+
+    fn test_section(kind: &str, id: &str, items: Vec<CatalogItem>) -> CatalogSection {
+        CatalogSection::new(id, kind, format!("{kind} {id}"), items)
+    }
+
+    fn page_value() -> Value {
+        serde_json::from_str(
+            r#"{
+              "rows": [
+                {"modules": [
+                  {
+                    "id": "mod-albums",
+                    "type": "ALBUM_LIST",
+                    "title": "Novidades",
+                    "description": "Recém-chegados",
+                    "pagedList": {
+                      "dataApiPath": "pages/data/albums",
+                      "offset": 0,
+                      "totalNumberOfItems": 5,
+                      "items": [
+                        {"id": 1, "title": "Velho", "releaseDate": "2019-01-01", "type": "ALBUM", "numberOfTracks": 10, "cover": "aa-bb-cc", "artist": {"id": 9, "name": "Artista"}},
+                        {"id": 2, "title": "Novo", "releaseDate": "2026-05-01", "type": "ALBUM", "explicit": true, "numberOfTracks": 12, "cover": "dd-ee-ff", "artists": [{"id": 9, "name": "Artista"}]},
+                        {"id": 1, "title": "Velho", "releaseDate": "2019-01-01", "type": "ALBUM", "numberOfTracks": 10, "cover": "aa-bb-cc"}
+                      ]
+                    }
+                  },
+                  {
+                    "id": "mod-artists",
+                    "type": "ARTIST_LIST",
+                    "title": "Artistas",
+                    "pagedList": {"offset": 0, "totalNumberOfItems": 1, "items": [{"id": 7, "name": "Artista", "picture": "11-22-33", "numberOfFollowers": 42}]}
+                  },
+                  {
+                    "id": "mod-links",
+                    "type": "PAGE_LINKS",
+                    "title": "Links",
+                    "pagedList": {"items": [{"title": "Gênero", "apiPath": "pages/genre_pop"}]}
+                  }
+                ]}
+              ]
+            }"#,
+        )
+        .expect("json")
+    }
+
+    #[test]
+    fn for_you_maps_mixes_and_playlists() {
+        let sections = personalized_from_pages(Some(&for_you_value()), None, &context(20));
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].id, "mod-mixes");
+        assert_eq!(sections[0].kind, "mix_list");
+        assert_eq!(sections[0].items.len(), 2);
+        assert_eq!(sections[0].items[0].item_type, item_types::PLAYLIST);
+        assert_eq!(sections[0].items[0].subtype.as_deref(), Some("mix"));
+        assert_eq!(sections[0].items[0].image_id.as_deref(), Some("aa/bb"));
+        assert!(sections[0].next_cursor.is_some());
+        assert_eq!(sections[1].kind, "playlist_list");
+        assert_eq!(sections[1].items[0].subtype.as_deref(), Some("editorial"));
+    }
+
+    #[test]
+    fn for_you_falls_back_to_my_mixes_when_empty() {
+        let empty: Value = serde_json::from_str(r#"{"rows":[]}"#).expect("json");
+        let fallback = personalized_from_pages(Some(&empty), Some(&my_mixes_value()), &context(20));
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].title, "Seus mixes");
+        assert_eq!(fallback[0].kind, "mix_list");
+        let missing = personalized_from_pages(None, Some(&my_mixes_value()), &context(20));
+        assert_eq!(missing.len(), 1);
+        let preferred = personalized_from_pages(
+            Some(&for_you_value()),
+            Some(&my_mixes_value()),
+            &context(20),
+        );
+        assert_eq!(preferred.len(), 2);
+        assert_eq!(preferred[0].id, "mod-mixes");
+    }
+
+    #[test]
+    fn empty_personalized_section_is_omitted() {
+        let value: Value = serde_json::from_str(
+            r#"{"rows":[{"modules":[{"id":"empty","type":"PLAYLIST_LIST","title":"Vazio","pagedList":{"items":[]}}]}]}"#,
+        )
+        .expect("json");
+        assert!(personalized_from_pages(Some(&value), None, &context(20)).is_empty());
+    }
+
+    #[test]
+    fn home_merge_puts_personalized_first_and_dedupes_items() {
+        let personalized = vec![
+            test_section(
+                "mix_list",
+                "mod-mixes",
+                vec![
+                    test_item(item_types::PLAYLIST, "mix-1", "My Mix 1"),
+                    test_item(item_types::PLAYLIST, "mix-2", "My Mix 2"),
+                ],
+            ),
+            test_section(
+                "playlist_list",
+                "mod-playlists",
+                vec![test_item(item_types::PLAYLIST, "pl-1", "Lista")],
+            ),
+        ];
+        let generic = vec![
+            test_section(
+                "mix_list",
+                "mod-mixes",
+                vec![test_item(item_types::PLAYLIST, "mix-3", "Duplicada")],
+            ),
+            test_section(
+                "track_list",
+                "home-tracks",
+                vec![
+                    test_item(item_types::TRACK, "1", "Faixa"),
+                    test_item(item_types::PLAYLIST, "pl-1", "Lista"),
+                    test_item(item_types::PLAYLIST, "mix-1", "My Mix 1"),
+                ],
+            ),
+        ];
+        let sections = home_sections(audiences::USER, personalized, generic);
+        assert_eq!(sections.len(), 3);
+        assert_eq!(sections[0].id, "mod-mixes");
+        assert_eq!(sections[1].id, "mod-playlists");
+        assert_eq!(sections[2].id, "home-tracks");
+        assert_eq!(sections[2].items.len(), 1);
+        assert_eq!(sections[2].items[0].id, "1");
+    }
+
+    #[test]
+    fn guest_keeps_only_generic_sections() {
+        let personalized = vec![test_section(
+            "mix_list",
+            "mod-mixes",
+            vec![test_item(item_types::PLAYLIST, "mix-1", "My Mix 1")],
+        )];
+        let generic = vec![test_section(
+            "track_list",
+            "home-tracks",
+            vec![test_item(item_types::TRACK, "1", "Faixa")],
+        )];
+        let sections = home_sections(audiences::GUEST, personalized, generic);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].id, "home-tracks");
+    }
+
+    #[test]
+    fn home_caps_section_count() {
+        let generic = (0..MAX_HOME_SECTIONS + 2)
+            .map(|index| {
+                test_section(
+                    "track_list",
+                    &format!("s{index}"),
+                    vec![test_item(item_types::TRACK, &index.to_string(), "Faixa")],
+                )
+            })
+            .collect();
+        let sections = home_sections(audiences::USER, Vec::new(), generic);
+        assert_eq!(sections.len(), MAX_HOME_SECTIONS);
+    }
+
+    #[test]
+    fn maps_home_modules_to_sections() {
+        let sections = normalize_v1_page(&page_value(), &context(20));
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].id, "mod-albums");
+        assert_eq!(sections[0].kind, "album_list");
+        assert_eq!(sections[0].layout.as_deref(), Some("grid"));
+        assert_eq!(sections[0].subtitle.as_deref(), Some("Recém-chegados"));
+        assert_eq!(sections[0].items.len(), 2);
+        assert_eq!(sections[0].items[0].title, "Novo");
+        assert_eq!(sections[0].items[1].title, "Velho");
+        assert_eq!(sections[0].total, Some(5));
+        assert!(sections[0].next_cursor.is_some());
+        assert_eq!(sections[1].kind, "artist_list");
+        assert_eq!(sections[1].items[0].followers, Some(42));
+    }
+
+    #[test]
+    fn unknown_module_has_unknown_kind_and_no_items() {
+        let value: Value = serde_json::from_str(
+            r#"{"rows":[{"modules":[{"id":"x","type":"ARTICLE_LIST","title":"Artigos","pagedList":{"items":[{"id":1,"title":"A"}]}}]}]}"#,
+        )
+        .expect("json");
+        assert!(normalize_v1_page(&value, &context(20)).is_empty());
+    }
+
+    #[test]
+    fn mixed_list_keeps_known_items_as_unknown_kind() {
+        let value: Value = serde_json::from_str(
+            r#"{"rows":[{"modules":[{"id":"x","type":"MIXED_TYPES_LIST","title":"Tudo","pagedList":{"items":[{"type":"TRACK","item":{"id":5,"title":"Faixa","duration":200}},{"type":"NOPE","item":{"id":6,"title":"Nada"}}]}}]}]}"#,
+        )
+        .expect("json");
+        let sections = normalize_v1_page(&value, &context(20));
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].kind, "unknown");
+        assert_eq!(sections[0].items.len(), 1);
+        assert_eq!(sections[0].items[0].id, "5");
+    }
+
+    #[test]
+    fn slices_sections_and_keeps_a_cursor() {
+        let value: Value = serde_json::from_str(
+            r#"{"rows":[{"modules":[{"id":"x","type":"TRACK_LIST","title":"Faixas","pagedList":{"dataApiPath":"pages/data/t","offset":0,"totalNumberOfItems":30,"items":[
+                {"id":1,"title":"A"},{"id":2,"title":"B"},{"id":3,"title":"C"}
+            ]}}]}]}"#,
+        )
+        .expect("json");
+        let sections = normalize_v1_page(&value, &context(2));
+        assert_eq!(sections[0].items.len(), 2);
+        let cursor = sections[0].next_cursor.as_deref().expect("cursor");
+        let decoded = decode_cursor(cursor).expect("decode");
+        assert_eq!(decoded.offset, 2);
+        assert_eq!(decoded.path.as_deref(), Some("pages/data/t"));
+        assert_eq!(decoded.kind.as_deref(), Some("track_list"));
+    }
+
+    #[test]
+    fn track_items_carry_playback_metadata() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"id":42,"title":"Faixa","duration":215,"explicit":true,"streamReady":false,"audioQuality":"LOSSLESS","trackNumber":3,"volumeNumber":2,"album":{"id":8,"cover":"aa-bb"},"artist":{"id":9,"name":"A"}}]}"#,
+        )
+        .expect("json");
+        let items = map_items("TRACK", &value, 20);
+        let item = &items[0];
+        assert_eq!(item.id, "42");
+        assert_eq!(item.duration_ms, Some(215_000));
+        assert_eq!(item.available, Some(false));
+        assert_eq!(item.quality, Some(Quality::Lossless));
+        assert_eq!(item.track_number, Some(3));
+        assert_eq!(item.volume_number, Some(2));
+        assert_eq!(item.album_id.as_deref(), Some("8"));
+        assert_eq!(item.artist_id.as_deref(), Some("9"));
+        assert_eq!(item.image_id.as_deref(), Some("aa/bb"));
+    }
+
+    #[test]
+    fn playlist_uses_creator_list_and_square_image() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"id":"uuid","title":"Lista","type":"EDITORIAL","numberOfTracks":15,"creators":[],"squareImage":"aa-bb-cc"}]}"#,
+        )
+        .expect("json");
+        let items = map_items("PLAYLIST", &value, 20);
+        assert_eq!(items[0].subtitle.as_deref(), Some("TIDAL"));
+        assert_eq!(items[0].subtype.as_deref(), Some("editorial"));
+        assert_eq!(items[0].image_id.as_deref(), Some("aa/bb/cc"));
+        assert_eq!(items[0].item_count, Some(15));
+    }
+
+    #[test]
+    fn image_id_rejects_signed_and_wide_urls() {
+        assert_eq!(
+            image_id("https://resources.tidal.com/images/aa/bb/640x640.jpg"),
+            Some("aa/bb".to_string())
+        );
+        assert_eq!(
+            image_id("https://resources.tidal.com/images/aa/bb/640x480.jpg"),
+            None
+        );
+        assert_eq!(image_id("https://images.tidal.com/0/aa-bb?token=abc"), None);
+        assert_eq!(
+            image_id("https://resources.tidal.com/images/aa/bb/640x640.jpg?token=abc"),
+            None
+        );
+        assert_eq!(
+            image_id("https://resources.tidal.com/images/aa/bb/640x640.jpg#x"),
+            None
+        );
+        assert_eq!(
+            image_id("https://user:pass@resources.tidal.com/images/a/b/1x1.jpg"),
+            None
+        );
+    }
+
+    #[test]
+    fn mix_ids_are_thirty_hex_characters() {
+        assert!(is_mix_id("016415b1665217ceed218a8b0799db"));
+        assert!(is_mix_id("002EF4CA065843A952CC93AE430C40"));
+        assert!(!is_mix_id("d7670392-5c9f-4225-9eb6-e57412716bf0"));
+        assert!(!is_mix_id("016415b1665217ceed218a8b0799d"));
+        assert!(!is_mix_id("016415b1665217ceed218a8b0799dg"));
+    }
+
+    #[test]
+    fn mix_image_accepts_public_fields_and_rejects_signed_urls() {
+        let value: Value = serde_json::from_str(
+            r#"{
+              "images": {"SMALL": {"url": "https://images.tidal.com/0/aa?token=x"}},
+              "squareImage": "aa-bb-cc"
+            }"#,
+        )
+        .expect("json");
+        assert_eq!(mix_image(&value).as_deref(), Some("aa/bb/cc"));
+
+        let signed: Value = serde_json::from_str(
+            r#"{"images": {"MEDIUM": {"url": "https://images.tidal.com/0/aa?token=x"}}}"#,
+        )
+        .expect("json");
+        assert_eq!(mix_image(&signed), None);
+
+        let public: Value = serde_json::from_str(
+            r#"{"detailImages": {"LARGE": {"url": "https://resources.tidal.com/images/aa/bb/640x640.jpg"}}}"#,
+        )
+        .expect("json");
+        assert_eq!(mix_image(&public).as_deref(), Some("aa/bb"));
+    }
+
+    #[test]
+    fn playlist_detail_uses_uuid_and_square_image() {
+        let value: Value = serde_json::from_str(
+            r#"{"uuid":"55b2c563-a238-4ebf-9a45-284fd5fbfa53","title":"Fresh House","type":"EDITORIAL","numberOfTracks":49,"duration":9781,"creator":{"name":"TIDAL"},"squareImage":"cd613d4e-f3a9-4713-aa32-20cd4c05acca"}"#,
+        )
+        .expect("json");
+        let item = item_from_v1("PLAYLIST", &value).expect("playlist");
+        assert_eq!(item.id, "55b2c563-a238-4ebf-9a45-284fd5fbfa53");
+        assert_eq!(item.title, "Fresh House");
+        assert_eq!(item.item_count, Some(49));
+        assert_eq!(item.duration_ms, Some(9_781_000));
+        assert_eq!(
+            item.image_id.as_deref(),
+            Some("cd613d4e/f3a9/4713/aa32/20cd4c05acca")
+        );
+    }
+
+    #[test]
+    fn playlist_accepts_public_image_fields() {
+        for field in ["squareImage", "imageId", "cover"] {
+            let value: Value = serde_json::from_str(&format!(
+                r#"{{"items":[{{"id":"uuid","title":"Lista","{field}":"aa-bb"}}]}}"#
+            ))
+            .expect("json");
+            let items = map_items("PLAYLIST", &value, 20);
+            assert_eq!(items[0].image_id.as_deref(), Some("aa/bb"), "{field}");
+        }
+    }
+
+    #[test]
+    fn mix_page_builds_the_header_from_tracks_and_public_images() {
+        let value: Value = serde_json::from_str(
+            r#"{
+              "title": "My Daily Discovery",
+              "rows": [
+                {"modules": [
+                  {"type": "MIX_HEADER", "mix": {
+                    "id": "016415b1665217ceed218a8b0799db",
+                    "title": "My Daily Discovery",
+                    "subTitle": "Songs by new artists",
+                    "shortSubtitle": "Created by TIDAL",
+                    "images": {"MEDIUM": {"url": "https://images.tidal.com/0/aa?token=x"}}
+                  }},
+                  {"type": "TRACK_LIST", "pagedList": {
+                    "totalNumberOfItems": 42,
+                    "items": [
+                      {"id": 1, "title": "A", "duration": 180, "album": {"cover": "aa-bb"}},
+                      {"id": 2, "title": "B", "duration": 120, "album": {"cover": "cc-dd"}}
+                    ]
+                  }}
+                ]}
+              ]
+            }"#,
+        )
+        .expect("json");
+        let (item, section) =
+            normalize_mix_page("016415b1665217ceed218a8b0799db", &value, &context(20))
+                .expect("mix");
+        assert_eq!(item.item_type, item_types::PLAYLIST);
+        assert_eq!(item.title, "My Daily Discovery");
+        assert_eq!(item.subtitle.as_deref(), Some("Songs by new artists"));
+        assert_eq!(item.subtype.as_deref(), Some("mix"));
+        assert_eq!(item.image_id.as_deref(), Some("aa/bb"));
+        assert_eq!(item.item_count, Some(42));
+        assert_eq!(item.duration_ms, Some(300_000));
+        let section = section.expect("faixas");
+        assert_eq!(section.items.len(), 2);
+        assert_eq!(section.total, Some(42));
+    }
+
+    #[test]
+    fn mix_page_without_header_is_not_found() {
+        let value: Value = serde_json::from_str(r#"{"rows":[{"modules":[]}]}"#).expect("json");
+        assert!(
+            normalize_mix_page("016415b1665217ceed218a8b0799db", &value, &context(20)).is_none()
+        );
+    }
+
+    #[test]
+    fn dedupe_albums_prefers_explicit_and_rich_edition() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[
+                {"id":10,"title":"Mesmo","type":"ALBUM","numberOfTracks":8,"releaseDate":"2020-01-01"},
+                {"id":11,"title":"Mesmo","type":"ALBUM","explicit":true,"numberOfTracks":10,"releaseDate":"2020-01-01"},
+                {"id":12,"title":"Mesmo","type":"ALBUM","explicit":true,"numberOfTracks":10,"releaseDate":"2020-01-01"}
+            ]}"#,
+        )
+        .expect("json");
+        let albums = sort_albums(dedupe_albums(map_items("ALBUM", &value, 20)));
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].id, "11");
+    }
+
+    #[test]
+    fn cursor_roundtrip_and_validation() {
+        let cursor = Cursor {
+            v: 1,
+            path: Some("pages/data/abc".to_string()),
+            detail: None,
+            id: None,
+            section: Some("s".to_string()),
+            kind: Some("album_list".to_string()),
+            title: Some("Álbuns".to_string()),
+            offset: 20,
+            country: Some("BR".to_string()),
+            locale: Some("pt-BR".to_string()),
+        };
+        let encoded = encode_cursor(&cursor).expect("encode");
+        let decoded = decode_cursor(&encoded).expect("decode");
+        assert_eq!(decoded.offset, 20);
+        assert_eq!(decoded.path.as_deref(), Some("pages/data/abc"));
+        assert!(matches!(
+            decode_cursor("nope"),
+            Err(CatalogError::InvalidRequest(_))
+        ));
+        let bad = URL_SAFE_NO_PAD.encode(br#"{"v":1,"path":"tracks/1","offset":1}"#);
+        assert!(matches!(
+            decode_cursor(&bad),
+            Err(CatalogError::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn maps_http_status_to_protocol_codes() {
+        assert_eq!(CatalogError::from_status(401, None).code(), "unauthorized");
+        assert_eq!(CatalogError::from_status(404, None).code(), "not_found");
+        assert_eq!(
+            CatalogError::from_status(429, Some(7)).code(),
+            "rate_limited"
+        );
+        assert_eq!(
+            CatalogError::from_status(429, Some(7)).retry_after_seconds(),
+            Some(7)
+        );
+        assert_eq!(CatalogError::from_status(500, None).code(), "internal");
+        assert!(CatalogError::from_status(500, None).retryable());
+        assert!(!CatalogError::from_status(404, None).retryable());
+    }
+
+    #[test]
+    fn rejects_out_of_range_limits() {
+        assert!(matches!(
+            clamp_limit(Some(0), 20),
+            Err(CatalogError::InvalidRequest(_))
+        ));
+        assert!(matches!(
+            clamp_limit(Some(101), 20),
+            Err(CatalogError::InvalidRequest(_))
+        ));
+        assert_eq!(clamp_limit(None, 20).expect("default"), 20);
+    }
+
+    #[test]
+    fn maps_v2_modules_from_included() {
+        let value: Value = serde_json::from_str(
+            r#"{
+              "included": [
+                {"type": "dynamicModules", "id": "m1", "attributes": {"moduleType": "ARTIST_LIST", "title": "Artistas"},
+                 "relationships": {"items": {"data": [{"type": "artists", "id": "9"}]}}},
+                {"type": "artists", "id": "9", "attributes": {"name": "Artista", "picture": "aa-bb"}}
+              ]
+            }"#,
+        )
+        .expect("json");
+        let sections = normalize_v2_page(&value, &context(20));
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].title, "Artistas");
+        assert_eq!(sections[0].items[0].title, "Artista");
+        assert_eq!(sections[0].items[0].image_id.as_deref(), Some("aa/bb"));
+    }
+
+    #[test]
+    fn mix_items_use_playlist_type_and_drop_signed_image() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"id":"mix1","title":"Mix","subTitle":"Para você","images":{"SMALL":{"url":"https://images.tidal.com/0/aa?token=x"}}}]}"#,
+        )
+        .expect("json");
+        let items = map_items("MIX", &value, 20);
+        assert_eq!(items[0].item_type, item_types::PLAYLIST);
+        assert_eq!(items[0].subtype.as_deref(), Some("mix"));
+        assert_eq!(items[0].image_id, None);
+    }
+
+    #[test]
+    fn biography_markup_is_stripped() {
+        let value: Value = serde_json::from_str(
+            r#"{"id":7,"name":"Artista","bio":"<p>Olá <b>mundo</b></p>\nSegunda linha"}"#,
+        )
+        .expect("json");
+        let item = item_from_v1("ARTIST", &value).expect("artist");
+        assert_eq!(item.description.as_deref(), Some("Olá mundo Segunda linha"));
+        assert_eq!(clean_description("<p>a</p>").as_str(), "a");
+        assert!(clean_description(&"x".repeat(5000)).len() <= 2000);
+    }
+}

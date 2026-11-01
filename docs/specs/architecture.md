@@ -1,6 +1,6 @@
 # Arquitetura
 
-Última atualização: 2026-10-28.
+Última atualização: 2026-11-01.
 
 ## 1. Visão
 
@@ -48,11 +48,16 @@ O core não entrega:
 | Plataforma | Transporte | Quem toca |
 | --- | --- | --- |
 | Windows | named pipe + JSON Lines, engine no repo Windows | engine WASAPI (implementa `Output`) |
+| Linux | Unix socket + JSON Lines, engine separado | engine de áudio da plataforma (não existe no workspace) |
 | macOS | UniFFI, core embutido | CoreAudio no adapter Apple (implementa `Output`) |
-| Android/TV | UniFFI, core embutido | Media3 |
 | iOS | UniFFI, core embutido | AVPlayer |
+| Android/TV | UniFFI, core embutido | Media3 |
 
 O contrato é o mesmo: `talune-protocol`. O transporte muda; a semântica não.
+A decisão está na [ADR 0016](../adr/0016-transport-per-platform.md): contrato
+único, core único e transporte por plataforma. IPC serve desktop com engine
+separado; FFI serve mobile e macOS com o core no processo do app. A conformidade
+entre os dois é provada pelos mesmos fixtures, não por compartilhar tipo de wire.
 
 ## 4. Contrato
 
@@ -107,8 +112,10 @@ Windows e CoreAudio já saíram do core:
 - CoreAudio em `talune-apple/native`;
 - core mantém decode, player compartilhado, cache, catálogo, biblioteca e auth.
 
-Pendente: validar CoreAudio em macOS real, criar `talune-ffi` e separar o
-transporte Unix/macOS. A saída está na [rota](../route.md).
+Pendente: validar CoreAudio em macOS real e implementar `talune-ffi` conforme
+`docs/specs/2026-11-01-ffi-runtime-auth.md`. O transporte Unix de Linux é IPC,
+não o caminho de macOS; macOS, iOS e Android usam FFI in-process
+([ADR 0016](../adr/0016-transport-per-platform.md)).
 
 ## 8. CI
 

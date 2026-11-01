@@ -9,7 +9,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::distributions::Alphanumeric;
 use rand::Rng;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::future::Future;
@@ -28,23 +27,40 @@ const API_BASE: &str = "https://api.tidal.com/v1";
 const DEVICE_URL: &str = "https://auth.tidal.com/v1/oauth2/device_authorization";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
+mod device;
+#[cfg(test)]
+mod device_tests;
+mod external;
+#[cfg(test)]
+mod external_tests;
+mod manager;
+#[cfg(test)]
+mod manager_tests;
+#[cfg(test)]
+mod test_support;
+
+pub use device::{DeviceLogin, LoginCancel, LoginChallenge, LoginError, LoginFlow};
+pub use external::ExternalLogin;
+pub use manager::{LoginEvent, LoginManager, LoginState, LoginStatus};
+
 pub trait TokenSource: Send + Sync {
     fn access_token(&self) -> String;
     fn refresh(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>>;
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeviceAuthorization {
-    device_code: String,
-    user_code: String,
-    verification_uri: String,
-    #[serde(default)]
-    verification_uri_complete: Option<String>,
-    #[serde(default)]
-    expires_in: Option<u64>,
-    #[serde(default)]
-    interval: Option<u64>,
+type SessionLostHandler = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Debug, thiserror::Error)]
+#[error("token endpoint {status}: {body}")]
+struct TokenEndpointError {
+    status: reqwest::StatusCode,
+    body: String,
+}
+
+impl TokenEndpointError {
+    fn rejects_refresh_token(&self) -> bool {
+        matches!(self.status.as_u16(), 400 | 401) && self.body.contains("invalid_grant")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +91,8 @@ pub struct Auth {
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     endpoints: Endpoints,
     token_path: Option<PathBuf>,
+    polling: device::Polling,
+    session_lost: Arc<RwLock<Option<SessionLostHandler>>>,
 }
 
 impl Auth {
@@ -92,6 +110,8 @@ impl Auth {
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             endpoints: Endpoints::production(),
             token_path: None,
+            polling: device::Polling::production(),
+            session_lost: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -107,8 +127,42 @@ impl Auth {
         self
     }
 
+    #[cfg(test)]
+    fn with_polling(mut self, polling: device::Polling) -> Self {
+        self.polling = polling;
+        self
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    pub fn on_session_lost(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .session_lost
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handler);
+    }
+
+    fn notify_session_lost(&self) {
+        let handler = self
+            .session_lost
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(handler) = handler {
+            handler();
+        }
+    }
+
+    fn lose_session(&self) {
+        let _ = self.clear_stored();
+        self.set_session(None);
+        self.notify_session_lost();
+    }
+
+    fn has_session(&self) -> bool {
+        self.snapshot().is_some() || matches!(self.load_stored(), Ok(Some(_)))
     }
 
     fn snapshot(&self) -> Option<StoredTokens> {
@@ -335,139 +389,33 @@ impl Auth {
     }
 
     pub async fn login_external(&self, redirect: &str) -> Result<StoredTokens> {
-        let verifier = random_string(64);
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let state = random_string(24);
-
-        let mut authorize = Url::parse(&self.endpoints.auth)?;
-        {
-            let mut q = authorize.query_pairs_mut();
-            q.append_pair("response_type", "code");
-            q.append_pair("client_id", &self.config.client_id);
-            q.append_pair("redirect_uri", redirect);
-            q.append_pair("code_challenge_method", "S256");
-            q.append_pair("code_challenge", &challenge);
-            q.append_pair("state", &state);
-            if !self.config.scopes.is_empty() {
-                q.append_pair("scope", &self.config.scopes);
-            }
-        }
-
+        let login = self.start_external_login(redirect).await?;
         println!("Abra a URL, autorize e cole aqui a URL final do navegador:");
-        println!("{authorize}");
-        let _ = webbrowser::open(authorize.as_str());
+        println!("{}", login.challenge().verification_uri);
+        let _ = webbrowser::open(&login.challenge().verification_uri);
 
         let mut line = String::new();
         std::io::stdin()
             .read_line(&mut line)
             .context("ler URL de retorno")?;
-        self.finish_external_login(redirect, &verifier, &state, line.trim())
-            .await
-    }
-
-    async fn finish_external_login(
-        &self,
-        redirect: &str,
-        verifier: &str,
-        expected_state: &str,
-        callback_url: &str,
-    ) -> Result<StoredTokens> {
-        let line = callback_url.trim();
-        if line.is_empty() {
-            return Err(anyhow!("URL de retorno vazia"));
-        }
-        let callback = Url::parse(line).context("URL de retorno inválida")?;
-        let mut code = None;
-        let mut returned_state = None;
-        let mut error = None;
-        for (key, value) in callback.query_pairs() {
-            match key.as_ref() {
-                "code" => code = Some(value.to_string()),
-                "state" => returned_state = Some(value.to_string()),
-                "error" => error = Some(value.to_string()),
-                _ => {}
-            }
-        }
-        if let Some(error) = error {
-            return Err(anyhow!("autorização recusada: {error}"));
-        }
-        if returned_state.as_deref() != Some(expected_state) {
-            return Err(anyhow!("state inválido"));
-        }
-        let code = code.ok_or_else(|| anyhow!("URL sem code"))?;
-        let tokens = self
-            .exchange_code_with(code.as_str(), verifier, redirect)
-            .await?;
+        let tokens = login.finish(line.trim()).await?;
         self.accept_tokens(tokens)
     }
 
     pub async fn login_device(&self) -> Result<StoredTokens> {
-        let mut form = vec![("client_id", self.config.client_id.clone())];
-        if !self.config.scopes.is_empty() {
-            form.push(("scope", self.config.scopes.clone()));
-        }
-        let mut request = self.http.post(&self.endpoints.device);
-        if let Some(secret) = &self.config.client_secret {
-            request = request.basic_auth(&self.config.client_id, Some(secret));
-        }
-        let response = request
-            .form(&form)
-            .send()
-            .await
-            .context("device authorization")?;
-        let status = response.status();
-        let text = response.text().await.context("ler device authorization")?;
-        if !status.is_success() {
-            return Err(anyhow!("device authorization {status}: {text}"));
-        }
-        let device: DeviceAuthorization =
-            serde_json::from_str(&text).context("parse device authorization")?;
+        let login = self.start_device_login().await?;
+        Ok(login.complete(&LoginCancel::new()).await?)
+    }
 
-        println!(
-            "Autorize em {} com o código {}",
-            device.verification_uri, device.user_code
-        );
-        if let Some(complete) = &device.verification_uri_complete {
-            println!("Ou abra direto: {complete}");
-            let _ = webbrowser::open(complete);
-        } else {
-            let _ = webbrowser::open(&device.verification_uri);
-        }
-
-        let deadline =
-            tokio::time::Instant::now() + Duration::from_secs(device.expires_in.unwrap_or(300));
-        let mut interval = Duration::from_secs(device.interval.unwrap_or(5));
-        loop {
-            if tokio::time::Instant::now() >= deadline {
-                return Err(anyhow!("device code expirou"));
+    pub async fn end_session(&self) -> Result<()> {
+        match self.current_or_stored() {
+            Ok(Some(tokens)) => self.logout(&tokens).await,
+            _ => {
+                let _guard = self.refresh_lock.lock().await;
+                let result = self.clear_stored();
+                self.set_session(None);
+                result
             }
-            tokio::time::sleep(interval).await;
-            let mut form = vec![
-                ("grant_type", DEVICE_GRANT.to_string()),
-                ("device_code", device.device_code.clone()),
-            ];
-            let mut request = self.http.post(&self.endpoints.token);
-            match &self.config.client_secret {
-                Some(secret) => {
-                    request = request.basic_auth(&self.config.client_id, Some(secret));
-                }
-                None => form.push(("client_id", self.config.client_id.clone())),
-            }
-            let response = request.form(&form).send().await.context("device token")?;
-            let status = response.status();
-            let body = response.text().await.context("ler device token")?;
-            if status.is_success() {
-                let tokens = self.parse_token_text(&body)?;
-                return self.accept_tokens(tokens);
-            }
-            if body.contains("authorization_pending") {
-                continue;
-            }
-            if body.contains("slow_down") {
-                interval += Duration::from_secs(5);
-                continue;
-            }
-            return Err(anyhow!("device token {status}: {body}"));
         }
     }
 
@@ -514,7 +462,22 @@ impl Auth {
         if let Some(key) = &self.config.client_unique_key {
             form.push(("client_unique_key", key.clone()));
         }
-        let mut refreshed = self.post_token(form).await.context("refresh token")?;
+        let mut refreshed = match self.post_token(form).await {
+            Ok(refreshed) => refreshed,
+            Err(error) => {
+                let rejected = error
+                    .downcast_ref::<TokenEndpointError>()
+                    .is_some_and(TokenEndpointError::rejects_refresh_token);
+                let superseded = self
+                    .snapshot()
+                    .and_then(|current| current.refresh_token)
+                    .is_some_and(|current| Some(&current) != tokens.refresh_token.as_ref());
+                if rejected && !superseded {
+                    self.lose_session();
+                }
+                return Err(error.context("refresh token"));
+            }
+        };
         if refreshed.refresh_token.is_none() {
             refreshed.refresh_token = tokens.refresh_token.clone();
         }
@@ -546,7 +509,7 @@ impl Auth {
         let status = response.status();
         let text = response.text().await.context("ler token response")?;
         if !status.is_success() {
-            return Err(anyhow!("token endpoint {status}: {text}"));
+            return Err(TokenEndpointError { status, body: text }.into());
         }
         let parsed: TokenResponse = serde_json::from_str(&text).context("parse token response")?;
         Ok(self.tokens_from_response(parsed))
@@ -750,16 +713,20 @@ mod tests {
         let store = Arc::new(MemoryStore::new());
         let path = TempPath::new("login");
         let auth = auth(&store, &base, &path);
-
-        let tokens = auth
-            .finish_external_login(
-                "http://127.0.0.1:8788/callback",
-                "verifier",
-                "state",
-                "http://localhost/callback?code=code&state=state",
-            )
+        let login = auth
+            .start_external_login("http://127.0.0.1:8788/callback")
             .await
-            .expect("login");
+            .expect("start");
+        let state = Url::parse(&login.challenge().verification_uri)
+            .expect("url")
+            .query_pairs()
+            .find(|(key, _)| key == "state")
+            .map(|(_, value)| value.into_owned())
+            .expect("state");
+        let callback = format!("http://localhost/callback?code=code&state={state}");
+
+        let tokens = login.finish(&callback).await.expect("login");
+        let tokens = auth.accept_tokens(tokens).expect("session");
 
         assert_eq!(tokens.access_token, "new-access");
         assert_eq!(tokens.refresh_token.as_deref(), Some("new-refresh"));
@@ -777,14 +744,13 @@ mod tests {
         let store = Arc::new(MemoryStore::new());
         let path = TempPath::new("state");
         let auth = auth(&store, &base, &path);
+        let login = auth
+            .start_external_login("http://127.0.0.1:8788/callback")
+            .await
+            .expect("start");
 
-        let error = auth
-            .finish_external_login(
-                "http://127.0.0.1:8788/callback",
-                "verifier",
-                "expected",
-                "http://localhost/callback?code=code&state=wrong",
-            )
+        let error = login
+            .finish("http://localhost/callback?code=code&state=wrong")
             .await
             .expect_err("state mismatch");
 

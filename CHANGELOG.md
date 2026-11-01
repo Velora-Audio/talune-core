@@ -7,6 +7,101 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Added
+
+- Planejado (sem implementação): capas de mix na home com prefetch e cache
+  de 300 s, sem URL assinada no fio. Spec em
+  `docs/specs/2026-11-01-mix-covers.md`.
+- Planejado (sem implementação): persistência da fila entre reinícios
+  (payload `v:1` com posição, seed, ordem original e repeat; restore
+  pausado, sem autoplay). Spec em
+  `docs/specs/2026-11-01-queue-persistence.md`.
+- Planejado (sem implementação): tabela `playlist_tracks` (SQLite v4, só
+  leitura) para filtros offline e detalhe de playlist; edições fora.
+  Spec em `docs/specs/2026-11-01-playlist-tracks.md`.
+- `talune-playback`: `queue::shuffle_tracks(tracks, seed, pivot)` público para
+  embaralhar uma lista com seed u32 e pivot. Reutiliza o `StdRng` seedado e o
+  Fisher-Yates de `Queue::shuffle`: pivot em primeiro, nenhuma faixa repetida
+  ou perdida, lista vazia devolve lista vazia. `Queue::shuffle` passa a usar a
+  mesma rotina. Spec em `docs/specs/smart-shuffle.md` §6.
+- `talune-api`: `Catalog::home` usa a home personalizada do TIDAL para sessão
+  de usuário: `pages/for_you` com `deviceType=BROWSER` e fallback `DESKTOP`,
+  fallback `pages/my_collection_my_mixes` quando o `for_you` falha ou vem
+  vazio, e `pages/home` como base/guest. Seções personalizadas vêm primeiro,
+  com dedupe de item `(type, id)`, dedupe de seção `(kind, id)`, seções vazias
+  omitidas e teto de 12 seções. Mix usa `playlist` com `subtype=mix` e imagem
+  opaca. Spec em `docs/specs/2026-11-01-home-personalized.md`.
+- `talune-api`: `Catalog::playlist` detecta id de mix (30 hex) e serve
+  `pages/mix?mixId=...` com `MIX_HEADER`/`TRACK_LIST`, fallback
+  `playlists/{id}` em 404. Playlist real resolve por `uuid` e capa
+  `squareImage`. A capa do mix é pública quando existe; senão deriva da
+  primeira faixa, sem URL assinada.
+- `talune-api`: `image_id` recusa URL assinada, query, fragmento e userinfo;
+  `mix_image` aceita `images`, `detailImages`, `mixImages` e campos públicos.
+- `talune-library`: `Library::query` para álbuns, artistas, faixas, playlists e
+  favoritos, com `limit` 1..100, `offset`, `total` e ordenação `added`,
+  `alphabetical`, `release` e `artist`. Schema v3 acrescenta capa, data,
+  duração, explicit, descrição e contagem. `LibraryError` tipado na abertura e
+  `QueryError` na consulta. CLI `talune library query`. Spec em
+  `docs/specs/library.md`.
+- `talune-library`: `Library::search` para busca local com `types`, `sort`
+  (`relevance`, `added`, `updated`, `alphabetical`, `release`, `artist`,
+  `label`, `random`, `listen`), `reverse`, `limit` 1..100 e filtros
+  `downloaded`, `hires`, `label` e `artist_id` no SQL. `SearchFilter` e
+  `SearchRequest` são a entrada; `genre` é ignorado. Spec em
+  `docs/specs/search.md` §8.
+- `talune-api`: `SearchResults::from_entries` e `SearchResults::retain_types`
+  reutilizam o ranking lexical e montam as seções da busca v1.9.
+- `talune-player`: `previous` volta uma faixa na fila e reinicia a atual no
+  primeiro item.
+- `talune-player`: `playback.state` passa a carregar `position_ms` e
+  `duration_ms`, emitido também na troca de faixa e no seek.
+
+### Changed
+
+- `talune-api`: item de `MIX_LIST` passa de `type=mix` para
+  `item_types::PLAYLIST` com `subtype=mix`. O app só navega `artist`, `album`,
+  `playlist` e `track`; `mix` era descartado. `catalog.playlist` agora resolve
+  o mix por `pages/mix`, com fallback para `playlists/{id}`.
+- `talune-playback`: `TidalResolver` ganha `with_fallback_sink`. Quando a
+  abertura do `Streaming` falha por manifesto não-DASH, transporte ou decode,
+  a mesma qualidade é reaberta em `Buffered` e o sink recebe
+  `StreamFallback` (`unsupported|transport|decode`). Erros terminais (DRM,
+  criptografia, credencial, tier, rate limit, cancelamento) não caem.
+- `talune-player`: `Resolver::open_buffered` (default `open`) permite ao player
+  reabrir uma source que falhou no meio da faixa pelo caminho completo, uma
+  vez, a partir da posição ouvida.
+
+- `talune-protocol` sobe para v1.8 (0.6.0).
+- `talune-protocol` sobe para v1.9 (0.7.0): `search` ganha `scope`, `types`,
+  `sort`, `reverse` e `filters`; a resposta continua `SearchResults`.
+
+- `talune-api`/`talune-cli`: `desktop_session` e `sync-token` agora exigem a
+  feature `legacy-desktop-session`, desligada por padrão. O release não compila
+  o leitor de IndexedDB nem expõe o comando; o build de desenvolvimento liga com
+  `--features legacy-desktop-session`. `regex` passou a ser dependência opcional.
+
+### Added
+
+- `talune-api`: login externo PKCE em duas etapas
+  (`Auth::start_external_login` + `ExternalLogin::finish`) e
+  `LoginFlow::External` no `LoginManager`, com `complete_external(login_id,
+  callback_url)` que valida `state`, troca o `code` pelo `SecretStore`
+  injetado, atualiza a sessão e emite `LoggedIn` uma vez. `Auth::login_external`
+  continua como invólucro do CLI. Erros tipados para state inválido, URL vazia
+  ou sem `code`, `access_denied`, `invalid_grant`, 429/5xx e corpo ilegível; a
+  URL de callback não é logada nem persistida. Spec em `docs/specs/auth.md`.
+- Catálogo v1.6 no core (`talune-api/src/catalog.rs`): `catalog.home`, `catalog.artist`, `catalog.album`, `catalog.playlist` e `catalog.more` com tipos do protocolo, sessão primeiro e `client_credentials` em memória só com `client_secret`, `guest_available()`, mapeamento v1/v2, dedupe, álbuns do mais novo para o mais antigo, `image_id` opaco + `ImageTemplate`, cursor opaco, erros `unauthorized`/`not_found`/`rate_limited`/`internal`, teto de 8 s e CLI `talune catalog-home`. Home real via `pages/home` (v1 200); v2 `HOME_FREE`/`HOME_STATIC` documentado como fallback (200 sem itens inline). Spec em `docs/specs/2026-10-31-catalog-guest.md`.
+- `talune-api`: device login em duas etapas (`Auth::start_device_login` +
+  `DeviceLogin::complete` cancelável por `LoginCancel`) e `LoginManager`
+  (`login` idempotente, `cancel_login`, `logout` idempotente, `state`/`status`
+  síncronos, eventos `Pending`/`LoggedIn`/`LoggedOut`/`Failed` por `broadcast`
+  uma vez por transição); `Auth` opera sem sessão, refresh rejeitado
+  (`invalid_grant` em 400/401) derruba a sessão via gancho síncrono e
+  `Auth::refresh` grava só pelo `SecretStore` injetado; `Auth::login_device`
+  segue como invólucro para o CLI (spec `2026-10-31-auth-device-login-split`,
+  ADR 0015).
+
 ### Changed
 
 - Core compila contra `talune-protocol` 0.2.0 (v1.4): `StatusSnapshot.seq`

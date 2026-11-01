@@ -40,37 +40,68 @@ como diagnóstico opt-in, fora do caminho distribuído.
 
 ### 2.2 PKCE com redirect externo e colagem
 
-`Auth::login_external(redirect)` é o caminho de clientes mobile cujo redirect
-está registrado em domínio da TIDAL:
+Implementado em `auth/external.rs` e dividido em iniciar/concluir:
 
-1. Gera `code_verifier`, `code_challenge` S256 e `state`.
-2. Abre o authorize no navegador do sistema.
-3. O usuário cola a URL final (`...?code=...&state=...`).
-4. Valida `state` e `error`, extrai `code` e troca com o mesmo `redirect_uri` e
-   o `code_verifier`.
-5. Persiste e mantém a sessão como no fluxo 2.1.
+- `Auth::start_external_login(redirect)` gera `code_verifier` (64 chars),
+  `code_challenge` S256, `state` e a URL de autorização; devolve `ExternalLogin`
+  com `LoginChallenge` (`flow: external`, sem `user_code`, `interval: 0`,
+  `expires_in: 300`). Não chama a rede, não imprime e não abre navegador.
+- `ExternalLogin::finish(callback_url)` valida prazo, `state` e `error`, extrai
+  o `code` e troca em `/v1/oauth2/token` com o mesmo `redirect_uri` e o
+  `code_verifier`. Não grava; devolve `StoredTokens` para o chamador.
+- `Auth::login_external(redirect)` segue como invólucro do CLI: inicia, imprime
+  a URL, abre o navegador, lê a URL colada e grava pelo `SecretStore` injetado.
+- `LoginManager::login(External)` guarda o pendente com o `ExternalLogin` e
+  emite `Pending`. `LoginManager::complete_external(login_id, callback_url)`
+  valida o `login_id`, conclui a troca, grava pelo `SecretStore`, atualiza a
+  sessão e emite `LoggedIn` uma vez. Não há polling.
+- Erros mapeiam para `LoginError`: `state` divergente e URL sem `code` viram
+  `Internal` sem chamada de rede; `error=access_denied` vira `Denied`;
+  `error=...expired...` ou `invalid_grant` viram `Expired`; 429/5xx/transporte
+  viram `Network`; o resto vira `Internal` sem vazar corpo.
+- O `code` é de uso único: o segundo `complete_external` com o mesmo
+  `login_id` falha e não emite outro `LoggedIn`. A URL de callback não é
+  logada nem persistida.
 
-É o caminho padrão do CLI quando o redirect não é loopback. Nenhum WebView
-embutido é usado.
+É o caminho padrão do app Windows e do CLI quando o redirect não é loopback.
+Nenhum WebView embutido é usado. O protocolo v1.7 expõe esse fluxo em
+`auth.login { flow: "external" }` + `auth.complete`.
 
-### 2.3 Device code
+### 2.3 Device code em duas etapas e gerenciador de login
 
-`Auth::login_device` implementa RFC 8628:
+O device flow é dividido em iniciar e concluir (spec
+`2026-10-31-auth-device-login-split.md`, ADR 0015):
 
-```
-POST https://auth.tidal.com/v1/oauth2/device_authorization
-  client_id=<cliente de device>
-  scope=r_usr w_usr w_sub
+- `Auth::start_device_login` faz `POST device_authorization` com `client_id` e
+  `scope` da `Config` (Basic quando há `client_secret`), valida a resposta e
+  devolve `DeviceLogin` com o `LoginChallenge` (`login_id` opaco, `flow:
+  device`, `user_code`, `verification_uri`, `verification_uri_complete`,
+  `expires_in`, `interval`). Não imprime, não abre navegador, não faz polling.
+- `DeviceLogin::complete` faz o polling no token endpoint com
+  `grant_type=urn:ietf:params:oauth:grant-type:device_code`, cancelável por
+  `LoginCancel`. Sucesso grava no `SecretStore` injetado e define a sessão em
+  memória. `authorization_pending` repete após `interval` (piso 1 s);
+  `slow_down` soma 5 s; `expired_token` vira `Expired`; `access_denied` vira
+  `Denied`; transporte/429/5xx vira `Network`; resto vira `Internal`. O
+  `device_code` fica em campo privado, sem `Debug`, e nunca cruza a fronteira.
+- `Auth::login_device` segue como invólucro fino (start + complete com
+  `LoginCancel` novo) para o CLI. O CLI (`talune login --device`) imprime o
+  desafio e abre o navegador; o core não imprime nem abre navegador.
 
-→ device_code, user_code, verificationUri, verificationUriComplete, expiresIn, interval
-```
+`LoginManager` guarda no máximo um login pendente e publica `LoginEvent` por
+`broadcast` só quando o estado muda: `login(Device)` é idempotente (pendente
+não expirado devolve o mesmo desafio, uma chamada ao serviço);
+`cancel_login()` e `logout()` cancelam o pendente e descartam tokens tardios
+sem gravar; `state()`/`status()` expõem `logged_in` e `pending` separados;
+falha com sessão ativa volta ao estado anterior. `Auth` opera sem sessão; perda
+de sessão por refresh rejeitado (`invalid_grant` em 400/401) limpa o cofre
+injetado e chega ao gerenciador por gancho síncrono, sem exigir runtime na
+construção. Nenhum caminho de `Auth` grava fora do `SecretStore` injetado em
+`Auth::new`.
 
-O usuário aprova em `link.tidal.com/<código>`; o app faz polling no token
-endpoint com `grant_type=urn:ietf:params:oauth:grant-type:device_code` e trata
-`authorization_pending`, `slow_down` e expiração.
-
-Limite: o cliente de device não recebe o escopo `playback`. Use device apenas
-para catálogo, validação de sessão e TV. Não use para tocar.
+Limite (C-01, resolvido): device fica em catálogo/TV; `external` (PKCE) é o
+login de playback no app Windows e no CLI. O protocolo v1.7 separa
+`auth.login { flow: "external" }` de `auth.complete`. Device continua no wire.
 
 ### 2.4 Refresh
 
@@ -112,7 +143,9 @@ para full playback.
 
 ### 2.7 Sessão legado experimental
 
-Implementado em `desktop_session::find_desktop_token` (ADR 0002):
+Implementado em `desktop_session::find_desktop_token` (ADR 0002), atrás da
+feature `legacy-desktop-session`, desligada por padrão. O módulo e o comando
+`sync-token` não entram no build padrão nem no release.
 
 1. Localiza `IndexedDB/...indexeddb.leveldb` do TIDAL desktop (Windows:
    `%APPDATA%\TIDAL\IndexedDB`; macOS: `~/Library/Application Support/TIDAL/`).
@@ -123,7 +156,8 @@ Implementado em `desktop_session::find_desktop_token` (ADR 0002):
 5. `sync-token` persiste esse token no cofre.
 
 Sem refresh token: quando expira (~4 h), rodar `sync-token` de novo. O token
-legado não é redistribuído e não entra no caminho de release.
+legado não é redistribuído e não entra no caminho de release: só existe no build
+com `--features legacy-desktop-session`.
 
 ## 3. Tokens e storage
 
@@ -245,6 +279,11 @@ documentado, logado ou usado como segredo.
 `crates/talune-api` cobre:
 
 - login externo com state válido e state errado;
+- iniciar/concluir external com mock HTTP: URL PKCE, troca com `code_verifier`,
+  URL vazia, URL sem `code`, `access_denied`, `invalid_grant`, 5xx e corpo
+  ilegível sem vazamento;
+- `LoginManager` external: idempotência do pendente, evento único, conclusão
+  repetida, `login_id` desconhecido, state errado, cancelamento e logout;
 - persistência de refresh sem access;
 - refresh single-flight com oito chamadas concorrentes;
 - `valid_tokens` após reinício com oito chamadas concorrentes;

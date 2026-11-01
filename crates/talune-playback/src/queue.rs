@@ -11,6 +11,26 @@ pub struct Queue {
     seed: Option<u32>,
 }
 
+pub fn shuffle_tracks(tracks: &[i64], seed: u32, pivot: Option<i64>) -> Vec<i64> {
+    if tracks.is_empty() {
+        return Vec::new();
+    }
+    let pivot = pivot
+        .and_then(|pivot| tracks.iter().position(|track| *track == pivot))
+        .unwrap_or(0);
+    shuffled_indices(tracks.len(), pivot, seed)
+        .into_iter()
+        .map(|index| tracks[index])
+        .collect()
+}
+
+fn shuffled_indices(len: usize, pivot: usize, seed: u32) -> Vec<usize> {
+    let mut rest: Vec<usize> = (0..len).filter(|index| *index != pivot).collect();
+    let mut rng = StdRng::seed_from_u64(u64::from(seed));
+    rest.shuffle(&mut rng);
+    std::iter::once(pivot).chain(rest).collect()
+}
+
 impl Queue {
     pub fn new(tracks: Vec<i64>) -> Result<Self> {
         if tracks.is_empty() {
@@ -27,12 +47,7 @@ impl Queue {
 
     pub fn shuffle(&mut self, seed: u32) {
         let current = self.order[self.position];
-        let mut rest: Vec<usize> = (0..self.tracks.len())
-            .filter(|index| *index != current)
-            .collect();
-        let mut rng = StdRng::seed_from_u64(seed as u64);
-        rest.shuffle(&mut rng);
-        self.order = std::iter::once(current).chain(rest).collect();
+        self.order = shuffled_indices(self.tracks.len(), current, seed);
         self.position = 0;
         self.seed = Some(seed);
     }
@@ -59,7 +74,7 @@ impl Queue {
 
 #[cfg(test)]
 mod tests {
-    use super::Queue;
+    use super::{shuffle_tracks, Queue};
 
     fn ids() -> Vec<i64> {
         (1..=10).collect()
@@ -100,5 +115,49 @@ mod tests {
         queue.unshuffle();
         assert_eq!(queue.ordered(), tracks);
         assert!(queue.seed().is_none());
+    }
+
+    #[test]
+    fn helper_matches_queue_order() {
+        let tracks = ids();
+        let mut queue = Queue::new(tracks.clone()).unwrap();
+        queue.shuffle(42);
+        assert_eq!(
+            shuffle_tracks(&tracks, 42, Some(tracks[0])),
+            queue.ordered()
+        );
+    }
+
+    #[test]
+    fn helper_puts_the_pivot_first() {
+        let tracks = ids();
+        assert_eq!(shuffle_tracks(&tracks, 7, Some(4))[0], 4);
+        assert_eq!(shuffle_tracks(&tracks, 7, None)[0], tracks[0]);
+        assert_eq!(shuffle_tracks(&tracks, 7, Some(999))[0], tracks[0]);
+    }
+
+    #[test]
+    fn helper_is_deterministic_with_seed_zero() {
+        let tracks = ids();
+        let first = shuffle_tracks(&tracks, 0, Some(3));
+        let second = shuffle_tracks(&tracks, 0, Some(3));
+        assert_eq!(first, second);
+        assert_eq!(first[0], 3);
+    }
+
+    #[test]
+    fn helper_keeps_every_track_once() {
+        let tracks = ids();
+        let mut ordered = shuffle_tracks(&tracks, 11, Some(6));
+        ordered.sort();
+        assert_eq!(ordered, tracks);
+    }
+
+    #[test]
+    fn helper_handles_empty_and_single_track() {
+        assert!(shuffle_tracks(&[], 1, None).is_empty());
+        assert!(shuffle_tracks(&[], 1, Some(1)).is_empty());
+        assert_eq!(shuffle_tracks(&[9], 1, None), vec![9]);
+        assert_eq!(shuffle_tracks(&[9], 1, Some(9)), vec![9]);
     }
 }

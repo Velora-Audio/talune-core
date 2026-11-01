@@ -1,18 +1,52 @@
 use crate::quality::{ladder, next_lower};
-use crate::stream::{StreamMode, StreamSource, StreamUnsupported};
+use crate::stream::{FetchError, StreamMode, StreamSource, StreamUnsupported};
 use crate::{decode_cached, prepare};
 use anyhow::anyhow;
 use std::sync::Arc;
 use talune_api::{Ceiling, PlaybackError, V1Client};
-use talune_player::{DecodedSource, LoadFuture, OpenFuture, RadioFuture, Resolver, Source};
+use talune_player::{
+    DecodedSource, LoadFuture, OpenFuture, RadioFuture, Resolver, Source, SourceError,
+};
 
 const RADIO_LIMIT: u32 = 20;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamFallback {
+    Unsupported(String),
+    Transport(String),
+    Decode(String),
+}
+
+impl StreamFallback {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Unsupported(_) => "unsupported",
+            Self::Transport(_) => "transport",
+            Self::Decode(_) => "decode",
+        }
+    }
+
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::Unsupported(detail) | Self::Transport(detail) | Self::Decode(detail) => detail,
+        }
+    }
+}
+
+impl std::fmt::Display for StreamFallback {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.kind(), self.detail())
+    }
+}
+
+pub type FallbackSink = Arc<dyn Fn(StreamFallback) + Send + Sync>;
 
 pub struct TidalResolver {
     client: V1Client,
     legacy: bool,
     mode: StreamMode,
     ceiling: Option<Ceiling>,
+    fallback_sink: Option<FallbackSink>,
 }
 
 impl TidalResolver {
@@ -22,6 +56,7 @@ impl TidalResolver {
             legacy,
             mode: StreamMode::Buffered,
             ceiling: None,
+            fallback_sink: None,
         }
     }
 
@@ -32,6 +67,11 @@ impl TidalResolver {
 
     pub fn with_ceiling(mut self, ceiling: Ceiling) -> Self {
         self.ceiling = Some(ceiling);
+        self
+    }
+
+    pub fn with_fallback_sink(mut self, sink: FallbackSink) -> Self {
+        self.fallback_sink = Some(sink);
         self
     }
 }
@@ -65,6 +105,7 @@ impl Resolver for TidalResolver {
             .to_string();
         let legacy = self.legacy;
         let mode = self.mode;
+        let fallback_sink = self.fallback_sink.clone();
         Box::pin(async move {
             if legacy {
                 return Err(anyhow::Error::new(PlaybackError::Encrypted));
@@ -75,10 +116,15 @@ impl Resolver for TidalResolver {
                 } else {
                     match StreamSource::open(client.clone(), track_id, &current, false).await {
                         Ok(source) => Ok(Box::new(source) as Box<dyn Source>),
-                        Err(error) if error.downcast_ref::<StreamUnsupported>().is_some() => {
-                            buffered_open(client.clone(), track_id, &current).await
-                        }
-                        Err(error) => Err(error),
+                        Err(error) => match stream_fallback(&error) {
+                            Some(fallback) => {
+                                if let Some(sink) = &fallback_sink {
+                                    sink(fallback);
+                                }
+                                buffered_open(client.clone(), track_id, &current).await
+                            }
+                            None => Err(error),
+                        },
                     }
                 };
                 match result {
@@ -100,6 +146,34 @@ impl Resolver for TidalResolver {
         let client = self.client.clone();
         Box::pin(async move { client.track_radio(seed, RADIO_LIMIT).await })
     }
+
+    fn open_buffered(&self, track_id: i64, quality: &str) -> OpenFuture {
+        let client = self.client.clone();
+        let mut current = ladder(quality, self.ceiling.as_ref())
+            .first()
+            .copied()
+            .unwrap_or(quality)
+            .to_string();
+        let legacy = self.legacy;
+        Box::pin(async move {
+            if legacy {
+                return Err(anyhow::Error::new(PlaybackError::Encrypted));
+            }
+            loop {
+                match buffered_open(client.clone(), track_id, &current).await {
+                    Ok(source) => return Ok(source),
+                    Err(error) if denied(&error) => {
+                        if let Some(next) = next_lower(&current) {
+                            current = next.to_string();
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        })
+    }
 }
 
 async fn buffered_open(
@@ -119,6 +193,35 @@ fn denied(error: &anyhow::Error) -> bool {
         error.downcast_ref::<PlaybackError>(),
         Some(PlaybackError::Preview | PlaybackError::TierTooLow)
     )
+}
+
+fn stream_fallback(error: &anyhow::Error) -> Option<StreamFallback> {
+    if let Some(unsupported) = error.downcast_ref::<StreamUnsupported>() {
+        return Some(StreamFallback::Unsupported(unsupported.to_string()));
+    }
+    if let Some(fetch) = error.downcast_ref::<FetchError>() {
+        return match fetch {
+            FetchError::Network(detail) => Some(StreamFallback::Transport(detail.clone())),
+            FetchError::Expired | FetchError::Status { .. } | FetchError::TooLarge(_) => {
+                Some(StreamFallback::Transport(fetch.to_string()))
+            }
+            FetchError::RateLimited(_) | FetchError::Cancelled => None,
+        };
+    }
+    if let Some(source) = error.downcast_ref::<SourceError>() {
+        return match source {
+            SourceError::Network(detail) => Some(StreamFallback::Transport(detail.clone())),
+            SourceError::Decode(detail) => Some(StreamFallback::Decode(detail.clone())),
+            SourceError::RateLimited | SourceError::Cancelled => None,
+        };
+    }
+    if let Some(playback) = error.downcast_ref::<PlaybackError>() {
+        return match playback {
+            PlaybackError::Other(_) => Some(StreamFallback::Transport(playback.to_string())),
+            _ => None,
+        };
+    }
+    Some(StreamFallback::Decode(error.to_string()))
 }
 
 #[cfg(test)]
@@ -238,13 +341,26 @@ mod tests {
 
         let track_id = i64::from(rand::random::<u32>()) + 1_000_000_000;
         let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base");
-        let resolver = TidalResolver::new(client, false).with_mode(StreamMode::Streaming);
+        let fallbacks = Arc::new(Mutex::new(Vec::new()));
+        let sink = fallbacks.clone();
+        let resolver = TidalResolver::new(client, false)
+            .with_mode(StreamMode::Streaming)
+            .with_fallback_sink(Arc::new(move |fallback| {
+                sink.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(fallback);
+            }));
         let source = resolver
             .open(track_id, "LOSSLESS")
             .await
             .expect("BTS deve abrir pelo caminho Buffered");
 
         assert_eq!(source.format().sample_rate, 44_100);
+        let recorded = fallbacks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].kind(), "unsupported");
         let paths = requests
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -307,5 +423,57 @@ mod tests {
             line.contains("audioquality=LOSSLESS"),
             "qualidade pedida não foi limitada pelo teto: {line}"
         );
+    }
+
+    #[test]
+    fn stream_fallback_classifies_recoverable_failures() {
+        let unsupported = anyhow::Error::new(StreamUnsupported("não é DASH".to_string()));
+        assert_eq!(
+            stream_fallback(&unsupported),
+            Some(StreamFallback::Unsupported("não é DASH".to_string()))
+        );
+
+        let network = anyhow::Error::new(FetchError::Network("reset".to_string()));
+        assert_eq!(
+            stream_fallback(&network),
+            Some(StreamFallback::Transport("reset".to_string()))
+        );
+
+        let expired = anyhow::Error::new(FetchError::Expired);
+        assert!(matches!(
+            stream_fallback(&expired),
+            Some(StreamFallback::Transport(_))
+        ));
+
+        let decode = anyhow::Error::new(SourceError::Decode("probe falhou".to_string()));
+        assert_eq!(
+            stream_fallback(&decode),
+            Some(StreamFallback::Decode("probe falhou".to_string()))
+        );
+
+        let other = anyhow!("erro não classificado");
+        assert!(matches!(
+            stream_fallback(&other),
+            Some(StreamFallback::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn terminal_stream_errors_never_fall_back() {
+        for error in [
+            PlaybackError::TierTooLow,
+            PlaybackError::Preview,
+            PlaybackError::DrmUnavailable,
+            PlaybackError::Encrypted,
+            PlaybackError::CredentialRevoked,
+            PlaybackError::RateLimited(Some(2)),
+        ] {
+            let error = anyhow::Error::new(error);
+            assert_eq!(stream_fallback(&error), None, "{error}");
+        }
+        for error in [FetchError::RateLimited(Some(2)), FetchError::Cancelled] {
+            let error = anyhow::Error::new(error);
+            assert_eq!(stream_fallback(&error), None, "{error}");
+        }
     }
 }

@@ -22,6 +22,10 @@ pub trait Resolver: Send + Sync + 'static {
         })
     }
 
+    fn open_buffered(&self, track_id: i64, quality: &str) -> OpenFuture {
+        self.open(track_id, quality)
+    }
+
     fn radio(&self, seed: i64) -> RadioFuture {
         let _ = seed;
         Box::pin(async { Ok(Vec::new()) })
