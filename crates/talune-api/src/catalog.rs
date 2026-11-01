@@ -568,6 +568,56 @@ impl Catalog {
         context: &PageContext,
     ) -> std::result::Result<CatalogPage, CatalogError> {
         let token = self.token().await?;
+        if is_mix_id(id) {
+            match self.mix_inner(id, context, &token).await {
+                Ok(page) => return Ok(page),
+                Err(CatalogError::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.playlist_v1_inner(id, context, &token).await
+    }
+
+    async fn mix_inner(
+        &self,
+        id: &str,
+        context: &PageContext,
+        token: &TokenUse,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let value = self
+            .get_json(
+                "pages/mix",
+                &[
+                    ("mixId", id.to_string()),
+                    ("countryCode", context.country.clone()),
+                    ("deviceType", "BROWSER".to_string()),
+                    ("locale", context.locale.clone()),
+                ],
+                &token.token,
+            )
+            .await?;
+        let (item, section) =
+            normalize_mix_page(id, &value, context).ok_or(CatalogError::NotFound)?;
+        let mut sections = Vec::new();
+        if let Some(section) = section {
+            sections.push(section);
+        }
+        let mut page = CatalogPage::new(sections);
+        page.item = Some(item);
+        page.audience = Some(token.audience.to_string());
+        page.country = Some(context.country.clone());
+        page.locale = Some(context.locale.clone());
+        page.ttl_seconds = Some(DETAIL_TTL_SECONDS);
+        page.images = image_template(PLAYLIST_IMAGE_SIZES);
+        Ok(page)
+    }
+
+    async fn playlist_v1_inner(
+        &self,
+        id: &str,
+        context: &PageContext,
+        token: &TokenUse,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
         let playlist = self
             .get_json(
                 &format!("playlists/{id}"),
@@ -959,7 +1009,12 @@ fn image_id(raw: &str) -> Option<String> {
             return None;
         }
         let url = url::Url::parse(value).ok()?;
-        if url.host_str()? != "resources.tidal.com" {
+        if url.host_str()? != "resources.tidal.com"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
             return None;
         }
         let segments: Vec<&str> = url.path_segments()?.collect();
@@ -1002,11 +1057,19 @@ fn field_image(value: &Value, fields: &[&str]) -> Option<String> {
 }
 
 fn id_string(value: &Value) -> Option<String> {
-    value.get("id").and_then(|id| {
-        id.as_str()
-            .map(str::to_string)
-            .or_else(|| id.as_i64().map(|number| number.to_string()))
-    })
+    value
+        .get("id")
+        .and_then(|id| {
+            id.as_str()
+                .map(str::to_string)
+                .or_else(|| id.as_i64().map(|number| number.to_string()))
+        })
+        .or_else(|| {
+            value
+                .get("uuid")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
 }
 
 fn number(value: &Value, key: &str) -> Option<u64> {
@@ -1142,7 +1205,7 @@ fn item_from_v1(kind: &str, value: &Value) -> Option<CatalogItem> {
         "PLAYLIST" => {
             let mut item = CatalogItem::new(item_types::PLAYLIST, id, text(value, "title")?);
             item.subtitle = playlist_owner(value);
-            item.image_id = field_image(value, &["squareImage"]);
+            item.image_id = field_image(value, &["squareImage", "imageId", "cover"]);
             item.duration_ms = number(value, "duration").map(|seconds| seconds * 1000);
             item.item_count = number(value, "numberOfTracks").map(|count| count as u32);
             item.subtype = text(value, "type").and_then(|kind| playlist_subtype(&kind));
@@ -1224,28 +1287,107 @@ fn mix_subtitle(value: &Value) -> Option<String> {
 }
 
 fn mix_image(value: &Value) -> Option<String> {
-    if let Some(images) = value.get("images") {
-        for size in ["MEDIUM", "SMALL", "LARGE"] {
-            if let Some(url) = images
-                .get(size)
-                .and_then(|image| image.get("url"))
-                .and_then(Value::as_str)
-            {
-                if let Some(id) = image_id(url) {
-                    return Some(id);
-                }
-            }
+    for field in ["images", "detailImages", "mixImages"] {
+        let Some(images) = value.get(field) else {
+            continue;
+        };
+        if let Some(id) = image_map(images) {
+            return Some(id);
         }
-    }
-    value
-        .get("mixImages")
-        .and_then(Value::as_array)
-        .and_then(|images| {
-            images
+        if let Some(items) = images.as_array() {
+            if let Some(id) = items
                 .iter()
                 .filter_map(|image| image.get("url").and_then(Value::as_str))
                 .find_map(image_id)
-        })
+            {
+                return Some(id);
+            }
+        }
+    }
+    field_image(value, &["squareImage", "imageId", "cover"])
+}
+
+fn image_map(images: &Value) -> Option<String> {
+    ["MEDIUM", "SMALL", "LARGE"].iter().find_map(|size| {
+        images
+            .get(*size)
+            .and_then(|image| image.get("url"))
+            .and_then(Value::as_str)
+            .and_then(image_id)
+    })
+}
+
+fn is_mix_id(id: &str) -> bool {
+    let value = id.trim();
+    value.len() == 30 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn normalize_mix_page(
+    id: &str,
+    value: &Value,
+    context: &PageContext,
+) -> Option<(CatalogItem, Option<CatalogSection>)> {
+    let mut header = None;
+    let mut track_list = None;
+    for row in value
+        .get("rows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for module in row
+            .get("modules")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            match module.get("type").and_then(Value::as_str) {
+                Some("MIX_HEADER") if header.is_none() => header = Some(module),
+                Some("TRACK_LIST") if track_list.is_none() => track_list = Some(module),
+                _ => {}
+            }
+        }
+    }
+    let header = header?;
+    let mix = header.get("mix").unwrap_or(header);
+    let title = mix_title(mix).or_else(|| text(value, "title"))?;
+    let mut item = CatalogItem::new(item_types::PLAYLIST, id, title);
+    item.subtitle = mix_subtitle(mix).or_else(|| text(mix, "shortSubtitle"));
+    item.image_id = mix_image(mix);
+    item.subtype = Some("mix".to_string());
+
+    let mut total = None;
+    let tracks = match track_list {
+        Some(module) => {
+            let list = module.get("pagedList").unwrap_or(&Value::Null);
+            total = number(list, "totalNumberOfItems");
+            map_items("TRACK", list, context.limit)
+        }
+        None => Vec::new(),
+    };
+    if item.image_id.is_none() {
+        item.image_id = tracks.iter().find_map(|track| track.image_id.clone());
+    }
+    item.item_count = number(mix, "numberOfTracks")
+        .map(|count| count as u32)
+        .or_else(|| total.map(|count| count as u32))
+        .or_else(|| (!tracks.is_empty()).then_some(tracks.len() as u32));
+    let duration = tracks
+        .iter()
+        .filter_map(|track| track.duration_ms)
+        .fold(0u64, u64::saturating_add);
+    if duration > 0 {
+        item.duration_ms = Some(duration);
+    }
+    let section = if tracks.is_empty() {
+        None
+    } else {
+        let mut section = CatalogSection::new("tracks", "tracks", "Faixas", tracks);
+        section.layout = Some(section_layouts::LIST.to_string());
+        section.total = total;
+        Some(section)
+    };
+    Some((item, section))
 }
 
 fn map_items(source: &str, value: &Value, limit: u32) -> Vec<CatalogItem> {
@@ -2051,8 +2193,127 @@ mod tests {
         );
         assert_eq!(image_id("https://images.tidal.com/0/aa-bb?token=abc"), None);
         assert_eq!(
+            image_id("https://resources.tidal.com/images/aa/bb/640x640.jpg?token=abc"),
+            None
+        );
+        assert_eq!(
+            image_id("https://resources.tidal.com/images/aa/bb/640x640.jpg#x"),
+            None
+        );
+        assert_eq!(
             image_id("https://user:pass@resources.tidal.com/images/a/b/1x1.jpg"),
-            Some("a/b".to_string())
+            None
+        );
+    }
+
+    #[test]
+    fn mix_ids_are_thirty_hex_characters() {
+        assert!(is_mix_id("016415b1665217ceed218a8b0799db"));
+        assert!(is_mix_id("002EF4CA065843A952CC93AE430C40"));
+        assert!(!is_mix_id("d7670392-5c9f-4225-9eb6-e57412716bf0"));
+        assert!(!is_mix_id("016415b1665217ceed218a8b0799d"));
+        assert!(!is_mix_id("016415b1665217ceed218a8b0799dg"));
+    }
+
+    #[test]
+    fn mix_image_accepts_public_fields_and_rejects_signed_urls() {
+        let value: Value = serde_json::from_str(
+            r#"{
+              "images": {"SMALL": {"url": "https://images.tidal.com/0/aa?token=x"}},
+              "squareImage": "aa-bb-cc"
+            }"#,
+        )
+        .expect("json");
+        assert_eq!(mix_image(&value).as_deref(), Some("aa/bb/cc"));
+
+        let signed: Value = serde_json::from_str(
+            r#"{"images": {"MEDIUM": {"url": "https://images.tidal.com/0/aa?token=x"}}}"#,
+        )
+        .expect("json");
+        assert_eq!(mix_image(&signed), None);
+
+        let public: Value = serde_json::from_str(
+            r#"{"detailImages": {"LARGE": {"url": "https://resources.tidal.com/images/aa/bb/640x640.jpg"}}}"#,
+        )
+        .expect("json");
+        assert_eq!(mix_image(&public).as_deref(), Some("aa/bb"));
+    }
+
+    #[test]
+    fn playlist_detail_uses_uuid_and_square_image() {
+        let value: Value = serde_json::from_str(
+            r#"{"uuid":"55b2c563-a238-4ebf-9a45-284fd5fbfa53","title":"Fresh House","type":"EDITORIAL","numberOfTracks":49,"duration":9781,"creator":{"name":"TIDAL"},"squareImage":"cd613d4e-f3a9-4713-aa32-20cd4c05acca"}"#,
+        )
+        .expect("json");
+        let item = item_from_v1("PLAYLIST", &value).expect("playlist");
+        assert_eq!(item.id, "55b2c563-a238-4ebf-9a45-284fd5fbfa53");
+        assert_eq!(item.title, "Fresh House");
+        assert_eq!(item.item_count, Some(49));
+        assert_eq!(item.duration_ms, Some(9_781_000));
+        assert_eq!(
+            item.image_id.as_deref(),
+            Some("cd613d4e/f3a9/4713/aa32/20cd4c05acca")
+        );
+    }
+
+    #[test]
+    fn playlist_accepts_public_image_fields() {
+        for field in ["squareImage", "imageId", "cover"] {
+            let value: Value = serde_json::from_str(&format!(
+                r#"{{"items":[{{"id":"uuid","title":"Lista","{field}":"aa-bb"}}]}}"#
+            ))
+            .expect("json");
+            let items = map_items("PLAYLIST", &value, 20);
+            assert_eq!(items[0].image_id.as_deref(), Some("aa/bb"), "{field}");
+        }
+    }
+
+    #[test]
+    fn mix_page_builds_the_header_from_tracks_and_public_images() {
+        let value: Value = serde_json::from_str(
+            r#"{
+              "title": "My Daily Discovery",
+              "rows": [
+                {"modules": [
+                  {"type": "MIX_HEADER", "mix": {
+                    "id": "016415b1665217ceed218a8b0799db",
+                    "title": "My Daily Discovery",
+                    "subTitle": "Songs by new artists",
+                    "shortSubtitle": "Created by TIDAL",
+                    "images": {"MEDIUM": {"url": "https://images.tidal.com/0/aa?token=x"}}
+                  }},
+                  {"type": "TRACK_LIST", "pagedList": {
+                    "totalNumberOfItems": 42,
+                    "items": [
+                      {"id": 1, "title": "A", "duration": 180, "album": {"cover": "aa-bb"}},
+                      {"id": 2, "title": "B", "duration": 120, "album": {"cover": "cc-dd"}}
+                    ]
+                  }}
+                ]}
+              ]
+            }"#,
+        )
+        .expect("json");
+        let (item, section) =
+            normalize_mix_page("016415b1665217ceed218a8b0799db", &value, &context(20))
+                .expect("mix");
+        assert_eq!(item.item_type, item_types::PLAYLIST);
+        assert_eq!(item.title, "My Daily Discovery");
+        assert_eq!(item.subtitle.as_deref(), Some("Songs by new artists"));
+        assert_eq!(item.subtype.as_deref(), Some("mix"));
+        assert_eq!(item.image_id.as_deref(), Some("aa/bb"));
+        assert_eq!(item.item_count, Some(42));
+        assert_eq!(item.duration_ms, Some(300_000));
+        let section = section.expect("faixas");
+        assert_eq!(section.items.len(), 2);
+        assert_eq!(section.total, Some(42));
+    }
+
+    #[test]
+    fn mix_page_without_header_is_not_found() {
+        let value: Value = serde_json::from_str(r#"{"rows":[{"modules":[]}]}"#).expect("json");
+        assert!(
+            normalize_mix_page("016415b1665217ceed218a8b0799db", &value, &context(20)).is_none()
         );
     }
 
