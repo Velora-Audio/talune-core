@@ -1,10 +1,12 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 use talune_api::{V1Client, V2Client};
+use talune_protocol::payloads::{CatalogItem, Quality};
+use talune_protocol::{item_types, library_kinds, library_limits, library_sorts};
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -21,6 +23,11 @@ CREATE TABLE IF NOT EXISTS favorites (
   audio_quality TEXT,
   label         TEXT,
   cover_path    TEXT,
+  release_date  TEXT,
+  duration_ms   INTEGER,
+  explicit      INTEGER,
+  description   TEXT,
+  item_count    INTEGER,
   synced_at     INTEGER NOT NULL,
   PRIMARY KEY (entity_type, entity_id)
 );
@@ -60,6 +67,94 @@ CREATE INDEX IF NOT EXISTS idx_hist_played ON play_history (played_at DESC);
 "#;
 
 const HISTORY_LIMIT: i64 = 5000;
+const SCHEMA_VERSION: i64 = 3;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LibraryError {
+    #[error("diretório de dados indisponível")]
+    DataDirectory,
+    #[error("criar diretório da biblioteca: {0}")]
+    CreateDirectory(#[source] std::io::Error),
+    #[error("abrir SQLite: {0}")]
+    Open(#[source] rusqlite::Error),
+    #[error("aplicar schema da biblioteca: {0}")]
+    Migrate(#[source] rusqlite::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum QueryError {
+    #[error("tipo de biblioteca desconhecido: {0}")]
+    UnknownKind(String),
+    #[error("limite inválido: {0}")]
+    InvalidLimit(u32),
+    #[error(transparent)]
+    Database(#[from] anyhow::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryKind {
+    Albums,
+    Artists,
+    Tracks,
+    Playlists,
+    Favorites,
+}
+
+impl LibraryKind {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            library_kinds::ALBUMS => Some(Self::Albums),
+            library_kinds::ARTISTS => Some(Self::Artists),
+            library_kinds::TRACKS => Some(Self::Tracks),
+            library_kinds::PLAYLISTS => Some(Self::Playlists),
+            library_kinds::FAVORITES => Some(Self::Favorites),
+            _ => None,
+        }
+    }
+
+    fn entity_type(self) -> &'static str {
+        match self {
+            Self::Albums => "album",
+            Self::Artists => "artist",
+            Self::Tracks | Self::Favorites => "track",
+            Self::Playlists => "playlist",
+        }
+    }
+
+    fn item_type(self) -> &'static str {
+        match self {
+            Self::Albums => item_types::ALBUM,
+            Self::Artists => item_types::ARTIST,
+            Self::Tracks | Self::Favorites => item_types::TRACK,
+            Self::Playlists => item_types::PLAYLIST,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySort {
+    Added,
+    Alphabetical,
+    Release,
+    Artist,
+}
+
+impl LibrarySort {
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some(library_sorts::ALPHABETICAL) => Self::Alphabetical,
+            Some(library_sorts::RELEASE) => Self::Release,
+            Some(library_sorts::ARTIST) => Self::Artist,
+            _ => Self::Added,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryPage {
+    pub items: Vec<CatalogItem>,
+    pub total: u64,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
@@ -106,46 +201,56 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path) -> std::result::Result<Self, LibraryError> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).context("criar diretório da biblioteca")?;
+            std::fs::create_dir_all(parent).map_err(LibraryError::CreateDirectory)?;
         }
-        let conn = Connection::open(path).context("abrir SQLite")?;
+        let conn = Connection::open(path).map_err(LibraryError::Open)?;
         let library = Self { conn };
-        library.migrate()?;
+        library.migrate().map_err(LibraryError::Migrate)?;
         Ok(library)
     }
 
-    pub fn open_for_user(uid: &str) -> Result<Self> {
+    pub fn open_for_user(uid: &str) -> std::result::Result<Self, LibraryError> {
         let dir = dirs::data_dir()
-            .ok_or_else(|| anyhow!("diretório de dados indisponível"))?
+            .ok_or(LibraryError::DataDirectory)?
             .join("Talune");
         Self::open(&dir.join(format!("library-{uid}.sqlite")))
     }
 
-    fn migrate(&self) -> Result<()> {
-        let version: i64 = self
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        self.conn
-            .execute_batch(SCHEMA)
-            .context("aplicar schema da biblioteca")?;
-        if version == 1 {
-            self.conn
-                .execute_batch(
-                    "ALTER TABLE favorites ADD COLUMN album_id TEXT;
-                     ALTER TABLE favorites ADD COLUMN artist_id TEXT;",
-                )
-                .context("migrar favoritos para v2")?;
+    fn migrate(&self) -> rusqlite::Result<()> {
+        self.conn.execute_batch(SCHEMA)?;
+        for (name, definition) in [
+            ("album_id", "TEXT"),
+            ("artist_id", "TEXT"),
+            ("release_date", "TEXT"),
+            ("duration_ms", "INTEGER"),
+            ("explicit", "INTEGER"),
+            ("description", "TEXT"),
+            ("item_count", "INTEGER"),
+        ] {
+            self.ensure_column(name, definition)?;
         }
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_fav_album ON favorites (album_id);
              CREATE INDEX IF NOT EXISTS idx_fav_artist ON favorites (artist_id);",
         )?;
         self.conn
-            .pragma_update(None, "user_version", 2)
-            .context("gravar user_version")?;
+            .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
+    }
+
+    fn ensure_column(&self, name: &str, definition: &str) -> rusqlite::Result<()> {
+        let mut statement = self.conn.prepare("PRAGMA table_info(favorites)")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, String>(1)? == name {
+                return Ok(());
+            }
+        }
+        self.conn.execute_batch(&format!(
+            "ALTER TABLE favorites ADD COLUMN {name} {definition};"
+        ))
     }
 
     pub async fn sync_favorites(&mut self, client: &V1Client, user: &str) -> Result<SyncStats> {
@@ -218,6 +323,58 @@ impl Library {
             playlists.push(row?);
         }
         Ok(playlists)
+    }
+
+    pub fn query(
+        &self,
+        kind: &str,
+        limit: u32,
+        offset: u32,
+        sort: Option<&str>,
+    ) -> std::result::Result<QueryPage, QueryError> {
+        let kind = LibraryKind::parse(kind).ok_or_else(|| QueryError::UnknownKind(kind.into()))?;
+        if !(library_limits::MIN..=library_limits::MAX).contains(&limit) {
+            return Err(QueryError::InvalidLimit(limit));
+        }
+        self.query_page(kind, limit, offset, LibrarySort::parse(sort))
+            .map_err(QueryError::Database)
+    }
+
+    fn query_page(
+        &self,
+        kind: LibraryKind,
+        limit: u32,
+        offset: u32,
+        sort: LibrarySort,
+    ) -> Result<QueryPage> {
+        let entity_type = kind.entity_type();
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM favorites WHERE entity_type = ?1",
+            params![entity_type],
+            |row| row.get(0),
+        )?;
+        let order = order_clause(sort);
+        let sql = format!(
+            "SELECT entity_id, title, subtitle, album_id, artist_id, audio_quality,
+                    cover_path, release_date, duration_ms, explicit, description, item_count
+             FROM favorites
+             WHERE entity_type = ?1
+             ORDER BY {order}
+             LIMIT ?2 OFFSET ?3"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map(
+            params![entity_type, i64::from(limit), i64::from(offset)],
+            |row| item_from_row(kind, row),
+        )?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row?);
+        }
+        Ok(QueryPage {
+            items,
+            total: total as u64,
+        })
     }
 
     pub fn artists_with_tracks(&self) -> Result<Vec<(i64, String)>> {
@@ -486,6 +643,55 @@ impl Library {
     }
 }
 
+fn order_clause(sort: LibrarySort) -> &'static str {
+    match sort {
+        LibrarySort::Added => "created_ms DESC, entity_id ASC",
+        LibrarySort::Alphabetical => "title COLLATE NOCASE ASC, entity_id ASC",
+        LibrarySort::Release => {
+            "CASE WHEN release_date IS NULL OR release_date = '' THEN 1 ELSE 0 END,
+             release_date DESC,
+             title COLLATE NOCASE ASC,
+             entity_id ASC"
+        }
+        LibrarySort::Artist => {
+            "COALESCE(NULLIF(subtitle, ''), title) COLLATE NOCASE ASC,
+             title COLLATE NOCASE ASC,
+             entity_id ASC"
+        }
+    }
+}
+
+fn item_from_row(kind: LibraryKind, row: &rusqlite::Row<'_>) -> rusqlite::Result<CatalogItem> {
+    let id: String = row.get(0)?;
+    let title: String = row.get(1)?;
+    let subtitle: Option<String> = row.get(2)?;
+    let album_id: Option<String> = row.get(3)?;
+    let artist_id: Option<String> = row.get(4)?;
+    let quality: Option<String> = row.get(5)?;
+    let image_id: Option<String> = row.get(6)?;
+    let release_date: Option<String> = row.get(7)?;
+    let duration_ms: Option<i64> = row.get(8)?;
+    let explicit: Option<i64> = row.get(9)?;
+    let description: Option<String> = row.get(10)?;
+    let item_count: Option<i64> = row.get(11)?;
+    let mut item = CatalogItem::new(kind.item_type(), id, title);
+    item.subtitle = non_empty(subtitle);
+    item.album_id = non_empty(album_id);
+    item.artist_id = non_empty(artist_id);
+    item.quality = quality.map(Quality::from);
+    item.image_id = image_id.filter(|value| !value.trim().is_empty() && !value.contains("://"));
+    item.release_date = non_empty(release_date);
+    item.duration_ms = duration_ms.map(|value| value.max(0) as u64);
+    item.explicit = explicit.map(|value| value != 0);
+    item.description = non_empty(description);
+    item.item_count = item_count.map(|value| value.max(0) as u32);
+    Ok(item)
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.is_empty())
+}
+
 async fn sync_kind(
     conn: &mut Connection,
     client: &V1Client,
@@ -540,11 +746,25 @@ async fn sync_kind(
             let quality = item
                 .get("audioQuality")
                 .and_then(|quality| quality.as_str());
+            let cover = cover_id(kind, item);
+            let release_date = item.get("releaseDate").and_then(Value::as_str);
+            let duration_ms = item
+                .get("duration")
+                .and_then(Value::as_u64)
+                .and_then(|seconds| seconds.checked_mul(1000))
+                .map(|millis| millis as i64);
+            let explicit = item.get("explicit").and_then(Value::as_bool);
+            let description = item.get("description").and_then(Value::as_str);
+            let item_count = item
+                .get("numberOfTracks")
+                .and_then(Value::as_u64)
+                .map(|count| count as i64);
             transaction.execute(
                 "INSERT INTO favorites
                    (entity_type, entity_id, title, subtitle, album_id, artist_id,
-                    created_ms, audio_quality, synced_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    created_ms, audio_quality, cover_path, release_date, duration_ms,
+                    explicit, description, item_count, synced_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(entity_type, entity_id) DO UPDATE SET
                    title = excluded.title,
                    subtitle = excluded.subtitle,
@@ -552,8 +772,30 @@ async fn sync_kind(
                    artist_id = COALESCE(excluded.artist_id, favorites.artist_id),
                    created_ms = excluded.created_ms,
                    audio_quality = COALESCE(excluded.audio_quality, favorites.audio_quality),
+                   cover_path = COALESCE(excluded.cover_path, favorites.cover_path),
+                   release_date = COALESCE(excluded.release_date, favorites.release_date),
+                   duration_ms = COALESCE(excluded.duration_ms, favorites.duration_ms),
+                   explicit = COALESCE(excluded.explicit, favorites.explicit),
+                   description = COALESCE(excluded.description, favorites.description),
+                   item_count = COALESCE(excluded.item_count, favorites.item_count),
                    synced_at = excluded.synced_at",
-                params![kind, id, title, subtitle, album_id, artist_id, created, quality, started],
+                params![
+                    kind,
+                    id,
+                    title,
+                    subtitle,
+                    album_id,
+                    artist_id,
+                    created,
+                    quality,
+                    cover,
+                    release_date,
+                    duration_ms,
+                    explicit.map(i64::from),
+                    description,
+                    item_count,
+                    started
+                ],
             )?;
             stored += 1;
         }
@@ -598,6 +840,30 @@ fn subtitle(kind: &str, item: &Value) -> String {
     }
 }
 
+fn cover_id(kind: &str, item: &Value) -> Option<String> {
+    let keys: &[&str] = match kind {
+        "artist" => &["picture", "selectedAlbumCoverFallback"],
+        "playlist" => &["squareImage", "image"],
+        _ => &["cover"],
+    };
+    for key in keys {
+        if let Some(value) = item.get(*key).and_then(Value::as_str) {
+            if !value.trim().is_empty() && !value.contains("://") {
+                return Some(value.to_string());
+            }
+        }
+    }
+    if kind == "track" {
+        return item
+            .get("album")
+            .and_then(|album| album.get("cover"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty() && !value.contains("://"))
+            .map(str::to_string);
+    }
+    None
+}
+
 fn parse_created(value: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(value)
         .ok()
@@ -610,14 +876,83 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Filter, Library};
+    use super::{Filter, Library, LibraryError, LibraryKind, LibrarySort, QueryError, QueryPage};
     use rusqlite::{params, Connection};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     fn memory() -> Library {
         let conn = Connection::open_in_memory().unwrap();
         let library = Library { conn };
         library.migrate().unwrap();
         library
+    }
+
+    fn temp() -> Library {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let name = format!(
+            "talune-library-{}-{}.sqlite",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_file(&path);
+        Library::open(&path).unwrap()
+    }
+
+    type TestItem<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        i64,
+        &'a str,
+        i64,
+        i64,
+        &'a str,
+        i64,
+    );
+
+    fn insert(library: &Library, item: TestItem<'_>) {
+        let (
+            kind,
+            id,
+            title,
+            subtitle,
+            artist_id,
+            created_ms,
+            release_date,
+            duration_ms,
+            explicit,
+            description,
+            item_count,
+        ) = item;
+        library
+            .conn
+            .execute(
+                "INSERT INTO favorites
+                   (entity_type, entity_id, title, subtitle, artist_id, created_ms,
+                    release_date, duration_ms, explicit, description, item_count, synced_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1)",
+                params![
+                    kind,
+                    id,
+                    title,
+                    subtitle,
+                    artist_id,
+                    created_ms,
+                    release_date,
+                    duration_ms,
+                    explicit,
+                    description,
+                    item_count
+                ],
+            )
+            .unwrap();
+    }
+
+    fn page(library: &Library, kind: &str, limit: u32, offset: u32, sort: &str) -> QueryPage {
+        library.query(kind, limit, offset, Some(sort)).unwrap()
     }
 
     #[test]
@@ -698,5 +1033,238 @@ mod tests {
         }
         assert_eq!(library.albums(&Filter::default()).unwrap()[0].0, 10);
         assert_eq!(library.artists(&Filter::default()).unwrap()[0].0, 20);
+    }
+
+    #[test]
+    fn queries_every_library_kind() {
+        let library = temp();
+        insert(
+            &library,
+            (
+                "album",
+                "10",
+                "Álbum",
+                "Artista",
+                "20",
+                2,
+                "2024-03-01",
+                0,
+                0,
+                "",
+                3,
+            ),
+        );
+        insert(
+            &library,
+            ("artist", "20", "Artista", "", "", 3, "", 0, 0, "", 0),
+        );
+        insert(
+            &library,
+            (
+                "track", "30", "Faixa", "Artista", "20", 4, "", 215_000, 1, "", 0,
+            ),
+        );
+        library
+            .conn
+            .execute(
+                "UPDATE favorites SET album_id = '10' WHERE entity_type = 'track' AND entity_id = '30'",
+                [],
+            )
+            .unwrap();
+        insert(
+            &library,
+            (
+                "playlist",
+                "p-1",
+                "Lista",
+                "",
+                "",
+                5,
+                "",
+                0,
+                0,
+                "Descrição",
+                7,
+            ),
+        );
+
+        let albums = page(&library, "albums", 50, 0, "added");
+        assert_eq!(albums.total, 1);
+        assert_eq!(albums.items[0].item_type, "album");
+        assert_eq!(albums.items[0].subtitle.as_deref(), Some("Artista"));
+        assert_eq!(albums.items[0].release_date.as_deref(), Some("2024-03-01"));
+        assert_eq!(albums.items[0].item_count, Some(3));
+
+        let artists = page(&library, "artists", 50, 0, "added");
+        assert_eq!(artists.items[0].item_type, "artist");
+        assert_eq!(artists.items[0].title, "Artista");
+
+        let tracks = page(&library, "tracks", 50, 0, "added");
+        assert_eq!(tracks.items[0].item_type, "track");
+        assert_eq!(tracks.items[0].album_id.as_deref(), Some("10"));
+        assert_eq!(tracks.items[0].artist_id.as_deref(), Some("20"));
+        assert_eq!(tracks.items[0].duration_ms, Some(215_000));
+        assert_eq!(tracks.items[0].explicit, Some(true));
+
+        let favorites = page(&library, "favorites", 50, 0, "added");
+        assert_eq!(favorites.items.len(), 1);
+        assert_eq!(favorites.items[0].id, "30");
+
+        let playlists = page(&library, "playlists", 50, 0, "added");
+        assert_eq!(playlists.items[0].item_type, "playlist");
+        assert_eq!(playlists.items[0].description.as_deref(), Some("Descrição"));
+        assert_eq!(playlists.items[0].item_count, Some(7));
+    }
+
+    #[test]
+    fn paginates_and_keeps_the_total_before_the_window() {
+        let library = temp();
+        for index in 1..=5 {
+            insert(
+                &library,
+                (
+                    "track",
+                    &index.to_string(),
+                    &format!("Faixa {index}"),
+                    "",
+                    "",
+                    index,
+                    "",
+                    0,
+                    0,
+                    "",
+                    0,
+                ),
+            );
+        }
+        let first = page(&library, "tracks", 2, 0, "added");
+        assert_eq!(first.total, 5);
+        assert_eq!(first.items.len(), 2);
+        assert_eq!(first.items[0].id, "5");
+        assert_eq!(first.items[1].id, "4");
+        let second = page(&library, "tracks", 2, 2, "added");
+        assert_eq!(second.total, 5);
+        assert_eq!(second.items[0].id, "3");
+        let beyond = page(&library, "tracks", 2, 10, "added");
+        assert_eq!(beyond.total, 5);
+        assert!(beyond.items.is_empty());
+    }
+
+    #[test]
+    fn sorts_by_title_release_and_artist() {
+        let library = temp();
+        for (id, title, artist, created, release) in [
+            ("1", "C", "Zeta", 1, "2021-01-01"),
+            ("2", "A", "Beta", 2, "2023-01-01"),
+            ("3", "B", "Alfa", 3, "2022-01-01"),
+        ] {
+            insert(
+                &library,
+                (
+                    "album", id, title, artist, "", created, release, 0, 0, "", 0,
+                ),
+            );
+        }
+        let alphabetical = page(&library, "albums", 50, 0, "alphabetical");
+        assert_eq!(
+            alphabetical
+                .items
+                .iter()
+                .map(|item| item.title.as_str())
+                .collect::<Vec<_>>(),
+            ["A", "B", "C"]
+        );
+        let release = page(&library, "albums", 50, 0, "release");
+        assert_eq!(
+            release
+                .items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["2", "3", "1"]
+        );
+        let artist = page(&library, "albums", 50, 0, "artist");
+        assert_eq!(
+            artist
+                .items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["3", "2", "1"]
+        );
+        let added = page(&library, "albums", 50, 0, "unknown");
+        assert_eq!(
+            added
+                .items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["3", "2", "1"]
+        );
+    }
+
+    #[test]
+    fn query_never_exposes_a_url_as_image_id() {
+        let library = temp();
+        insert(
+            &library,
+            ("track", "1", "Faixa", "", "", 1, "", 0, 0, "", 0),
+        );
+        library
+            .conn
+            .execute(
+                "UPDATE favorites SET cover_path = 'https://evil.example/x.jpg' WHERE entity_id = '1'",
+                [],
+            )
+            .unwrap();
+        let first = page(&library, "tracks", 50, 0, "added");
+        assert_eq!(first.items[0].image_id, None);
+        library
+            .conn
+            .execute(
+                "UPDATE favorites SET cover_path = 'alb/1' WHERE entity_id = '1'",
+                [],
+            )
+            .unwrap();
+        let second = page(&library, "tracks", 50, 0, "added");
+        assert_eq!(second.items[0].image_id.as_deref(), Some("alb/1"));
+    }
+
+    #[test]
+    fn empty_library_returns_no_items_for_every_kind() {
+        let library = temp();
+        for kind in ["albums", "artists", "tracks", "playlists", "favorites"] {
+            let page = page(&library, kind, 50, 0, "added");
+            assert_eq!(page.total, 0, "{kind}");
+            assert!(page.items.is_empty(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn invalid_kind_and_limit_are_typed() {
+        let library = temp();
+        assert!(matches!(
+            library.query("future", 50, 0, None),
+            Err(QueryError::UnknownKind(value)) if value == "future"
+        ));
+        assert!(matches!(
+            library.query("albums", 0, 0, None),
+            Err(QueryError::InvalidLimit(0))
+        ));
+        assert!(matches!(
+            library.query("albums", 101, 0, None),
+            Err(QueryError::InvalidLimit(101))
+        ));
+        assert!(LibraryKind::parse("tracks").is_some());
+        assert_eq!(LibrarySort::parse(None), LibrarySort::Added);
+    }
+
+    #[test]
+    fn opening_a_directory_reports_a_typed_error() {
+        let error = match Library::open(&std::env::temp_dir()) {
+            Ok(_) => panic!("diretório aceito como banco"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, LibraryError::Open(_)), "{error}");
     }
 }

@@ -89,6 +89,7 @@ enum Command {
     Stop,
     Seek(f64),
     Next,
+    Previous,
     Jump(usize),
     Append(Vec<i64>),
     SetQueue { tracks: Vec<i64>, index: usize },
@@ -180,6 +181,10 @@ impl Player {
 
     pub fn next(&self) {
         self.send(Command::Next);
+    }
+
+    pub fn previous(&self) {
+        self.send(Command::Previous);
     }
 
     pub fn jump(&self, index: usize) {
@@ -499,6 +504,7 @@ impl Engine {
             Command::Stop => self.stop(),
             Command::Seek(seconds) => self.seek(seconds),
             Command::Next => self.skip(),
+            Command::Previous => self.previous(),
             Command::Jump(index) => {
                 if index < self.queue.len() {
                     self.start_track(index, 0.0);
@@ -705,10 +711,12 @@ impl Engine {
         if self.status == Status::Paused {
             self.paused_frame = Some(frame as usize);
             self.emit_started();
+            self.emit_state();
             return;
         }
         if self.open_for_front() {
             self.emit_started();
+            self.emit_state();
         }
     }
 
@@ -1286,6 +1294,18 @@ impl Engine {
         self.skip_after_radio = false;
     }
 
+    fn previous(&mut self) {
+        let Some(front) = self.segments.front().cloned() else {
+            return;
+        };
+        if front.index > 0 {
+            self.start_track(front.index - 1, 0.0);
+            self.emit_queue();
+        } else {
+            self.seek(0.0);
+        }
+    }
+
     fn skip(&mut self) {
         let Some(front) = self.segments.front().cloned() else {
             return;
@@ -1329,6 +1349,7 @@ impl Engine {
             self.paused_frame = Some(frame);
         }
         self.emit(PlayerEvent::Position(self.position()));
+        self.emit_state();
     }
 
     fn reopen_heard(&mut self) {
@@ -1595,7 +1616,7 @@ impl Engine {
     }
 
     fn flush_buffering(&mut self) {
-        if self.buffering_dirty {
+        if self.buffering_dirty && !self.loading_current {
             self.emit_state();
         }
     }
@@ -1628,9 +1649,12 @@ impl Engine {
 
     fn emit_state(&mut self) {
         self.buffering_dirty = false;
+        let position = self.position();
         self.emit(PlayerEvent::State(PlaybackState {
             status: self.status.as_str().to_string(),
             buffering: self.buffering,
+            position_ms: Some(position.position_ms),
+            duration_ms: Some(position.duration_ms),
         }));
     }
 

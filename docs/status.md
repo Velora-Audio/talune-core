@@ -79,13 +79,19 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
   `taluned-win`.
 - Biblioteca SQLite com favoritos, downloads, labels e fila.
+- Listagem da biblioteca (`talune-library::Library::query`): álbuns, artistas,
+  faixas, playlists e favoritos com paginação, total e ordenação. Schema v3
+  guarda capa, data, duração, explicit, descrição e contagem; `LibraryError`
+  tipado na abertura e `QueryError` tipado na consulta. Spec em
+  [specs/library.md](specs/library.md).
 - Busca multi-entidade, sugestões e correção.
 - Rádio, mixes, autoplay e letras.
 - CLI `talune` como cliente de desenvolvimento.
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
-- Core consome `talune-protocol` v1.7 (0.5.0) por path; `StatusSnapshot.seq`
-  opcional é preservado e o player segue emitindo eventos sem sequência local.
+- Core portátil consome `talune-protocol` v1.8 (0.6.0) por path; o player
+  emite `playback.state` com `position_ms` e `duration_ms` e implementa
+  `previous`. Spec em `talune-protocol/docs/specs/2026-11-01-library-query.md`.
 - Catálogo v1.6 no core: `catalog.home` real via `pages/home` (v1 200, 3 seções em 2026-10-31); `artist`/`album`/`playlist`/`more`, `guest_available()`, cursor opaco e CLI `catalog-home`. Detalhes em [specs/2026-10-31-catalog-guest.md](specs/2026-10-31-catalog-guest.md). Engine/app pendentes.
 - Contrato `talune-protocol` v1.4 (aditivo) integrado e publicado em
   `origin/main` em 2026-10-31; tag pendente de review.

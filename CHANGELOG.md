@@ -7,7 +7,21 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Added
+
+- `talune-library`: `Library::query` para álbuns, artistas, faixas, playlists e
+  favoritos, com `limit` 1..100, `offset`, `total` e ordenação `added`,
+  `alphabetical`, `release` e `artist`. Schema v3 acrescenta capa, data,
+  duração, explicit, descrição e contagem. `LibraryError` tipado na abertura e
+  `QueryError` na consulta. Spec em `docs/specs/library.md`.
+- `talune-player`: `previous` volta uma faixa na fila e reinicia a atual no
+  primeiro item.
+- `talune-player`: `playback.state` passa a carregar `position_ms` e
+  `duration_ms`, emitido também na troca de faixa e no seek.
+
 ### Changed
+
+- `talune-protocol` sobe para v1.8 (0.6.0).
 
 - `talune-api`/`talune-cli`: `desktop_session` e `sync-token` agora exigem a
   feature `legacy-desktop-session`, desligada por padrão. O release não compila

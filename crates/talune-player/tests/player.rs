@@ -1447,6 +1447,112 @@ fn stop_resets_buffering_state() {
 }
 
 #[test]
+fn transport_state_carries_position_and_duration() {
+    let decoded = tone(1, RATE as usize * 4, RATE);
+    let mut harness = harness(vec![(1, decoded, 0)], false);
+    harness.player.play(request(vec![1], false));
+    let events = collect_until(
+        &mut harness.events,
+        Duration::from_secs(3),
+        |event| matches!(event, PlayerEvent::State(state) if state.status == playback_states::PLAYING && state.duration_ms == Some(4_000)),
+    );
+    let playing = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            PlayerEvent::State(state) => Some(state),
+            _ => None,
+        })
+        .expect("estado");
+    assert!(playing.position_ms.is_some());
+    assert_eq!(playing.duration_ms, Some(4_000));
+
+    harness.player.pause();
+    let events = collect_until(
+        &mut harness.events,
+        Duration::from_secs(3),
+        |event| matches!(event, PlayerEvent::State(state) if state.status == playback_states::PAUSED),
+    );
+    let paused = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            PlayerEvent::State(state) => Some(state),
+            _ => None,
+        })
+        .expect("pausa");
+    assert_eq!(paused.duration_ms, Some(4_000));
+    assert!(paused.position_ms.is_some());
+
+    harness.player.resume();
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(3),
+        |event| matches!(event, PlayerEvent::State(state) if state.status == playback_states::PLAYING && state.duration_ms == Some(4_000)),
+    );
+
+    harness.player.seek(2.0);
+    let events = collect_until(
+        &mut harness.events,
+        Duration::from_secs(3),
+        |event| matches!(event, PlayerEvent::State(state) if state.position_ms.is_some_and(|position| position >= 1_900)),
+    );
+    let sought = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            PlayerEvent::State(state) => Some(state),
+            _ => None,
+        })
+        .expect("seek");
+    assert_eq!(sought.duration_ms, Some(4_000));
+
+    harness.player.stop();
+    collect_until(&mut harness.events, Duration::from_secs(3), stopped);
+}
+
+#[test]
+fn next_and_previous_emit_track_started_and_state() {
+    let mut harness = harness(
+        vec![
+            (1, tone(1, RATE as usize, RATE), 0),
+            (2, tone(2, RATE as usize, RATE), 0),
+        ],
+        false,
+    );
+    harness.player.play(request(vec![1, 2], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(3),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(3),
+        |event| matches!(event, PlayerEvent::State(state) if state.status == playback_states::PLAYING && state.duration_ms == Some(1_000)),
+    );
+    harness.player.next();
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(3),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 2),
+    );
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(3),
+        |event| matches!(event, PlayerEvent::State(state) if state.status == playback_states::PLAYING && state.duration_ms == Some(1_000)),
+    );
+    harness.player.previous();
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(3),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.stop();
+    collect_until(&mut harness.events, Duration::from_secs(3), stopped);
+}
+
+#[test]
 fn player_events_match_the_protocol_fixture() {
     let fixture = include_str!("../../../../talune-protocol/fixtures/event-output-fallback.json");
     let Message::Event(expected) = Message::parse(fixture).unwrap() else {

@@ -1,6 +1,6 @@
 # Biblioteca local (talune-library)
 
-Última atualização: 2026-10-26.
+Última atualização: 2026-11-01.
 
 ## 1. Papel
 
@@ -10,7 +10,7 @@ e guarda estado do dispositivo.
 
 Crate: `crates/talune-library`, com `rusqlite` (SQLite embutido).
 
-## 2. Schema (versão 2)
+## 2. Schema (versão 3)
 
 | Tabela | Conteúdo |
 | --- | --- |
@@ -21,11 +21,39 @@ Crate: `crates/talune-library`, com `rusqlite` (SQLite embutido).
 | `sync_meta` | marcas de sync |
 
 `favorites` guarda `entity_type`, `entity_id`, `title`, `subtitle`,
-`album_id`, `artist_id`, `created_ms`, `audio_quality`, `label`, `cover_path`
-e `synced_at`.
+`album_id`, `artist_id`, `created_ms`, `audio_quality`, `label`, `cover_path`,
+`release_date`, `duration_ms`, `explicit`, `description`, `item_count` e
+`synced_at`.
+
+`cover_path` guarda o identificador de capa devolvido pela API, não um caminho
+de arquivo nem URL. `release_date` é a data completa; a UI deriva o ano.
+`duration_ms` é a duração em milissegundos. `explicit` é 0 ou 1. `item_count`
+é a contagem de faixas de álbum ou playlist.
 
 Sem `genre`: a API v1 não expõe e o v2 devolve a relação vazia nos álbuns
 testados.
+
+## 2.1 Listagem
+
+`Library::query(kind, limit, offset, sort)` devolve `QueryPage { items, total }`
+com `CatalogItem` do protocolo v1.8.
+
+| `kind` | `entity_type` | `type` do item |
+| --- | --- | --- |
+| `albums` | `album` | `album` |
+| `artists` | `artist` | `artist` |
+| `tracks` | `track` | `track` |
+| `playlists` | `playlist` | `playlist` |
+| `favorites` | `track` | `track` |
+
+`limit` vai de 1 a 100. `sort` aceita `added`, `alphabetical`, `release` e
+`artist`; valor desconhecido degrada para `added`. `total` é a contagem antes
+de `offset`/`limit`. `image_id` só é preenchido quando `cover_path` não está
+vazio e não contém `://`.
+
+`Library::open` e `Library::open_for_user` devolvem `LibraryError` tipado para
+diretório, SQLite ou schema. `query` devolve `QueryError`: `UnknownKind`,
+`InvalidLimit` ou `Database`.
 
 ## 3. Sync
 
@@ -33,6 +61,9 @@ testados.
 - Remoção: itens não vistos no sync recebem `synced_at` antigo e são apagados.
 - `created` do wrapper de favoritos vira `created_ms`; a API devolve em ordem
   decrescente.
+- O sync grava `releaseDate`, `duration` (segundos viram `duration_ms`),
+  `explicit`, `description`, `numberOfTracks` e o id de capa quando a API
+  devolve. Campo ausente mantém o valor anterior.
 - Escrita de favorito: API primeiro, SQLite depois.
 - Sync incremental por `created_ms` fica pendente; hoje o completo é barato
   (213 faixas, 224 álbuns, 261 artistas, 11 playlists).
@@ -109,6 +140,8 @@ talune shuffle tracks --filter-quality HIGH --dry-run
 
 ## 10. Pendências
 
+- Filtros de listagem por download, qualidade e rótulo.
+- Tabela de faixas por playlist para o detalhe da playlist.
 - Sync incremental por `created_ms` e reconciliação diária por IDs.
 - Tabela `tracks` para álbum/artista offline sem chamada de API.
 - Fila persistida com `talune resume`; falta restaurar posição em segundos.
