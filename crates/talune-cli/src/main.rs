@@ -239,6 +239,16 @@ enum LibraryAction {
     Stats,
     Labels,
     Index,
+    Query {
+        #[arg(long, default_value = "albums")]
+        kind: String,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+        #[arg(long, default_value = "added")]
+        sort: String,
+    },
     Reset,
 }
 
@@ -519,6 +529,26 @@ async fn main() -> Result<()> {
                         .join("Talune");
                     let count = library.index_downloads(&dir)?;
                     println!("downloads indexados: {count}");
+                }
+                LibraryAction::Query {
+                    kind,
+                    limit,
+                    offset,
+                    sort,
+                } => {
+                    let page = library.query(&kind, limit, offset, Some(&sort))?;
+                    println!("total: {}", page.total);
+                    for item in page.items {
+                        match item.subtitle {
+                            Some(subtitle) if !subtitle.is_empty() => {
+                                println!(
+                                    "{}  {}  {}  {}",
+                                    item.item_type, item.id, item.title, subtitle
+                                )
+                            }
+                            _ => println!("{}  {}  {}", item.item_type, item.id, item.title),
+                        }
+                    }
                 }
                 LibraryAction::Reset => {
                     library.reset()?;

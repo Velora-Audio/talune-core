@@ -82,8 +82,8 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
 - Listagem da biblioteca (`talune-library::Library::query`): álbuns, artistas,
   faixas, playlists e favoritos com paginação, total e ordenação. Schema v3
   guarda capa, data, duração, explicit, descrição e contagem; `LibraryError`
-  tipado na abertura e `QueryError` tipado na consulta. Spec em
-  [specs/library.md](specs/library.md).
+  tipado na abertura e `QueryError` tipado na consulta. CLI `talune library
+  query`. Spec em [specs/library.md](specs/library.md).
 - Busca multi-entidade, sugestões e correção.
 - Rádio, mixes, autoplay e letras.
 - CLI `talune` como cliente de desenvolvimento.

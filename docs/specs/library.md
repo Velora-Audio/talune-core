@@ -129,6 +129,7 @@ para preservar reprodutibilidade.
 ```powershell
 talune library sync
 talune library stats
+talune library query --kind albums --limit 20 --sort added
 talune library labels
 talune library index
 talune library reset
