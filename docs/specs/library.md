@@ -55,6 +55,41 @@ vazio e não contém `://`.
 diretório, SQLite ou schema. `query` devolve `QueryError`: `UnknownKind`,
 `InvalidLimit` ou `Database`.
 
+## 2.2 Busca
+
+`Library::search(&SearchRequest)` devolve `talune_api::SearchResults` para o
+método `search` com `scope: "library"` do protocolo v1.9.
+
+```rust
+SearchRequest {
+    query: String,
+    types: Vec<String>,
+    sort: SearchSort,
+    reverse: bool,
+    seed: u64,
+    filter: SearchFilter,
+    limit: u32,
+}
+```
+
+`SearchSort` aceita `relevance`, `added`, `updated`, `alphabetical`, `release`,
+`artist`, `label`, `random` e `listen`; valor desconhecido degrada para
+`relevance` na API local, mas o engine rejeita antes com `invalid_request`.
+`SearchFilter { downloaded, hires, label, artist_id }` combina com E.
+
+- `types` vazio significa os quatro tipos; cada tipo vira uma seção.
+- `query` vazia devolve resultado vazio.
+- `limit` de 1 a 100 corta cada seção; `total_*` conta antes do corte.
+- Ranking lexical reutiliza `SearchEntry::score` do `talune-api`.
+- `random` usa FNV-1a de `seed`, `entity_type` e `entity_id`.
+- `listen` lê `MAX(played_at)` de `play_history`; nunca tocado fica por último.
+- `genre` não existe no banco e é ignorado.
+
+Os filtros rodam no SQL; a ordenação e o corte rodam em Rust. `downloaded` em
+álbum ou artista exige faixa favoritada e baixada; em playlist devolve vazio
+porque não existe tabela de faixas por playlist. Detalhes em
+[search.md](search.md) §8.
+
 ## 3. Sync
 
 - Completo: pagina cada tipo em blocos de 100 e faz upsert em transação.

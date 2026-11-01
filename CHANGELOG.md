@@ -22,6 +22,14 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   duração, explicit, descrição e contagem. `LibraryError` tipado na abertura e
   `QueryError` na consulta. CLI `talune library query`. Spec em
   `docs/specs/library.md`.
+- `talune-library`: `Library::search` para busca local com `types`, `sort`
+  (`relevance`, `added`, `updated`, `alphabetical`, `release`, `artist`,
+  `label`, `random`, `listen`), `reverse`, `limit` 1..100 e filtros
+  `downloaded`, `hires`, `label` e `artist_id` no SQL. `SearchFilter` e
+  `SearchRequest` são a entrada; `genre` é ignorado. Spec em
+  `docs/specs/search.md` §8.
+- `talune-api`: `SearchResults::from_entries` e `SearchResults::retain_types`
+  reutilizam o ranking lexical e montam as seções da busca v1.9.
 - `talune-player`: `previous` volta uma faixa na fila e reinicia a atual no
   primeiro item.
 - `talune-player`: `playback.state` passa a carregar `position_ms` e
@@ -43,6 +51,8 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   vez, a partir da posição ouvida.
 
 - `talune-protocol` sobe para v1.8 (0.6.0).
+- `talune-protocol` sobe para v1.9 (0.7.0): `search` ganha `scope`, `types`,
+  `sort`, `reverse` e `filters`; a resposta continua `SearchResults`.
 
 - `talune-api`/`talune-cli`: `desktop_session` e `sync-token` agora exigem a
   feature `legacy-desktop-session`, desligada por padrão. O release não compila

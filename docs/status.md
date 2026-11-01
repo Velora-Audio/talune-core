@@ -74,8 +74,8 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
 - 146 testes em `talune-api` (auth, cofre, refresh single-flight, 429,
-  catálogo v1.6 sem rede), 27 de integração do player com saída e resolver
-  falsos e 14 de streaming/reader/ring.
+  catálogo v1.6 sem rede, busca por escopo), 27 de integração do player com
+  saída e resolver falsos e 14 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
   `taluned-win`.
 - Biblioteca SQLite com favoritos, downloads, labels e fila.
@@ -85,13 +85,21 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
   tipado na abertura e `QueryError` tipado na consulta. CLI `talune library
   query`. Spec em [specs/library.md](specs/library.md).
 - Busca multi-entidade, sugestões e correção.
+- Busca local na biblioteca (protocolo v1.9): `Library::search` com `types`,
+  `sort` (`relevance`, `added`, `updated`, `alphabetical`, `release`, `artist`,
+  `label`, `random`, `listen`), `reverse`, `limit` e filtros `downloaded`,
+  `hires`, `label` e `artist_id` no SQL. Ranking lexical reutiliza
+  `SearchEntry::score`; `SearchResults::from_entries` e `retain_types` ficam no
+  `talune-api`. `genre` é ignorado por falta de coluna. Spec em
+  [specs/search.md](specs/search.md) §8.
 - Rádio, mixes, autoplay e letras.
 - CLI `talune` como cliente de desenvolvimento.
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
-- Core portátil consome `talune-protocol` v1.8 (0.6.0) por path; o player
-  emite `playback.state` com `position_ms` e `duration_ms` e implementa
-  `previous`. Spec em `talune-protocol/docs/specs/2026-11-01-library-query.md`.
+- Core portátil consome `talune-protocol` v1.9 (0.7.0) por path; busca aceita
+  escopo catálogo/biblioteca, tipos, ordenação e filtros. O player emite
+  `playback.state` com `position_ms` e `duration_ms` e implementa `previous`.
+  Spec em `talune-protocol/docs/specs/2026-11-01-search-scope-filters.md`.
 - Catálogo v1.6 no core: `catalog.home` real via `pages/home` (v1 200, 3 seções em 2026-10-31); `artist`/`album`/`playlist`/`more`, `guest_available()`, cursor opaco e CLI `catalog-home`. Detalhes em [specs/2026-10-31-catalog-guest.md](specs/2026-10-31-catalog-guest.md). Engine/app pendentes.
 - Home personalizada para usuário: `catalog.home` consulta `pages/for_you`
   (`deviceType=BROWSER`, fallback `DESKTOP`) antes de `pages/home` e usa

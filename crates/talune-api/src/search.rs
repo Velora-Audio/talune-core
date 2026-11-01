@@ -99,6 +99,64 @@ pub struct SearchResults {
 }
 
 impl SearchResults {
+    pub fn from_entries(
+        query: &str,
+        limit: u32,
+        mut tracks: Vec<SearchEntry>,
+        mut albums: Vec<SearchEntry>,
+        mut artists: Vec<SearchEntry>,
+        mut playlists: Vec<SearchEntry>,
+    ) -> Self {
+        let top = pick_top(query, &tracks, &albums, &artists, &playlists);
+        let total_tracks = tracks.len() as u64;
+        let total_albums = albums.len() as u64;
+        let total_artists = artists.len() as u64;
+        let total_playlists = playlists.len() as u64;
+        let take = limit as usize;
+        tracks.truncate(take);
+        albums.truncate(take);
+        artists.truncate(take);
+        playlists.truncate(take);
+        Self {
+            tracks,
+            albums,
+            artists,
+            playlists,
+            top,
+            total_tracks,
+            total_albums,
+            total_artists,
+            total_playlists,
+        }
+    }
+
+    pub fn retain_types(&mut self, query: &str, types: &[String]) {
+        let wanted = |name: &str| types.is_empty() || types.iter().any(|value| value == name);
+        if !wanted(talune_protocol::search_types::TRACKS) {
+            self.tracks.clear();
+            self.total_tracks = 0;
+        }
+        if !wanted(talune_protocol::search_types::ALBUMS) {
+            self.albums.clear();
+            self.total_albums = 0;
+        }
+        if !wanted(talune_protocol::search_types::ARTISTS) {
+            self.artists.clear();
+            self.total_artists = 0;
+        }
+        if !wanted(talune_protocol::search_types::PLAYLISTS) {
+            self.playlists.clear();
+            self.total_playlists = 0;
+        }
+        self.top = pick_top(
+            query,
+            &self.tracks,
+            &self.albums,
+            &self.artists,
+            &self.playlists,
+        );
+    }
+
     pub fn correction(&self, query: &str) -> Option<String> {
         let query = normalize(query);
         if query.is_empty() {
@@ -475,5 +533,91 @@ mod tests {
         assert_eq!(suggestions.len(), 2);
         assert_eq!(suggestions[0].kind, EntityKind::Artist);
         assert_eq!(suggestions[1].subtitle, "Bob Dylan");
+    }
+
+    fn entry(kind: EntityKind, id: &str, title: &str) -> super::SearchEntry {
+        super::SearchEntry {
+            kind,
+            id: id.into(),
+            title: title.into(),
+            subtitle: String::new(),
+            popularity: 0.0,
+        }
+    }
+
+    #[test]
+    fn from_entries_keeps_totals_before_the_limit() {
+        let results = SearchResults::from_entries(
+            "faixa",
+            1,
+            vec![
+                entry(EntityKind::Track, "1", "Faixa Um"),
+                entry(EntityKind::Track, "2", "Faixa Dois"),
+            ],
+            vec![entry(EntityKind::Album, "10", "Faixa Album")],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(results.tracks.len(), 1);
+        assert_eq!(results.total_tracks, 2);
+        assert_eq!(results.albums.len(), 1);
+        assert_eq!(results.total_albums, 1);
+        let top = results.top.unwrap();
+        assert_eq!(top.kind, EntityKind::Album);
+        assert_eq!(top.id, "10");
+    }
+
+    #[test]
+    fn from_entries_without_match_has_no_top() {
+        let results = SearchResults::from_entries(
+            "zzzz",
+            10,
+            vec![entry(EntityKind::Track, "1", "Faixa")],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(results.top.is_none());
+        assert_eq!(results.total_tracks, 1);
+    }
+
+    #[test]
+    fn retain_types_drops_sections_and_recomputes_top() {
+        let mut results = SearchResults::from_entries(
+            "alfa",
+            10,
+            vec![entry(EntityKind::Track, "1", "Alfa")],
+            Vec::new(),
+            vec![entry(EntityKind::Artist, "2", "Alfa")],
+            vec![entry(EntityKind::Playlist, "p", "Alfa")],
+        );
+        assert_eq!(results.top.as_ref().unwrap().kind, EntityKind::Artist);
+        results.retain_types("alfa", &["tracks".to_string()]);
+        assert_eq!(results.tracks.len(), 1);
+        assert_eq!(results.total_tracks, 1);
+        assert!(results.albums.is_empty());
+        assert!(results.artists.is_empty());
+        assert_eq!(results.total_artists, 0);
+        assert!(results.playlists.is_empty());
+        assert_eq!(results.total_playlists, 0);
+        assert_eq!(results.top.as_ref().unwrap().kind, EntityKind::Track);
+    }
+
+    #[test]
+    fn retain_types_without_types_keeps_every_section() {
+        let mut results = SearchResults::from_entries(
+            "alfa",
+            10,
+            vec![entry(EntityKind::Track, "1", "Alfa")],
+            vec![entry(EntityKind::Album, "2", "Alfa")],
+            vec![entry(EntityKind::Artist, "3", "Alfa")],
+            vec![entry(EntityKind::Playlist, "4", "Alfa")],
+        );
+        results.retain_types("alfa", &[]);
+        assert_eq!(results.total_tracks, 1);
+        assert_eq!(results.total_albums, 1);
+        assert_eq!(results.total_artists, 1);
+        assert_eq!(results.total_playlists, 1);
+        assert_eq!(results.top.unwrap().kind, EntityKind::Artist);
     }
 }

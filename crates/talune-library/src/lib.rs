@@ -1,3 +1,7 @@
+mod search;
+
+pub use search::{SearchFilter, SearchRequest, SearchSort};
+
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
