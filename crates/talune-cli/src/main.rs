@@ -2,7 +2,9 @@ use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use talune_api::{Auth, Catalog, CatalogSource, Config, LoginCancel, StoredTokens, V1Client, V2Client};
+use talune_api::{
+    Auth, Catalog, CatalogSource, Config, LoginCancel, StoredTokens, V1Client, V2Client,
+};
 use talune_protocol::payloads::CatalogHomeParams;
 use url::Url;
 

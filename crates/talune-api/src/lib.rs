@@ -14,11 +14,11 @@ pub mod v2;
 
 pub use auth::token_user_id;
 pub use auth::TokenSource;
-pub use catalog::{Catalog, CatalogError, CatalogSource};
 pub use auth::{
-    Auth, DeviceLogin, LoginCancel, LoginChallenge, LoginError, LoginEvent, LoginFlow, LoginManager,
-    LoginState, LoginStatus,
+    Auth, DeviceLogin, LoginCancel, LoginChallenge, LoginError, LoginEvent, LoginFlow,
+    LoginManager, LoginState, LoginStatus,
 };
+pub use catalog::{Catalog, CatalogError, CatalogSource};
 pub use config::Config;
 pub use credential::{Candidates, Credential, Flow};
 pub use manifest::{BtsManifest, PlaybackInfo};
