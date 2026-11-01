@@ -143,7 +143,9 @@ para full playback.
 
 ### 2.7 Sessão legado experimental
 
-Implementado em `desktop_session::find_desktop_token` (ADR 0002):
+Implementado em `desktop_session::find_desktop_token` (ADR 0002), atrás da
+feature `legacy-desktop-session`, desligada por padrão. O módulo e o comando
+`sync-token` não entram no build padrão nem no release.
 
 1. Localiza `IndexedDB/...indexeddb.leveldb` do TIDAL desktop (Windows:
    `%APPDATA%\TIDAL\IndexedDB`; macOS: `~/Library/Application Support/TIDAL/`).
@@ -154,7 +156,8 @@ Implementado em `desktop_session::find_desktop_token` (ADR 0002):
 5. `sync-token` persiste esse token no cofre.
 
 Sem refresh token: quando expira (~4 h), rodar `sync-token` de novo. O token
-legado não é redistribuído e não entra no caminho de release.
+legado não é redistribuído e não entra no caminho de release: só existe no build
+com `--features legacy-desktop-session`.
 
 ## 3. Tokens e storage
 

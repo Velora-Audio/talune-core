@@ -21,7 +21,7 @@ o código vence: corrija o documento antes de continuar.
 | OAuth PKCE + refresh single-flight + cofre injetado | `talune-api/src/auth.rs`, `store.rs`, `secret.rs` | feito; app ainda precisa injetar store nativo ([ADR 0011](adr/0011-community-auth-policy.md)) |
 | Login device em duas etapas + `LoginManager` | `talune-api/src/auth.rs`, `auth/device.rs`, `auth/manager.rs` | feito; `start_device_login`/`complete` sem stdout nem navegador, `login()` idempotente, `logout()` idempotente, eventos `Pending`/`LoggedIn`/`LoggedOut`/`Failed` uma vez por transição, `Auth` sem sessão, refresh grava só pelo `SecretStore` injetado ([spec](specs/2026-10-31-auth-device-login-split.md), [ADR 0015](adr/0015-login-manager-in-core.md)) |
 | Login externo PKCE em duas etapas | `talune-api/src/auth/external.rs`, `auth/manager.rs` | feito; `start_external_login` gera URL S256 sem rede, `ExternalLogin::finish` valida state e troca o code, `complete_external` grava e emite `LoggedIn` uma vez, `login_external` segue para o CLI ([spec](specs/auth.md)) |
-| Sessão desktop (INTERNAL/PARTNER) | `desktop_session.rs` | feito |
+| Sessão desktop (INTERNAL/PARTNER) | `desktop_session.rs` | feito, atrás da feature `legacy-desktop-session` |
 | v1 catálogo/playbackinfo | `v1.rs` | feito |
 | v2 search/track/manifest | `v2.rs` | feito |
 | BTS + DASH em claro | `manifest.rs`, `dash.rs` | feito; cifra/DRM recusa com erro tipado ([ADR 0012](adr/0012-community-playback-drm-policy.md)) |
@@ -110,6 +110,8 @@ cargo build --release -p talune-cli
 .\target\release\talune.exe shuffle albums --seed 7 --dry-run
 .\target\release\talune.exe daemon status
 ```
+
+`sync-token` só existe no build com `--features legacy-desktop-session`.
 
 ## 7. Invariantes
 

@@ -110,6 +110,8 @@ Mitigação: override por ambiente, detecção de `invalid_client`, procedimento
 rotação documentado em `credentials.md`, nenhum log de client ID, nenhum
 secret embutido e decisão de distribuição separada. O modo legado por sessão do
 desktop continua com risco próprio (ADR 0002) e não é a saída para este risco.
+O leitor de IndexedDB e o comando `sync-token` ficam atrás da feature
+`legacy-desktop-session`, desligada por padrão; o release não os inclui.
 
 ## Consequências
 

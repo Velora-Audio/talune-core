@@ -23,6 +23,7 @@ enum Command {
     },
     Logout,
     Status,
+    #[cfg(feature = "legacy-desktop-session")]
     SyncToken,
     ImportToken {
         #[arg(long, default_value_t = 3600)]
@@ -272,6 +273,7 @@ async fn main() -> Result<()> {
             }
             println!("tokens removidos");
         }
+        #[cfg(feature = "legacy-desktop-session")]
         Command::SyncToken => {
             let tokens = talune_api::desktop_session::find_desktop_token()?;
             talune_api::store::save_tokens_with(store.as_ref(), &tokens)?;

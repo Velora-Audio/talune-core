@@ -7,6 +7,13 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Changed
+
+- `talune-api`/`talune-cli`: `desktop_session` e `sync-token` agora exigem a
+  feature `legacy-desktop-session`, desligada por padrão. O release não compila
+  o leitor de IndexedDB nem expõe o comando; o build de desenvolvimento liga com
+  `--features legacy-desktop-session`. `regex` passou a ser dependência opcional.
+
 ### Added
 
 - `talune-api`: login externo PKCE em duas etapas

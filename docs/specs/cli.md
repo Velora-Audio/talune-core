@@ -74,9 +74,11 @@ Requisitos: redirect URI registrado; `TIDAL_CLIENT_UNIQUE_KEY` configurado
 
 Remove o arquivo de tokens. Saída: `tokens removidos`.
 
-### `sync-token`
+### `sync-token` (feature `legacy-desktop-session`)
 
-Caminho legado (ADR 0002). Lê o IndexedDB do TIDAL desktop oficial
+Só existe no build com `--features legacy-desktop-session`; o build padrão e o
+release não trazem o comando nem o módulo. Caminho legado (ADR 0002). Lê o
+IndexedDB do TIDAL desktop oficial
 (`%APPDATA%\TIDAL\IndexedDB\...indexeddb.leveldb`), pega o JWT
 `INTERNAL`/`PARTNER` não expirado com `exp` mais distante e persiste. Sem
 refresh: repetir quando expirar (~4 h).

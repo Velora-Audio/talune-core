@@ -2,6 +2,7 @@ pub mod auth;
 pub mod catalog;
 pub mod config;
 pub mod credential;
+#[cfg(feature = "legacy-desktop-session")]
 pub mod desktop_session;
 pub mod manifest;
 pub mod quality;
