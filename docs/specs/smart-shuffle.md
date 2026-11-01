@@ -76,7 +76,13 @@ Enquanto o filtro não existe, o escopo usa todos os favoritos.
 - `talune shuffle <escopo> [id] --seed <n> --dry-run`.
 - Biblioteca = favoritos da conta autenticada.
 - Paginação de 100 em 100.
-- Ordem com `Queue::shuffle` (seed + Fisher-Yates + pivot).
+- Ordem com `queue::shuffle_tracks` (seed + Fisher-Yates + pivot), a mesma
+  rotina de `Queue::shuffle`.
+- O helper é público para o engine e para o protocolo v1.10:
+  `shuffle_tracks(tracks, seed, pivot)` devolve a lista ordenada, com pivot em
+  primeiro, sem repetir nem perder faixa.
+- Pivot ausente ou fora da lista usa a primeira faixa. Lista vazia devolve
+  lista vazia.
 - Sem SQLite local, sem offline, sem gênero, sem UI.
 
 ## 7. Pendências

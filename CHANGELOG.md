@@ -9,6 +9,11 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `talune-playback`: `queue::shuffle_tracks(tracks, seed, pivot)` público para
+  embaralhar uma lista com seed u32 e pivot. Reutiliza o `StdRng` seedado e o
+  Fisher-Yates de `Queue::shuffle`: pivot em primeiro, nenhuma faixa repetida
+  ou perdida, lista vazia devolve lista vazia. `Queue::shuffle` passa a usar a
+  mesma rotina. Spec em `docs/specs/smart-shuffle.md` §6.
 - `talune-api`: `Catalog::home` usa a home personalizada do TIDAL para sessão
   de usuário: `pages/for_you` com `deviceType=BROWSER` e fallback `DESKTOP`,
   fallback `pages/my_collection_my_mixes` quando o `for_you` falha ou vem

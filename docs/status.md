@@ -52,6 +52,10 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
 - Regressão de decode medida: FLAC 16/24 com hash PCM estável; AAC-LC com
   diferença máxima de 1 LSB.
 - WASAPI shared/exclusive, seleção de dispositivo, retry e bit-perfect.
+- `talune-playback`: `queue::shuffle_tracks(tracks, seed, pivot)` público para
+  embaralhar uma lista com seed u32 e pivot, com o mesmo `StdRng` e
+  Fisher-Yates de `Queue::shuffle`. Pivot fica em primeiro; pivot ausente ou
+  desconhecido usa a primeira faixa; lista vazia devolve lista vazia.
 - Player compartilhado em `talune-player`: fila, repeat, shuffle da cauda,
   autoplay por rádio, preload e eventos tipados.
 - `Source` pull-based (`DecodedSource`, `FileSource`, `StreamSource`) e fim por
