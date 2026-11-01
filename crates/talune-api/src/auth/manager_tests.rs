@@ -8,6 +8,7 @@ use crate::store::{now_secs, save_tokens_to, StoredTokens};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::broadcast;
+use url::Url;
 
 fn slow_device() -> String {
     DEVICE_BODY.replace("\"interval\":0", "\"interval\":30")
@@ -54,6 +55,173 @@ fn pending_event(challenge: &LoginChallenge) -> LoginEvent {
     LoginEvent::Pending {
         login_id: challenge.login_id.clone(),
     }
+}
+
+fn challenge_param(challenge: &LoginChallenge, key: &str) -> String {
+    Url::parse(&challenge.verification_uri)
+        .expect("url")
+        .query_pairs()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned())
+        .expect("param")
+}
+
+fn external_callback(challenge: &LoginChallenge) -> String {
+    format!(
+        "https://127.0.0.1:8788/callback?code=fixture-code&state={}",
+        challenge_param(challenge, "state")
+    )
+}
+
+#[tokio::test]
+async fn external_login_emits_pending_and_returns_the_pkce_url() {
+    let fixture = fixture(DEVICE_BODY, &[(200, TOKEN_BODY)]).await;
+    let manager = LoginManager::new(fixture.auth.clone());
+    let mut events = manager.subscribe();
+
+    let challenge = manager.login(LoginFlow::External).await.expect("login");
+
+    assert_eq!(challenge.flow, LoginFlow::External);
+    assert_eq!(challenge.user_code, None);
+    assert_eq!(challenge.interval, 0);
+    assert_eq!(challenge.expires_in, 300);
+    assert!(challenge
+        .verification_uri
+        .contains("code_challenge_method=S256"));
+    assert_eq!(manager.state(), LoginState::Pending);
+    assert_eq!(drain(&mut events), vec![pending_event(&challenge)]);
+    assert_eq!(fixture.server.count("/token"), 0);
+    assert_eq!(fixture.store.saves.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn complete_external_saves_once_and_emits_logged_in_once() {
+    let fixture = fixture(DEVICE_BODY, &[(200, TOKEN_BODY)]).await;
+    let manager = LoginManager::new(fixture.auth.clone());
+    let mut events = manager.subscribe();
+    let challenge = manager.login(LoginFlow::External).await.expect("login");
+
+    manager
+        .complete_external(&challenge.login_id, &external_callback(&challenge))
+        .await
+        .expect("complete");
+
+    assert_eq!(
+        drain(&mut events),
+        vec![pending_event(&challenge), LoginEvent::LoggedIn]
+    );
+    assert_eq!(manager.state(), LoginState::LoggedIn);
+    assert!(manager.status().pending.is_none());
+    assert_eq!(fixture.store.saves.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fixture.auth.snapshot().expect("session").access_token,
+        "fixture-access"
+    );
+
+    let error = manager
+        .complete_external(&challenge.login_id, &external_callback(&challenge))
+        .await
+        .expect_err("repetido");
+    assert_eq!(error.reason(), "internal");
+    assert!(drain(&mut events).is_empty());
+    assert_eq!(fixture.store.saves.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn complete_external_with_a_wrong_state_emits_failed() {
+    let fixture = fixture(DEVICE_BODY, &[(200, TOKEN_BODY)]).await;
+    let manager = LoginManager::new(fixture.auth.clone());
+    let mut events = manager.subscribe();
+    let challenge = manager.login(LoginFlow::External).await.expect("login");
+    let callback = format!(
+        "https://127.0.0.1:8788/callback?code=fixture-code&state={}",
+        "wrong"
+    );
+
+    let error = manager
+        .complete_external(&challenge.login_id, &callback)
+        .await
+        .expect_err("state");
+
+    assert_eq!(error.reason(), "internal");
+    assert_eq!(
+        drain(&mut events),
+        vec![
+            pending_event(&challenge),
+            LoginEvent::Failed {
+                login_id: challenge.login_id,
+                error: LoginError::Internal("state inválido".into()),
+            },
+        ]
+    );
+    assert_eq!(manager.state(), LoginState::LoggedOut);
+    assert_eq!(fixture.server.count("/token"), 0);
+    assert_eq!(fixture.store.saves.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn complete_external_with_an_unknown_login_id_keeps_the_pending() {
+    let fixture = fixture(DEVICE_BODY, &[(200, TOKEN_BODY)]).await;
+    let manager = LoginManager::new(fixture.auth.clone());
+    let mut events = manager.subscribe();
+    let challenge = manager.login(LoginFlow::External).await.expect("login");
+    drain(&mut events);
+
+    let error = manager
+        .complete_external("outro-login", &external_callback(&challenge))
+        .await
+        .expect_err("desconhecido");
+
+    assert_eq!(error.reason(), "internal");
+    assert!(drain(&mut events).is_empty());
+    assert_eq!(manager.state(), LoginState::Pending);
+    assert_eq!(fixture.server.count("/token"), 0);
+}
+
+#[tokio::test]
+async fn cancel_login_abandons_an_external_pending() {
+    let fixture = fixture(DEVICE_BODY, &[(200, TOKEN_BODY)]).await;
+    let manager = LoginManager::new(fixture.auth.clone());
+    let mut events = manager.subscribe();
+    let challenge = manager.login(LoginFlow::External).await.expect("login");
+    let login_id = challenge.login_id.clone();
+
+    manager.cancel_login().await;
+
+    assert_eq!(
+        drain(&mut events),
+        vec![
+            pending_event(&challenge),
+            LoginEvent::Failed {
+                login_id: challenge.login_id,
+                error: LoginError::Cancelled,
+            },
+        ]
+    );
+    assert_eq!(manager.state(), LoginState::LoggedOut);
+    let callback = "https://127.0.0.1:8788/callback?code=fixture-code&state=x";
+    let error = manager
+        .complete_external(&login_id, callback)
+        .await
+        .expect_err("cancelado");
+    assert_eq!(error.reason(), "internal");
+    assert_eq!(fixture.server.count("/token"), 0);
+}
+
+#[tokio::test]
+async fn logout_cancels_an_external_pending() {
+    let fixture = fixture(DEVICE_BODY, &[(200, TOKEN_BODY)]).await;
+    let manager = LoginManager::new(fixture.auth.clone());
+    let mut events = manager.subscribe();
+    manager.login(LoginFlow::External).await.expect("login");
+    drain(&mut events);
+
+    manager.logout().await.expect("logout");
+
+    assert_eq!(drain(&mut events), vec![LoginEvent::LoggedOut]);
+    assert_eq!(manager.state(), LoginState::LoggedOut);
+    assert!(manager.status().pending.is_none());
+    assert_eq!(fixture.server.count("/token"), 0);
 }
 
 #[tokio::test]

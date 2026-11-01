@@ -30,6 +30,9 @@ const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 mod device;
 #[cfg(test)]
 mod device_tests;
+mod external;
+#[cfg(test)]
+mod external_tests;
 mod manager;
 #[cfg(test)]
 mod manager_tests;
@@ -37,6 +40,7 @@ mod manager_tests;
 mod test_support;
 
 pub use device::{DeviceLogin, LoginCancel, LoginChallenge, LoginError, LoginFlow};
+pub use external::ExternalLogin;
 pub use manager::{LoginEvent, LoginManager, LoginState, LoginStatus};
 
 pub trait TokenSource: Send + Sync {
@@ -385,69 +389,16 @@ impl Auth {
     }
 
     pub async fn login_external(&self, redirect: &str) -> Result<StoredTokens> {
-        let verifier = random_string(64);
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let state = random_string(24);
-
-        let mut authorize = Url::parse(&self.endpoints.auth)?;
-        {
-            let mut q = authorize.query_pairs_mut();
-            q.append_pair("response_type", "code");
-            q.append_pair("client_id", &self.config.client_id);
-            q.append_pair("redirect_uri", redirect);
-            q.append_pair("code_challenge_method", "S256");
-            q.append_pair("code_challenge", &challenge);
-            q.append_pair("state", &state);
-            if !self.config.scopes.is_empty() {
-                q.append_pair("scope", &self.config.scopes);
-            }
-        }
-
+        let login = self.start_external_login(redirect).await?;
         println!("Abra a URL, autorize e cole aqui a URL final do navegador:");
-        println!("{authorize}");
-        let _ = webbrowser::open(authorize.as_str());
+        println!("{}", login.challenge().verification_uri);
+        let _ = webbrowser::open(&login.challenge().verification_uri);
 
         let mut line = String::new();
         std::io::stdin()
             .read_line(&mut line)
             .context("ler URL de retorno")?;
-        self.finish_external_login(redirect, &verifier, &state, line.trim())
-            .await
-    }
-
-    async fn finish_external_login(
-        &self,
-        redirect: &str,
-        verifier: &str,
-        expected_state: &str,
-        callback_url: &str,
-    ) -> Result<StoredTokens> {
-        let line = callback_url.trim();
-        if line.is_empty() {
-            return Err(anyhow!("URL de retorno vazia"));
-        }
-        let callback = Url::parse(line).context("URL de retorno inválida")?;
-        let mut code = None;
-        let mut returned_state = None;
-        let mut error = None;
-        for (key, value) in callback.query_pairs() {
-            match key.as_ref() {
-                "code" => code = Some(value.to_string()),
-                "state" => returned_state = Some(value.to_string()),
-                "error" => error = Some(value.to_string()),
-                _ => {}
-            }
-        }
-        if let Some(error) = error {
-            return Err(anyhow!("autorização recusada: {error}"));
-        }
-        if returned_state.as_deref() != Some(expected_state) {
-            return Err(anyhow!("state inválido"));
-        }
-        let code = code.ok_or_else(|| anyhow!("URL sem code"))?;
-        let tokens = self
-            .exchange_code_with(code.as_str(), verifier, redirect)
-            .await?;
+        let tokens = login.finish(line.trim()).await?;
         self.accept_tokens(tokens)
     }
 
@@ -762,16 +713,20 @@ mod tests {
         let store = Arc::new(MemoryStore::new());
         let path = TempPath::new("login");
         let auth = auth(&store, &base, &path);
-
-        let tokens = auth
-            .finish_external_login(
-                "http://127.0.0.1:8788/callback",
-                "verifier",
-                "state",
-                "http://localhost/callback?code=code&state=state",
-            )
+        let login = auth
+            .start_external_login("http://127.0.0.1:8788/callback")
             .await
-            .expect("login");
+            .expect("start");
+        let state = Url::parse(&login.challenge().verification_uri)
+            .expect("url")
+            .query_pairs()
+            .find(|(key, _)| key == "state")
+            .map(|(_, value)| value.into_owned())
+            .expect("state");
+        let callback = format!("http://localhost/callback?code=code&state={state}");
+
+        let tokens = login.finish(&callback).await.expect("login");
+        let tokens = auth.accept_tokens(tokens).expect("session");
 
         assert_eq!(tokens.access_token, "new-access");
         assert_eq!(tokens.refresh_token.as_deref(), Some("new-refresh"));
@@ -789,14 +744,13 @@ mod tests {
         let store = Arc::new(MemoryStore::new());
         let path = TempPath::new("state");
         let auth = auth(&store, &base, &path);
+        let login = auth
+            .start_external_login("http://127.0.0.1:8788/callback")
+            .await
+            .expect("start");
 
-        let error = auth
-            .finish_external_login(
-                "http://127.0.0.1:8788/callback",
-                "verifier",
-                "expected",
-                "http://localhost/callback?code=code&state=wrong",
-            )
+        let error = login
+            .finish("http://localhost/callback?code=code&state=wrong")
             .await
             .expect_err("state mismatch");
 

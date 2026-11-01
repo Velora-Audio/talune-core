@@ -1,4 +1,5 @@
 use super::device::{DeviceLogin, LoginCancel, LoginChallenge, LoginError, LoginFlow};
+use super::external::ExternalLogin;
 use super::Auth;
 use crate::store::StoredTokens;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -32,6 +33,7 @@ struct Pending {
     challenge: LoginChallenge,
     cancel: LoginCancel,
     deadline: Instant,
+    external: Option<ExternalLogin>,
 }
 
 struct Shared {
@@ -105,7 +107,43 @@ impl LoginManager {
         }
         match flow {
             LoginFlow::Device => self.start_device().await,
+            LoginFlow::External => self.start_external().await,
         }
+    }
+
+    pub async fn complete_external(
+        &self,
+        login_id: &str,
+        callback_url: &str,
+    ) -> Result<(), LoginError> {
+        let _gate = self.inner.gate.lock().await;
+        let external = {
+            let mut shared = self.inner.lock();
+            let Some(pending) = shared.pending.as_mut() else {
+                return Err(LoginError::Internal("login pendente não encontrado".into()));
+            };
+            if pending.challenge.login_id != login_id {
+                return Err(LoginError::Internal("login pendente não encontrado".into()));
+            }
+            if pending.deadline <= Instant::now() {
+                let expired = shared.pending.take();
+                drop(shared);
+                if let Some(expired) = expired {
+                    self.inner.emit(LoginEvent::Failed {
+                        login_id: expired.challenge.login_id,
+                        error: LoginError::Expired,
+                    });
+                }
+                return Err(LoginError::Expired);
+            }
+            pending
+                .external
+                .take()
+                .ok_or_else(|| LoginError::Internal("login pendente não é external".into()))?
+        };
+        let result = external.finish(callback_url).await;
+        self.inner.finish(login_id.to_owned(), result.clone());
+        result.map(|_| ())
     }
 
     pub async fn cancel_login(&self) {
@@ -169,6 +207,7 @@ impl LoginManager {
                 challenge: challenge.clone(),
                 cancel: cancel.clone(),
                 deadline: login.deadline(),
+                external: None,
             });
             self.inner.emit(LoginEvent::Pending {
                 login_id: challenge.login_id.clone(),
@@ -176,6 +215,32 @@ impl LoginManager {
         }
         let inner = self.inner.clone();
         tokio::spawn(async move { inner.run(login, cancel).await });
+        Ok(challenge)
+    }
+
+    async fn start_external(&self) -> Result<LoginChallenge, LoginError> {
+        let redirect = self.inner.auth.config().redirect_uri.clone();
+        let login = self.inner.auth.start_external_login(&redirect).await?;
+        let challenge = login.challenge().clone();
+        {
+            let mut shared = self.inner.lock();
+            if let Some(stale) = shared.pending.take() {
+                stale.cancel.cancel();
+                self.inner.emit(LoginEvent::Failed {
+                    login_id: stale.challenge.login_id,
+                    error: LoginError::Expired,
+                });
+            }
+            shared.pending = Some(Pending {
+                challenge: challenge.clone(),
+                cancel: LoginCancel::new(),
+                deadline: login.deadline(),
+                external: Some(login),
+            });
+            self.inner.emit(LoginEvent::Pending {
+                login_id: challenge.login_id.clone(),
+            });
+        }
         Ok(challenge)
     }
 }

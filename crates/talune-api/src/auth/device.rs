@@ -45,18 +45,21 @@ struct DeviceAuthorization {
 #[non_exhaustive]
 pub enum LoginFlow {
     Device,
+    External,
 }
 
 impl LoginFlow {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Device => "device",
+            Self::External => "external",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "device" => Some(Self::Device),
+            "external" => Some(Self::External),
             _ => None,
         }
     }

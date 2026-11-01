@@ -229,5 +229,7 @@ async fn login_device_wraps_both_steps() {
 fn flow_round_trips_and_rejects_unknown_values() {
     assert_eq!(LoginFlow::parse("device"), Some(LoginFlow::Device));
     assert_eq!(LoginFlow::Device.as_str(), "device");
-    assert_eq!(LoginFlow::parse("external"), None);
+    assert_eq!(LoginFlow::parse("external"), Some(LoginFlow::External));
+    assert_eq!(LoginFlow::External.as_str(), "external");
+    assert_eq!(LoginFlow::parse("carrier_pigeon"), None);
 }
