@@ -66,7 +66,11 @@ Não afirmar que existe:
 - Atmos, DRM, Widevine, PlayReady ou FairPlay.
 - Trim de AAC no streaming DASH contínuo.
 - Playlist local própria.
-- Detalhe de mix no catálogo: o item sai como `playlist` com `subtype=mix`, mas `catalog.playlist` ainda consulta `playlists/{id}`; falta a rota que usa `pages/mix?mixId=...`.
+- Detalhe de mix no catálogo: o core resolve o item (`playlist` com
+  `subtype=mix`) por `pages/mix?mixId=...` com fallback `playlists/{id}`
+  ([home personalizada](specs/2026-11-01-home-personalized.md) §8); capa da
+  home segue placeholder com prefetch planejado
+  ([mix-covers](specs/2026-11-01-mix-covers.md)); engine expõe, app desenha.
 
 ## 4. Migração
 

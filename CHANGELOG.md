@@ -9,6 +9,16 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- Planejado (sem implementação): capas de mix na home com prefetch e cache
+  de 300 s, sem URL assinada no fio. Spec em
+  `docs/specs/2026-11-01-mix-covers.md`.
+- Planejado (sem implementação): persistência da fila entre reinícios
+  (payload `v:1` com posição, seed, ordem original e repeat; restore
+  pausado, sem autoplay). Spec em
+  `docs/specs/2026-11-01-queue-persistence.md`.
+- Planejado (sem implementação): tabela `playlist_tracks` (SQLite v4, só
+  leitura) para filtros offline e detalhe de playlist; edições fora.
+  Spec em `docs/specs/2026-11-01-playlist-tracks.md`.
 - `talune-playback`: `queue::shuffle_tracks(tracks, seed, pivot)` público para
   embaralhar uma lista com seed u32 e pivot. Reutiliza o `StdRng` seedado e o
   Fisher-Yates de `Queue::shuffle`: pivot em primeiro, nenhuma faixa repetida
