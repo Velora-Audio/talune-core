@@ -11,6 +11,7 @@ pub mod queue;
 pub mod resolver;
 pub mod stream;
 
+pub use queue::{shuffle_tracks, Queue};
 pub use stream::decode::{decode_reader, PcmDecoder};
 pub use talune_player::Decoded;
 
