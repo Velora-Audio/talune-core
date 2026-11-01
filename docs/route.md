@@ -9,6 +9,8 @@ o código vence: corrija o documento antes de continuar.
 
 - Core portátil compilando em Windows e Linux (CI).
 - Migração para multi-repo iniciada; nenhuma UI existe.
+- Transporte decidido: contrato único e core único; Windows/Linux por IPC,
+  macOS/iOS/Android por FFI in-process ([ADR 0016](adr/0016-transport-per-platform.md)).
 - Player compartilhado em `talune-player`, sobre traits de saída sem device.
 - Engine Windows, WASAPI, controller e daemon já vivem em `talune-windows`;
   CoreAudio vive em `talune-apple`.
@@ -50,13 +52,15 @@ o código vence: corrija o documento antes de continuar.
 | `taluned-win` named pipe + JSON Lines | `talune-windows/engine` | feito |
 | Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; home de usuário usa `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`; engine/app pendentes ([spec](specs/2026-10-31-catalog-guest.md), [home personalizada](specs/2026-11-01-home-personalized.md)) |
 | Contrato de mensagens | `talune-protocol` | v1.8 no protocolo; core consome 0.6.0 |
+| Ponte FFI de auth/catálogo | `docs/specs/2026-11-01-ffi-runtime-auth.md` | spec escrita; `talune-ffi` não existe |
 
 ## 3. Não implementado
 
 Não afirmar que existe:
 
 - UI Windows, macOS, Android, iOS ou TV.
-- Superfície FFI (`talune-ffi`).
+- Superfície FFI (`talune-ffi`); a spec está em
+  `specs/2026-11-01-ffi-runtime-auth.md`, sem código.
 - Sinks Apple/Android nos repos de plataforma.
 - Streaming BTS por `Range` (DASH FLAC já existe).
 - Alertas, notificações e novidades personalizadas.
@@ -83,14 +87,18 @@ Windows e CoreAudio já saíram do core:
 | `player.rs` | core | `talune-windows/engine` |
 | `mac.rs` | core | `talune-apple/native` |
 
-Pendente: criar `talune-ffi`, mover o transporte Unix/macOS e validar
+Pendente: implementar `talune-ffi` conforme a spec de runtime/auth e validar
 `StreamMode::Streaming` no WASAPI exclusive (shared validado em 2026-10-30).
+Linux tem contrato IPC, mas não tem engine nem app no workspace.
 
 ## 5. Próximos passos
 
-1. Engine rotear `catalog.*` e anunciar `catalog.browse`/`catalog.guest`; app desenhar home deslogada sobre a spec de catálogo.
-2. Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
-3. Criar `talune-ffi` e gerar bindings Swift e Kotlin.
+1. Implementar `talune-ffi` e os bindings Swift/Kotlin conforme
+   [spec](specs/2026-11-01-ffi-runtime-auth.md); desbloqueia Apple e Android.
+2. Integrar a branch `feat/catalog-home` do engine Windows à linha principal e
+   validar `auth.*`/`auth.changed`/`catalog.*` contra o core; app desenha a home
+   deslogada e o login real.
+3. Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
 4. Validar `StreamMode::Streaming` no `talune-windows/engine` em exclusive/DAC
    (shared validado em 2026-10-30; default continua `Buffered`).
 5. Primeira tela Windows sobre `taluned-win`.
@@ -133,6 +141,8 @@ cargo build --release -p talune-cli
 - Core não conhece UI nem device.
 - Player fala com a saída só pelos traits `Output` e `OutputFactory`.
 - Cliente usa só `talune-protocol`; nunca tipo interno.
+- Transporte não altera contrato: IPC em Windows/Linux, FFI em macOS/iOS/Android
+  ([ADR 0016](adr/0016-transport-per-platform.md)).
 
 ## 8. Mapa do repositório
 
@@ -142,6 +152,7 @@ crates/talune-playback  decode, DASH, streaming por segmento, fila e cache
 crates/talune-library   SQLite, sync, filtros, labels, histórico, fila
 crates/talune-player    player compartilhado: fila, preload, gapless, recuperação
 crates/talune-cli       binário talune
+crates/talune-ffi       ponte UniFFI (planejada; spec 2026-11-01)
 docs/specs              specs vivas
 docs/specs/tidal        operações da API TIDAL
 docs/adr                decisões

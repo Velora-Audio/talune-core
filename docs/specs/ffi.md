@@ -2,41 +2,68 @@
 
 ## 1. Papel
 
-Superfície do núcleo para apps Apple e Android. Windows não usa FFI: usa o
-engine com named pipe.
+Superfície do núcleo para apps Apple e Android. Windows e Linux não usam FFI:
+usam o engine com IPC. A decisão está na
+[ADR 0016](../adr/0016-transport-per-platform.md); a spec normativa da ponte é
+[2026-11-01-ffi-runtime-auth.md](2026-11-01-ffi-runtime-auth.md).
 
 ```
 talune-core
    └── talune-ffi (UniFFI)
-          ├── Swift
-          └── Kotlin
+          ├── Swift  (macOS e iOS)
+          └── Kotlin (Android e TV)
 ```
+
+O crate `talune-ffi` ainda não existe. Esta página resume o contrato; assinatura,
+campos, erros e ciclo de vida ficam na spec normativa.
 
 ## 2. API
 
-Pequena e estável:
+Superfície pequena e estável:
 
-- `init(Config)` devolve `RuntimeInfo`.
-- Comandos de auth, catálogo, biblioteca, fila e letras.
-- `resolve(track, quality)` devolve `PlaybackTicket` opaco.
-- Eventos por callback.
-- Erro tipado com código string.
+- `init(config, secret_store, data_dir, cache_dir, locale) -> RuntimeInfo`;
+- auth: `auth_login(flow)`, `auth_status()`, `auth_logout()`;
+- evento `auth_changed` por callback;
+- catálogo: `catalog_home`, `catalog_artist`, `catalog_album`,
+  `catalog_playlist`, `catalog_more`, com os mesmos campos do protocolo v1.6;
+- erros tipados com código estável;
+- playback, biblioteca, fila e letras em specs próprias; não anunciar antes de
+  existir.
 
-## 3. Config
+## 3. Auth e catálogo
+
+- O core faz o polling do device flow (`LoginManager`); a UI nunca faz polling.
+- `auth_login` devolve o desafio e é idempotente com pendente vivo.
+- `auth_changed` mapeia `Pending`, `LoggedIn`, `LoggedOut` e `Failed` uma vez
+  por transição.
+- `auth_logout` cancela o pendente, limpa o cofre e é idempotente.
+- `catalog.*` usa sessão de usuário e, sem sessão, `client_credentials` em
+  memória quando há `client_secret`; `catalog.guest` só é anunciada nesse caso.
+- Token, refresh, JWT, `device_code` e URL assinada nunca cruzam a FFI.
+
+Detalhes de campo, erro, concorrência e compatibilidade:
+[spec](2026-11-01-ffi-runtime-auth.md).
+
+## 4. Config
 
 Recebida da plataforma:
 
 - `data_dir`;
 - `cache_dir`;
-- `SecretStore` (Keychain, Keystore ou DPAPI);
-- locale.
+- `SecretStore` (Keychain ou Keystore; DPAPI só se houver FFI no Windows);
+- locale;
+- `Config` do core (`client_id`, `client_secret`, `redirect_uri`, `scopes`,
+  `country`, `client_unique_key`).
 
 `Auth::new(config, store)` usa o `SecretStore` recebido no init. O core não
 escolhe cofre, não usa `default_store` no app e não grava token em arquivo. O
 access token fica na sessão em memória do core; a UI recebe apenas estado de
 login, tier e expiração. Refresh e metadados ficam no cofre.
 
-## 4. Ticket
+`tier` e `expires_at` são opcionais no protocolo e hoje vêm nulos: o core não os
+expõe pelo `LoginManager`. Não derivar de `scope`.
+
+## 5. Ticket
 
 - Opaco para a UI.
 - Resolvido pelo adapter no serviço de mídia.
@@ -44,21 +71,27 @@ login, tier e expiração. Refresh e metadados ficam no cofre.
 - iOS: AVPlayer.
 - Android: Media3 no `MediaSessionService`.
 
-## 5. Async e eventos
+O ticket não faz parte desta fatia da FFI; entra em spec própria junto com
+playback.
+
+## 6. Async e eventos
 
 - Runtime do core, não da UI.
 - Callback converte para `AsyncStream` no Swift e `Flow` no Kotlin.
-- Cancelamento propaga para o core.
+- `auth_changed` não reenvia o passado; o app lê `auth_status` ao iniciar e ao
+  voltar do background.
+- Cancelamento explícito é `auth_logout` ou `shutdown`; fechar a tela é
+  cancelamento local, sem parar o polling do core.
 - Nenhum evento carrega URL assinada.
 
-## 6. Compatibilidade
+## 7. Compatibilidade
 
-- Bindings e biblioteca precisam da mesma versão.
+- Bindings e biblioteca precisam da mesma versão e do mesmo `ffi_abi`.
 - Bump de core exige regerar bindings e rebuildar o app.
 - Não existe hot swap em mobile.
-- Protocolo `major.minor` é negociado no init.
+- Protocolo `major.minor` é negociado no init; a FFI desta spec consome v1.6.
 
-## 7. Build
+## 8. Build
 
 | Alvo | Saída |
 | --- | --- |
@@ -67,3 +100,10 @@ login, tier e expiração. Refresh e metadados ficam no cofre.
 | Android | `.so` por ABI + bindings Kotlin |
 
 CI publica artefato por tag com checksum.
+
+## 9. Estado
+
+`talune-ffi` não está no workspace. O core já tem `LoginManager` e `Catalog`;
+Apple e Android continuam bloqueados até o crate, os bindings e o serviço FFI
+existirem. Windows segue no IPC; o engine serve `auth.*` e `catalog.*` na branch
+`feat/catalog-home`, ainda não integrada à linha principal.

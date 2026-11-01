@@ -100,6 +100,7 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
 - CLI `talune` como cliente de desenvolvimento.
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
+<<<<<<< HEAD
 - Core portátil consome `talune-protocol` v1.9 (0.7.0) por path; busca aceita
   escopo catálogo/biblioteca, tipos, ordenação e filtros. O player emite
   `playback.state` com `position_ms` e `duration_ms` e implementa `previous`.
@@ -116,6 +117,11 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
   URL assinada. Playlist usa `uuid`/`squareImage`. Medido em 2026-11-01: 4
   seções personalizadas + 3 de `pages/home`. Spec em
   [specs/2026-11-01-home-personalized.md](specs/2026-11-01-home-personalized.md).
+- Contrato único, transporte por plataforma: Windows/Linux por IPC e
+  macOS/iOS/Android por FFI in-process ([ADR 0016](adr/0016-transport-per-platform.md)).
+- Spec normativa da ponte FFI de runtime, auth e catálogo em
+  [specs/2026-11-01-ffi-runtime-auth.md](specs/2026-11-01-ffi-runtime-auth.md);
+  `talune-ffi` ainda não existe.
 - Contrato `talune-protocol` v1.4 (aditivo) integrado e publicado em
   `origin/main` em 2026-10-31; tag pendente de review.
 
@@ -141,11 +147,18 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
 - **Plataforma**: CoreAudio validado em macOS; WASAPI shared validado com
   `StreamMode::Streaming`, exclusive ainda pendente. Sinks Android/Linux não
   existem.
+- **FFI**: `talune-ffi` não existe; Apple e Android não têm como consumir auth
+  ou catálogo do core. Linux tem só o contrato IPC, sem engine.
 - **UI**: nenhuma tela.
 
 ## Pendências
 
-- Expor `talune-ffi`.
+- Implementar `talune-ffi` e bindings Swift/Kotlin conforme
+  [spec](specs/2026-11-01-ffi-runtime-auth.md); Apple e Android estão bloqueados
+  até lá.
+- Integrar a branch `feat/catalog-home` do engine Windows à linha principal;
+  ela já serve `auth.login`/`auth.status`/`auth.logout`, `auth.changed` e
+  `catalog.*`. Depois, ligar o app à home e ao login reais.
 - Fixtures de conformidade no CI.
 - Aplicar trim de AAC no streaming DASH contínuo.
 - Cache com expiração por idade e criptografia; versionar procedência para
