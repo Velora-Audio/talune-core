@@ -22,6 +22,12 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Changed
 
+- `talune-playback`: `TidalResolver` ganha `with_fallback_sink`. Quando a
+  abertura do `Streaming` falha por manifesto não-DASH, transporte ou decode,
+  a mesma qualidade é reaberta em `Buffered` e o sink recebe
+  `StreamFallback` (`unsupported|transport|decode`). Erros terminais (DRM,
+  criptografia, credencial, tier, rate limit, cancelamento) não caem.
+
 - `talune-protocol` sobe para v1.8 (0.6.0).
 
 - `talune-api`/`talune-cli`: `desktop_session` e `sync-token` agora exigem a

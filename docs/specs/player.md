@@ -60,7 +60,9 @@ app/engine ── Player (handle) ── canal de comandos ── thread do play
 
 Implementação TIDAL: `talune_playback::resolver::TidalResolver`, com
 `prepare`, `decode_cached`, `track_radio` (limite 20), `with_mode`
-(`Buffered`/`Streaming`) e `with_ceiling`. O flag legado continua no resolver.
+(`Buffered`/`Streaming`), `with_ceiling` e `with_fallback_sink`. O sink recebe
+`StreamFallback` (`unsupported|transport|decode`) quando a abertura do
+`Streaming` cai para `Buffered`. O flag legado continua no resolver.
 
 ## 3. Comandos
 

@@ -18,7 +18,7 @@ O motor é síncrono e tem três peças:
 | --- | --- | --- |
 | `prepare` | playbackinfo + download + decifrar + cache FLAC | Windows/macOS/Linux |
 | `decode` | Symphonia 0.6.1 → PCM LE empacotado (S16/S32), ver [decoding](decoding.md) | todas as plataformas |
-| `StreamSource` | DASH FLAC por segmento: fetch em série + decode em thread + ring PCM 3 s | core, opt-in `Streaming` |
+| `StreamSource` | DASH FLAC por segmento: fetch em série + decode em thread + ring PCM 3 s | core; `Streaming` é o padrão da engine Windows desde 2026-11-01 |
 | `Output` (Windows) | WASAPI shared/exclusive + fallback | `talune-windows/engine` |
 | `Output` (macOS) | CoreAudio com hog mode | `talune-apple/native`, shared validado |
 | `talune-player` | fila, preload, gapless, recuperação sobre traits de saída | core, sem device |
@@ -28,7 +28,7 @@ engine de plataforma.
 
 ## 3. Pipeline atual
 
-Modo `Buffered` (default):
+Modo `Buffered` (ainda o default do `TidalResolver`):
 
 ```
 playbackinfo → BTS/DASH → download completo → cache FLAC/M4A
@@ -36,7 +36,7 @@ playbackinfo → BTS/DASH → download completo → cache FLAC/M4A
   → Output WASAPI/CoreAudio
 ```
 
-Modo `Streaming` (opt-in):
+Modo `Streaming` (padrão na engine Windows):
 
 ```
 playbackinfo → manifest DASH FLAC
@@ -44,6 +44,11 @@ playbackinfo → manifest DASH FLAC
   → fetch em série + decode em thread → ring PCM 3 s → player puxa PCM
   → write-through do init + segmentos em .part
 ```
+
+Falha de abertura no `Streaming` (manifesto BTS/não-DASH, transporte ou
+decode) cai para o pipeline `Buffered` na mesma qualidade e notifica
+`StreamFallback`. DRM, criptografia, credencial, tier, rate limit e
+cancelamento não fazem fallback.
 
 Modelo de escrita: por faixa inteira, com chunks por `get_available_space_in_frames`,
 sincronizado por evento de buffer (`wait_for_event`, timeout 1000 ms).
