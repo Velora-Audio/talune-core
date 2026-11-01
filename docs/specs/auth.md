@@ -40,18 +40,32 @@ como diagnóstico opt-in, fora do caminho distribuído.
 
 ### 2.2 PKCE com redirect externo e colagem
 
-`Auth::login_external(redirect)` é o caminho de clientes mobile cujo redirect
-está registrado em domínio da TIDAL:
+Implementado em `auth/external.rs` e dividido em iniciar/concluir:
 
-1. Gera `code_verifier`, `code_challenge` S256 e `state`.
-2. Abre o authorize no navegador do sistema.
-3. O usuário cola a URL final (`...?code=...&state=...`).
-4. Valida `state` e `error`, extrai `code` e troca com o mesmo `redirect_uri` e
-   o `code_verifier`.
-5. Persiste e mantém a sessão como no fluxo 2.1.
+- `Auth::start_external_login(redirect)` gera `code_verifier` (64 chars),
+  `code_challenge` S256, `state` e a URL de autorização; devolve `ExternalLogin`
+  com `LoginChallenge` (`flow: external`, sem `user_code`, `interval: 0`,
+  `expires_in: 300`). Não chama a rede, não imprime e não abre navegador.
+- `ExternalLogin::finish(callback_url)` valida prazo, `state` e `error`, extrai
+  o `code` e troca em `/v1/oauth2/token` com o mesmo `redirect_uri` e o
+  `code_verifier`. Não grava; devolve `StoredTokens` para o chamador.
+- `Auth::login_external(redirect)` segue como invólucro do CLI: inicia, imprime
+  a URL, abre o navegador, lê a URL colada e grava pelo `SecretStore` injetado.
+- `LoginManager::login(External)` guarda o pendente com o `ExternalLogin` e
+  emite `Pending`. `LoginManager::complete_external(login_id, callback_url)`
+  valida o `login_id`, conclui a troca, grava pelo `SecretStore`, atualiza a
+  sessão e emite `LoggedIn` uma vez. Não há polling.
+- Erros mapeiam para `LoginError`: `state` divergente e URL sem `code` viram
+  `Internal` sem chamada de rede; `error=access_denied` vira `Denied`;
+  `error=...expired...` ou `invalid_grant` viram `Expired`; 429/5xx/transporte
+  viram `Network`; o resto vira `Internal` sem vazar corpo.
+- O `code` é de uso único: o segundo `complete_external` com o mesmo
+  `login_id` falha e não emite outro `LoggedIn`. A URL de callback não é
+  logada nem persistida.
 
-É o caminho padrão do CLI quando o redirect não é loopback. Nenhum WebView
-embutido é usado.
+É o caminho padrão do app Windows e do CLI quando o redirect não é loopback.
+Nenhum WebView embutido é usado. O protocolo v1.7 expõe esse fluxo em
+`auth.login { flow: "external" }` + `auth.complete`.
 
 ### 2.3 Device code em duas etapas e gerenciador de login
 
@@ -85,10 +99,9 @@ injetado e chega ao gerenciador por gancho síncrono, sem exigir runtime na
 construção. Nenhum caminho de `Auth` grava fora do `SecretStore` injetado em
 `Auth::new`.
 
-Limite (C-01, em aberto): até prova real com credencial, device é catálogo/TV;
-`external` (PKCE) é o candidato a login de playback. O protocolo v1.5 trata
-device como login universal; o core ainda não implementa `external` nem muda o
-protocolo.
+Limite (C-01, resolvido): device fica em catálogo/TV; `external` (PKCE) é o
+login de playback no app Windows e no CLI. O protocolo v1.7 separa
+`auth.login { flow: "external" }` de `auth.complete`. Device continua no wire.
 
 ### 2.4 Refresh
 
@@ -263,6 +276,11 @@ documentado, logado ou usado como segredo.
 `crates/talune-api` cobre:
 
 - login externo com state válido e state errado;
+- iniciar/concluir external com mock HTTP: URL PKCE, troca com `code_verifier`,
+  URL vazia, URL sem `code`, `access_denied`, `invalid_grant`, 5xx e corpo
+  ilegível sem vazamento;
+- `LoginManager` external: idempotência do pendente, evento único, conclusão
+  repetida, `login_id` desconhecido, state errado, cancelamento e logout;
 - persistência de refresh sem access;
 - refresh single-flight com oito chamadas concorrentes;
 - `valid_tokens` após reinício com oito chamadas concorrentes;

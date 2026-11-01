@@ -1,6 +1,6 @@
 # Status
 
-Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
+Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
 
 ## Feito
 
@@ -23,6 +23,14 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
   `Auth` opera sem sessão e refresh rejeitado (`invalid_grant`) derruba a sessão
   via gancho síncrono; `Auth::login_device` segue como invólucro para o CLI
   (`talune login --device` preserva saída e abertura de navegador).
+- Login externo PKCE em duas etapas (protocolo v1.7):
+  `Auth::start_external_login` gera verifier, challenge S256, state e URL sem
+  rede; `ExternalLogin::finish` valida state/error e troca o code sem gravar;
+  `LoginManager::login(External)` guarda o pendente e `complete_external`
+  grava pelo `SecretStore` e emite `LoggedIn` uma vez; `login_external` segue
+  como invólucro do CLI. Erros tipados para state inválido, URL sem code,
+  `access_denied`, `invalid_grant`, 429/5xx e corpo ilegível. Spec em
+  `docs/specs/auth.md` seção 2.2.
 - Refresh single-flight entre clones; `Auth` implementa `TokenSource`.
 - Cliente v1 e v2: search, track, album, playbackinfo e manifests.
 - `TokenSource` no `V1Client`: token em estado compartilhado entre clones e um
@@ -65,9 +73,9 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 205 testes no core, incluindo 82 em `talune-api` (auth, cofre, refresh
-  single-flight, 429, catálogo v1.6 sem rede), 27 de integração do player com saída e resolver falsos
-  e 14 de streaming/reader/ring.
+- 140 testes em `talune-api` (auth, cofre, refresh single-flight, 429,
+  catálogo v1.6 sem rede), 27 de integração do player com saída e resolver
+  falsos e 14 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
   `taluned-win`.
 - Biblioteca SQLite com favoritos, downloads, labels e fila.
@@ -76,7 +84,7 @@ Data: 2026-10-31. Fase: core portátil com player compartilhado e streaming DASH
 - CLI `talune` como cliente de desenvolvimento.
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
-- Core consome `talune-protocol` v1.6 (0.4.0) por path; `StatusSnapshot.seq`
+- Core consome `talune-protocol` v1.7 (0.5.0) por path; `StatusSnapshot.seq`
   opcional é preservado e o player segue emitindo eventos sem sequência local.
 - Catálogo v1.6 no core: `catalog.home` real via `pages/home` (v1 200, 3 seções em 2026-10-31); `artist`/`album`/`playlist`/`more`, `guest_available()`, cursor opaco e CLI `catalog-home`. Detalhes em [specs/2026-10-31-catalog-guest.md](specs/2026-10-31-catalog-guest.md). Engine/app pendentes.
 - Contrato `talune-protocol` v1.4 (aditivo) integrado e publicado em

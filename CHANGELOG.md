@@ -9,6 +9,14 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `talune-api`: login externo PKCE em duas etapas
+  (`Auth::start_external_login` + `ExternalLogin::finish`) e
+  `LoginFlow::External` no `LoginManager`, com `complete_external(login_id,
+  callback_url)` que valida `state`, troca o `code` pelo `SecretStore`
+  injetado, atualiza a sessão e emite `LoggedIn` uma vez. `Auth::login_external`
+  continua como invólucro do CLI. Erros tipados para state inválido, URL vazia
+  ou sem `code`, `access_denied`, `invalid_grant`, 429/5xx e corpo ilegível; a
+  URL de callback não é logada nem persistida. Spec em `docs/specs/auth.md`.
 - Catálogo v1.6 no core (`talune-api/src/catalog.rs`): `catalog.home`, `catalog.artist`, `catalog.album`, `catalog.playlist` e `catalog.more` com tipos do protocolo, sessão primeiro e `client_credentials` em memória só com `client_secret`, `guest_available()`, mapeamento v1/v2, dedupe, álbuns do mais novo para o mais antigo, `image_id` opaco + `ImageTemplate`, cursor opaco, erros `unauthorized`/`not_found`/`rate_limited`/`internal`, teto de 8 s e CLI `talune catalog-home`. Home real via `pages/home` (v1 200); v2 `HOME_FREE`/`HOME_STATIC` documentado como fallback (200 sem itens inline). Spec em `docs/specs/2026-10-31-catalog-guest.md`.
 - `talune-api`: device login em duas etapas (`Auth::start_device_login` +
   `DeviceLogin::complete` cancelável por `LoginCancel`) e `LoginManager`

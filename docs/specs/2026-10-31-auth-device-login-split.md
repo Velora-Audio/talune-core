@@ -21,10 +21,11 @@ IPC (Windows e Linux) e ao FFI (macOS, iOS e Android). O core não imprime em
 stdout, não abre navegador e não conhece pipe, Swift, Kotlin, janela ou tipo de
 UI.
 
-Fora de escopo:
+Fora de escopo desta spec (o external foi implementado depois, em
+`docs/specs/auth.md` seção 2.2):
 
 - fluxo com redirect (`external`), PKCE sobre o gerenciador: o desenho abaixo o
-  comporta, a implementação fica para spec própria;
+  comporta, e a v1.7 o implementa;
 - mapear `LoginEvent` para o tipo de evento do protocolo: é trabalho do engine
   e da ponte FFI (ADR 0002 do protocolo: sem tipo compartilhado);
 - `auth.cancel` no wire: o contrato v1.5 não tem; o core oferece
@@ -324,13 +325,12 @@ Fatos, sem login real:
 - Não foi possível provar, sem credencial real, se o client Android público
   aceita `device_authorization` nem qual tier o token resultante recebe.
 
-Conclusão para o projeto (C-01, em aberto): até prova real com credencial,
-device é catálogo/TV; `external` (PKCE) é o candidato a login de playback. O
-protocolo v1.5 trata device como login universal, mas o core documenta PKCE como
-caminho de playback e os refs limitam device a catálogo/TV. Nada muda no
-protocolo e nada de `external` é implementado aqui; a decisão segue em aberto
-no item 2 abaixo. O device flow do v1.5 segue como único login viável em TV e
-em plataformas sem navegador embutido.
+Conclusão para o projeto (C-01, resolvido na v1.7): device fica em catálogo/TV;
+`external` (PKCE) é o login de playback. O protocolo v1.7 separa
+`auth.login { flow: "external" }` de `auth.complete`, e o core implementa
+`LoginFlow::External` com `start_external_login` + `complete_external` sem
+polling. Device continua no wire para TV e catálogo. Nada do device flow
+descrito nesta spec muda.
 
 ### 9.3 Pendência do refresh
 
@@ -358,7 +358,7 @@ ao engine para criar `Auth::new(config, cofre)` e remover a segunda gravação.
 | `broadcast` com consumidor lento | evento perdido | `Lagged` documentado; `status()` é a fonte de verdade |
 | `logout()` sem rede | revogação não ocorre | best-effort por desenho; tokens locais sempre apagados |
 | Falha de transporte no meio do polling encerra o login | usuário refaz o login | comportamento atual preservado; decisão em aberto 4 |
-| `webbrowser` continua em `auth.rs` | `login` e `login_external` (PKCE) ainda imprimem e abrem navegador | fora de escopo; vira `LoginFlow::External` em spec própria |
+| `webbrowser` continua em `auth.rs` | `login` e `login_external` (PKCE) ainda imprimem e abrem navegador | os invólucros do CLI mantêm o efeito; `LoginManager` não imprime nem abre navegador |
 
 ## 11. Decisões em aberto
 
@@ -366,10 +366,9 @@ ao engine para criar `Auth::new(config, cofre)` e remover a segunda gravação.
    e `device_scopes` opcionais em `Config`, com default igual ao atual, para
    trocar o client de device sem mexer no PKCE. Só decidir o default depois de
    testar com credencial real; hoje usa o client Android, o mesmo do PKCE.
-2. **Qual fluxo o app oferece primeiro (C-01).** Até prova real, device é catálogo/TV; `external` (PKCE com redirect tratado pelo cliente) é o candidato a login de playback. Recomendação: implementar
-   `LoginFlow::External` (PKCE com redirect tratado pelo cliente) antes de
-   vender o login como caminho de playback; manter `Device` para TV e para
-   catálogo.
+2. **Qual fluxo o app oferece primeiro (C-01).** Resolvido na v1.7: o app
+   oferece external como padrão e device como opção secundária “Entrar com
+   código (TV/catálogo)”.
 3. **`rate_limited` no início do login.** O protocolo pede `rate_limited` quando
    a origem é 429. `LoginError::Network` não distingue. Recomendação: expor
    `Retry-After` em uma variante própria quando o engine precisar.
@@ -424,3 +423,27 @@ Sem rede real: servidor HTTP local de teste com roteiro de respostas
 - [ ] CLI `talune login --device` preserva a saída e a abertura de navegador.
 - [ ] `CHANGELOG.md`, `docs/status.md`, `docs/route.md` e `docs/specs/auth.md`
       atualizados.
+
+## 14. Atualização 2026-11-01: external sobre o gerenciador
+
+O contrato v1.7 e o core implementam o fluxo external sem duplicar a regra do
+device:
+
+| Peça | Implementação |
+| --- | --- |
+| `LoginFlow` | `External` além de `Device`, `#[non_exhaustive]` |
+| Início | `Auth::start_external_login(redirect)` gera verifier, challenge S256, state e URL; sem rede |
+| Fim | `ExternalLogin::finish(callback_url)` valida state/error e troca o code; não grava |
+| Gerenciador | `login(External)` guarda `ExternalLogin` no pendente e emite `Pending`; sem polling |
+| Conclusão | `complete_external(login_id, callback_url)` valida id e prazo, conclui, grava pelo `SecretStore` e emite `LoggedIn` uma vez |
+| Invólucro CLI | `Auth::login_external(redirect)` inicia, imprime, abre navegador, lê a URL e grava |
+| Erros | state inválido/sem code → `Internal` antes da rede; `access_denied` → `Denied`; `expired`/`invalid_grant` → `Expired`; 429/5xx/transporte → `Network` |
+| Cancelamento | `cancel_login()` e `logout()` descartam o pendente external e emitem `Failed`/`LoggedOut` |
+
+O `ExternalLogin` não deriva `Debug`; o `Debug` manual mostra só o desafio e
+omite verifier, state e redirect. A URL de callback não é logada nem
+persistida. Testes novos em `auth/external_tests.rs` e
+`auth/manager_tests.rs`: URL PKCE, troca com verifier, state errado, URL vazia,
+URL sem code, negado, expirado, rede, corpo ilegível, idempotência do pendente,
+evento único, conclusão repetida, `login_id` desconhecido, cancelamento e
+logout.
