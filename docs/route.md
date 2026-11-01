@@ -1,6 +1,6 @@
 # Rota do Talune Core
 
-Atualizado em 2026-10-31. Este repositório inicia um histórico novo.
+Atualizado em 2026-11-01. Este repositório inicia um histórico novo.
 
 Leia este arquivo antes de qualquer tarefa. Se código e documento divergirem,
 o código vence: corrija o documento antes de continuar.
@@ -48,7 +48,7 @@ o código vence: corrija o documento antes de continuar.
 | Shared com fallback + valid bits + volume | `engine/src/win.rs`, `player.rs` | feito |
 | DAC por ID, retry, polling, pausa libera | `engine/src/win.rs`, `player.rs` | feito |
 | `taluned-win` named pipe + JSON Lines | `talune-windows/engine` | feito |
-| Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; engine/app pendentes ([spec](specs/2026-10-31-catalog-guest.md)) |
+| Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; home de usuário usa `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`; engine/app pendentes ([spec](specs/2026-10-31-catalog-guest.md), [home personalizada](specs/2026-11-01-home-personalized.md)) |
 | Contrato de mensagens | `talune-protocol` | v1.8 no protocolo; core consome 0.6.0 |
 
 ## 3. Não implementado
@@ -66,6 +66,7 @@ Não afirmar que existe:
 - Atmos, DRM, Widevine, PlayReady ou FairPlay.
 - Trim de AAC no streaming DASH contínuo.
 - Playlist local própria.
+- Detalhe de mix no catálogo: o item sai como `playlist` com `subtype=mix`, mas `catalog.playlist` ainda consulta `playlists/{id}`; falta a rota que usa `pages/mix?mixId=...`.
 
 ## 4. Migração
 

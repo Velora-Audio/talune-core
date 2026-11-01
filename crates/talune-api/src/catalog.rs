@@ -24,6 +24,9 @@ const DEFAULT_LOCALE: &str = "pt-BR";
 const DEFAULT_HOME_LIMIT: u32 = 20;
 const DEFAULT_MORE_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 100;
+const MAX_HOME_SECTIONS: usize = 12;
+const PERSONALIZED_DEVICES: [&str; 2] = ["BROWSER", "DESKTOP"];
+const PERSONALIZED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 const MAX_RETRY_AFTER_SECS: u64 = 30;
@@ -347,23 +350,21 @@ impl Catalog {
         params: &CatalogHomeParams,
     ) -> std::result::Result<CatalogPage, CatalogError> {
         let token = self.token().await?;
-        let legacy = if self.source == CatalogSource::OpenApi {
-            Err(CatalogError::NotFound)
-        } else {
-            self.fetch_home_legacy(context, &token.token).await
-        };
-        let sections = match legacy {
-            Ok(value) => {
-                self.record_source(SOURCE_LEGACY);
-                normalize_v1_page(&value, context)
-            }
-            Err(CatalogError::NotFound) if self.source != CatalogSource::Legacy => {
-                let value = self.fetch_home_openapi(context, &token.token).await?;
-                self.record_source(SOURCE_OPENAPI);
-                normalize_v2_page(&value, context)
-            }
-            Err(error) => return Err(error),
-        };
+        let generic = self.generic_sections(context, &token.token).await?;
+        let status = self.last_status.load(Ordering::Relaxed);
+        let personalized =
+            if token.audience == audiences::USER && self.source != CatalogSource::OpenApi {
+                tokio::time::timeout(
+                    PERSONALIZED_TIMEOUT,
+                    self.fetch_personalized_sections(context, &token.token),
+                )
+                .await
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+        self.last_status.store(status, Ordering::Relaxed);
+        let sections = home_sections(token.audience, personalized, generic);
         let mut page = CatalogPage::new(sections);
         page.audience = Some(token.audience.to_string());
         page.country = Some(context.country.clone());
@@ -372,6 +373,75 @@ impl Catalog {
         page.ttl_seconds = Some(HOME_TTL_SECONDS);
         page.images = image_template(HOME_IMAGE_SIZES);
         Ok(page)
+    }
+
+    async fn generic_sections(
+        &self,
+        context: &PageContext,
+        token: &str,
+    ) -> std::result::Result<Vec<CatalogSection>, CatalogError> {
+        let legacy = if self.source == CatalogSource::OpenApi {
+            Err(CatalogError::NotFound)
+        } else {
+            self.fetch_home_legacy(context, token).await
+        };
+        match legacy {
+            Ok(value) => {
+                self.record_source(SOURCE_LEGACY);
+                Ok(normalize_v1_page(&value, context))
+            }
+            Err(CatalogError::NotFound) if self.source != CatalogSource::Legacy => {
+                let value = self.fetch_home_openapi(context, token).await?;
+                self.record_source(SOURCE_OPENAPI);
+                Ok(normalize_v2_page(&value, context))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn fetch_personalized_sections(
+        &self,
+        context: &PageContext,
+        token: &str,
+    ) -> Vec<CatalogSection> {
+        let mut for_you = None;
+        for device in PERSONALIZED_DEVICES {
+            if let Ok(value) = self
+                .fetch_personal_page("pages/for_you", device, context, token)
+                .await
+            {
+                for_you = Some(value);
+                break;
+            }
+        }
+        let sections = personalized_from_pages(for_you.as_ref(), None, context);
+        if !sections.is_empty() {
+            return sections;
+        }
+        let my_mixes = self
+            .fetch_personal_page("pages/my_collection_my_mixes", "BROWSER", context, token)
+            .await
+            .ok();
+        personalized_from_pages(None, my_mixes.as_ref(), context)
+    }
+
+    async fn fetch_personal_page(
+        &self,
+        path: &str,
+        device: &str,
+        context: &PageContext,
+        token: &str,
+    ) -> std::result::Result<Value, CatalogError> {
+        self.get_json(
+            path,
+            &[
+                ("countryCode", context.country.clone()),
+                ("deviceType", device.to_string()),
+                ("locale", context.locale.clone()),
+            ],
+            token,
+        )
+        .await
     }
 
     async fn artist_inner(
@@ -1080,7 +1150,7 @@ fn item_from_v1(kind: &str, value: &Value) -> Option<CatalogItem> {
             Some(item)
         }
         "MIX" => {
-            let mut item = CatalogItem::new("mix", id, mix_title(value)?);
+            let mut item = CatalogItem::new(item_types::PLAYLIST, id, mix_title(value)?);
             item.subtitle = mix_subtitle(value);
             item.image_id = mix_image(value);
             item.subtype = Some("mix".to_string());
@@ -1293,6 +1363,14 @@ fn track_section(
 }
 
 fn normalize_v1_page(value: &Value, context: &PageContext) -> Vec<CatalogSection> {
+    normalize_v1_page_with_title(value, context, "Destaques")
+}
+
+fn normalize_v1_page_with_title(
+    value: &Value,
+    context: &PageContext,
+    default_title: &str,
+) -> Vec<CatalogSection> {
     let mut sections = Vec::new();
     let mut index = 0usize;
     for row in value
@@ -1337,7 +1415,7 @@ fn normalize_v1_page(value: &Value, context: &PageContext) -> Vec<CatalogSection
             if items.is_empty() {
                 continue;
             }
-            let title = text(module, "title").unwrap_or_else(|| "Destaques".to_string());
+            let title = text(module, "title").unwrap_or_else(|| default_title.to_string());
             let section_id = module
                 .get("id")
                 .and_then(Value::as_str)
@@ -1374,6 +1452,60 @@ fn normalize_v1_page(value: &Value, context: &PageContext) -> Vec<CatalogSection
     sections
 }
 
+fn personalized_from_pages(
+    for_you: Option<&Value>,
+    my_mixes: Option<&Value>,
+    context: &PageContext,
+) -> Vec<CatalogSection> {
+    if let Some(value) = for_you {
+        let sections = normalize_v1_page_with_title(value, context, "Para você");
+        if !sections.is_empty() {
+            return sections;
+        }
+    }
+    my_mixes
+        .map(|value| normalize_v1_page_with_title(value, context, "Seus mixes"))
+        .unwrap_or_default()
+}
+
+fn home_sections(
+    audience: &str,
+    personalized: Vec<CatalogSection>,
+    generic: Vec<CatalogSection>,
+) -> Vec<CatalogSection> {
+    let personalized = if audience == audiences::USER {
+        personalized
+    } else {
+        Vec::new()
+    };
+    merge_home_sections(personalized, generic)
+}
+
+fn merge_home_sections(
+    personalized: Vec<CatalogSection>,
+    generic: Vec<CatalogSection>,
+) -> Vec<CatalogSection> {
+    let mut seen_sections = std::collections::HashSet::new();
+    let mut seen_items = std::collections::HashSet::new();
+    let mut sections = Vec::new();
+    for mut section in personalized.into_iter().chain(generic) {
+        if !seen_sections.insert((section.kind.clone(), section.id.clone())) {
+            continue;
+        }
+        section
+            .items
+            .retain(|item| seen_items.insert((item.item_type.clone(), item.id.clone())));
+        if section.items.is_empty() {
+            continue;
+        }
+        sections.push(section);
+        if sections.len() >= MAX_HOME_SECTIONS {
+            break;
+        }
+    }
+    sections
+}
+
 fn kind_from_items(items: &[CatalogItem]) -> Option<&'static str> {
     let first = items.first()?;
     if items.iter().any(|item| item.item_type != first.item_type) {
@@ -1384,7 +1516,6 @@ fn kind_from_items(items: &[CatalogItem]) -> Option<&'static str> {
         "artist" => Some("artist_list"),
         "playlist" => Some("playlist_list"),
         "track" => Some("track_list"),
-        "mix" => Some("mix_list"),
         "video" => Some("video_list"),
         _ => None,
     }
@@ -1591,6 +1722,79 @@ mod tests {
         }
     }
 
+    fn for_you_value() -> Value {
+        serde_json::from_str(
+            r#"{
+              "rows": [
+                {"modules": [
+                  {
+                    "id": "mod-mixes",
+                    "type": "MIX_LIST",
+                    "title": "Custom mixes",
+                    "pagedList": {
+                      "dataApiPath": "pages/data/mixes",
+                      "offset": 0,
+                      "totalNumberOfItems": 3,
+                      "items": [
+                        {"id": "mix-1", "title": "My Mix 1", "subTitle": "A, B", "mixType": "DAILY_MIX", "images": {"MEDIUM": {"url": "https://resources.tidal.com/images/aa/bb/640x640.jpg"}}},
+                        {"id": "mix-1", "title": "My Mix 1", "subTitle": "A, B"},
+                        {"id": "mix-2", "title": "My Mix 2", "subTitle": "C"}
+                      ]
+                    }
+                  },
+                  {
+                    "id": "mod-playlists",
+                    "type": "PLAYLIST_LIST",
+                    "title": "Playlists",
+                    "pagedList": {
+                      "items": [
+                        {"id": "pl-1", "title": "Lista", "type": "EDITORIAL", "squareImage": "cc-dd"}
+                      ]
+                    }
+                  },
+                  {
+                    "id": "mod-empty",
+                    "type": "ALBUM_LIST",
+                    "title": "Vazio",
+                    "pagedList": {"items": []}
+                  }
+                ]}
+              ]
+            }"#,
+        )
+        .expect("json")
+    }
+
+    fn my_mixes_value() -> Value {
+        serde_json::from_str(
+            r#"{
+              "rows": [
+                {"modules": [
+                  {
+                    "id": "mod-my-mixes",
+                    "type": "MIX_LIST",
+                    "title": "",
+                    "pagedList": {
+                      "items": [
+                        {"id": "mix-9", "title": "My Mix 9", "subTitle": "D"}
+                      ]
+                    }
+                  }
+                ]}
+              ]
+            }"#,
+        )
+        .expect("json")
+    }
+
+    fn test_item(kind: &str, id: &str, title: &str) -> CatalogItem {
+        CatalogItem::new(kind, id, title)
+    }
+
+    fn test_section(kind: &str, id: &str, items: Vec<CatalogItem>) -> CatalogSection {
+        CatalogSection::new(id, kind, format!("{kind} {id}"), items)
+    }
+
     fn page_value() -> Value {
         serde_json::from_str(
             r#"{
@@ -1629,6 +1833,122 @@ mod tests {
             }"#,
         )
         .expect("json")
+    }
+
+    #[test]
+    fn for_you_maps_mixes_and_playlists() {
+        let sections = personalized_from_pages(Some(&for_you_value()), None, &context(20));
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].id, "mod-mixes");
+        assert_eq!(sections[0].kind, "mix_list");
+        assert_eq!(sections[0].items.len(), 2);
+        assert_eq!(sections[0].items[0].item_type, item_types::PLAYLIST);
+        assert_eq!(sections[0].items[0].subtype.as_deref(), Some("mix"));
+        assert_eq!(sections[0].items[0].image_id.as_deref(), Some("aa/bb"));
+        assert!(sections[0].next_cursor.is_some());
+        assert_eq!(sections[1].kind, "playlist_list");
+        assert_eq!(sections[1].items[0].subtype.as_deref(), Some("editorial"));
+    }
+
+    #[test]
+    fn for_you_falls_back_to_my_mixes_when_empty() {
+        let empty: Value = serde_json::from_str(r#"{"rows":[]}"#).expect("json");
+        let fallback = personalized_from_pages(Some(&empty), Some(&my_mixes_value()), &context(20));
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].title, "Seus mixes");
+        assert_eq!(fallback[0].kind, "mix_list");
+        let missing = personalized_from_pages(None, Some(&my_mixes_value()), &context(20));
+        assert_eq!(missing.len(), 1);
+        let preferred = personalized_from_pages(
+            Some(&for_you_value()),
+            Some(&my_mixes_value()),
+            &context(20),
+        );
+        assert_eq!(preferred.len(), 2);
+        assert_eq!(preferred[0].id, "mod-mixes");
+    }
+
+    #[test]
+    fn empty_personalized_section_is_omitted() {
+        let value: Value = serde_json::from_str(
+            r#"{"rows":[{"modules":[{"id":"empty","type":"PLAYLIST_LIST","title":"Vazio","pagedList":{"items":[]}}]}]}"#,
+        )
+        .expect("json");
+        assert!(personalized_from_pages(Some(&value), None, &context(20)).is_empty());
+    }
+
+    #[test]
+    fn home_merge_puts_personalized_first_and_dedupes_items() {
+        let personalized = vec![
+            test_section(
+                "mix_list",
+                "mod-mixes",
+                vec![
+                    test_item(item_types::PLAYLIST, "mix-1", "My Mix 1"),
+                    test_item(item_types::PLAYLIST, "mix-2", "My Mix 2"),
+                ],
+            ),
+            test_section(
+                "playlist_list",
+                "mod-playlists",
+                vec![test_item(item_types::PLAYLIST, "pl-1", "Lista")],
+            ),
+        ];
+        let generic = vec![
+            test_section(
+                "mix_list",
+                "mod-mixes",
+                vec![test_item(item_types::PLAYLIST, "mix-3", "Duplicada")],
+            ),
+            test_section(
+                "track_list",
+                "home-tracks",
+                vec![
+                    test_item(item_types::TRACK, "1", "Faixa"),
+                    test_item(item_types::PLAYLIST, "pl-1", "Lista"),
+                    test_item(item_types::PLAYLIST, "mix-1", "My Mix 1"),
+                ],
+            ),
+        ];
+        let sections = home_sections(audiences::USER, personalized, generic);
+        assert_eq!(sections.len(), 3);
+        assert_eq!(sections[0].id, "mod-mixes");
+        assert_eq!(sections[1].id, "mod-playlists");
+        assert_eq!(sections[2].id, "home-tracks");
+        assert_eq!(sections[2].items.len(), 1);
+        assert_eq!(sections[2].items[0].id, "1");
+    }
+
+    #[test]
+    fn guest_keeps_only_generic_sections() {
+        let personalized = vec![test_section(
+            "mix_list",
+            "mod-mixes",
+            vec![test_item(item_types::PLAYLIST, "mix-1", "My Mix 1")],
+        )];
+        let generic = vec![test_section(
+            "track_list",
+            "home-tracks",
+            vec![test_item(item_types::TRACK, "1", "Faixa")],
+        )];
+        let sections = home_sections(audiences::GUEST, personalized, generic);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].id, "home-tracks");
+    }
+
+    #[test]
+    fn home_caps_section_count() {
+        let generic = (0..MAX_HOME_SECTIONS + 2)
+            .map(|index| {
+                test_section(
+                    "track_list",
+                    &format!("s{index}"),
+                    vec![test_item(item_types::TRACK, &index.to_string(), "Faixa")],
+                )
+            })
+            .collect();
+        let sections = home_sections(audiences::USER, Vec::new(), generic);
+        assert_eq!(sections.len(), MAX_HOME_SECTIONS);
     }
 
     #[test]
@@ -1830,13 +2150,13 @@ mod tests {
     }
 
     #[test]
-    fn mix_image_is_dropped_when_signed() {
+    fn mix_items_use_playlist_type_and_drop_signed_image() {
         let value: Value = serde_json::from_str(
             r#"{"items":[{"id":"mix1","title":"Mix","subTitle":"Para você","images":{"SMALL":{"url":"https://images.tidal.com/0/aa?token=x"}}}]}"#,
         )
         .expect("json");
         let items = map_items("MIX", &value, 20);
-        assert_eq!(items[0].item_type, "mix");
+        assert_eq!(items[0].item_type, item_types::PLAYLIST);
         assert_eq!(items[0].subtype.as_deref(), Some("mix"));
         assert_eq!(items[0].image_id, None);
     }

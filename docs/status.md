@@ -73,7 +73,7 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
 - Recuperação de device: até 5 tentativas a partir da posição ouvida.
 - Exclusivo recusado cai para shared com `output.fallback`.
 - Resolver TIDAL (`TidalResolver`) sobre o trait `Resolver`.
-- 140 testes em `talune-api` (auth, cofre, refresh single-flight, 429,
+- 146 testes em `talune-api` (auth, cofre, refresh single-flight, 429,
   catálogo v1.6 sem rede), 27 de integração do player com saída e resolver
   falsos e 14 de streaming/reader/ring.
 - Fila e cache LRU no core; prefetch, repeat, shuffle e histórico no
@@ -93,6 +93,15 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
   emite `playback.state` com `position_ms` e `duration_ms` e implementa
   `previous`. Spec em `talune-protocol/docs/specs/2026-11-01-library-query.md`.
 - Catálogo v1.6 no core: `catalog.home` real via `pages/home` (v1 200, 3 seções em 2026-10-31); `artist`/`album`/`playlist`/`more`, `guest_available()`, cursor opaco e CLI `catalog-home`. Detalhes em [specs/2026-10-31-catalog-guest.md](specs/2026-10-31-catalog-guest.md). Engine/app pendentes.
+- Home personalizada para usuário: `catalog.home` consulta `pages/for_you`
+  (`deviceType=BROWSER`, fallback `DESKTOP`) antes de `pages/home` e usa
+  `pages/my_collection_my_mixes` quando o `for_you` falha ou vem vazio. As
+  seções personalizadas vêm primeiro, com dedupe de item `(type, id)`, dedupe
+  de seção `(kind, id)` e teto de 12 seções. Mix usa `playlist` com
+  `subtype=mix` para o app exibir no filtro; falta a rota de detalhe por
+  `pages/mix`. Medido em 2026-11-01: 4 seções personalizadas + 3 de
+  `pages/home`. Spec em
+  [specs/2026-11-01-home-personalized.md](specs/2026-11-01-home-personalized.md).
 - Contrato `talune-protocol` v1.4 (aditivo) integrado e publicado em
   `origin/main` em 2026-10-31; tag pendente de review.
 

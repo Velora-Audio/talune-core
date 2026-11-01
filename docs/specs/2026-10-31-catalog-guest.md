@@ -2,6 +2,8 @@
 
 Data: 2026-10-31. Branch: `feat/core-catalog-guest`. Protocolo: v1.6 (`talune-protocol` 0.4.0). Código: `crates/talune-api/src/catalog.rs`, `crates/talune-cli/src/main.rs` (`catalog-home`).
 
+> Atualização 2026-11-01: a home de usuário passou a usar `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`. Ver [2026-11-01-home-personalized.md](2026-11-01-home-personalized.md). O mapeamento de mix mudou: `MIX_LIST` continua `mix_list`, mas o item usa `playlist` com `subtype=mix` para o app exibir; o detalhe do mix segue pendente.
+
 ## 1. Objetivo
 
 Entregar no core os cinco métodos do protocolo v1.6 (`catalog.home`, `catalog.artist`, `catalog.album`, `catalog.playlist`, `catalog.more`) com os tipos de `talune-protocol` (`CatalogPage`, `CatalogSection`, `CatalogItem`, `ImageTemplate`, params). O engine roteia; o app desenha a home deslogada. Sem segredo em doc, teste ou log. Sem `unwrap()`/`panic!` em produção.
@@ -32,7 +34,7 @@ Nenhum token, URL assinada ou host de API com query foi impresso. O diagnóstico
 
 ## 4. Mapeamento
 
-- v1 `pages/home`: `ALBUM_LIST` → `album_list`, `ARTIST_LIST` → `artist_list`, `PLAYLIST_LIST` → `playlist_list`, `MIX_LIST` → `mix_list`, `TRACK_LIST` → `track_list`, `VIDEO_LIST` → `video_list`, `MIXED_TYPES_LIST` → `unknown` (itens conhecidos preservados, `kind=unknown`), demais tipos → omitidos. `mix`/`video` passam como não navegáveis; o cliente trata tipo desconhecido sem ação de abrir.
+- v1 `pages/home`: `ALBUM_LIST` → `album_list`, `ARTIST_LIST` → `artist_list`, `PLAYLIST_LIST` → `playlist_list`, `MIX_LIST` → `mix_list`, `TRACK_LIST` → `track_list`, `VIDEO_LIST` → `video_list`, `MIXED_TYPES_LIST` → `unknown` (itens conhecidos preservados, `kind=unknown`), demais tipos → omitidos. Item de mix usa `playlist` com `subtype=mix` desde 2026-11-01; `video` continua não navegável e o cliente trata tipo desconhecido sem ação de abrir.
 - v1 detalhe: `artist` usa `artists/{id}` + `toptracks` + `albums` com filtros `ALBUMS`/`EPSANDSINGLETS`/`COMPILATIONS`; `album` usa `albums/{id}` + `albums/{id}/tracks`; `playlist` usa `playlists/{id}` + `playlists/{id}/tracks`. Ordem de seções de artista: `top_tracks`, `albums`, `singles`, `compilations`, omitindo vazias. `similar_artists` omitido: endpoint v1 não confirmado, sem invenção.
 - v2: módulos com `type` contendo `module` (ex.: `dynamicModules`); `moduleType` mapeado para `track_list`/`artist_list`/`playlist_list`/`shortcut`/grade; tipo inferido dos itens quando `unknown`. Tipos de relação no plural normalizados (`artists` → `ARTIST`, `albums` → `ALBUM`, etc.) e `id` do recurso injetado nos atributos antes do mapeamento.
 - Dedupe: `dedupe_items` por `(type, id)` em toda seção; `dedupe_albums` por `(título normalizado, subtype)` preferindo explícito, maior `item_count` e menor `id`.

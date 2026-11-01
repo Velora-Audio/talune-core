@@ -9,6 +9,13 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `talune-api`: `Catalog::home` usa a home personalizada do TIDAL para sessão
+  de usuário: `pages/for_you` com `deviceType=BROWSER` e fallback `DESKTOP`,
+  fallback `pages/my_collection_my_mixes` quando o `for_you` falha ou vem
+  vazio, e `pages/home` como base/guest. Seções personalizadas vêm primeiro,
+  com dedupe de item `(type, id)`, dedupe de seção `(kind, id)`, seções vazias
+  omitidas e teto de 12 seções. Mix usa `playlist` com `subtype=mix` e imagem
+  opaca. Spec em `docs/specs/2026-11-01-home-personalized.md`.
 - `talune-library`: `Library::query` para álbuns, artistas, faixas, playlists e
   favoritos, com `limit` 1..100, `offset`, `total` e ordenação `added`,
   `alphabetical`, `release` e `artist`. Schema v3 acrescenta capa, data,
@@ -22,6 +29,10 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Changed
 
+- `talune-api`: item de `MIX_LIST` passa de `type=mix` para
+  `item_types::PLAYLIST` com `subtype=mix`. O app só navega `artist`, `album`,
+  `playlist` e `track`; `mix` era descartado. O detalhe do mix ainda não é
+  resolvido por `catalog.playlist` (lacuna registrada na spec).
 - `talune-playback`: `TidalResolver` ganha `with_fallback_sink`. Quando a
   abertura do `Streaming` falha por manifesto não-DASH, transporte ou decode,
   a mesma qualidade é reaberta em `Buffered` e o sink recebe
