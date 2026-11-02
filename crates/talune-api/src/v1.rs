@@ -1,12 +1,14 @@
 use crate::auth::TokenSource;
 use crate::manifest::PlaybackInfo;
 use crate::search::{SearchResults, Suggestion};
+use crate::v2::ManifestDocument;
 use anyhow::{anyhow, Context, Result};
 use reqwest::header::{ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde_json::Value;
 use std::sync::{Arc, RwLock};
 
 const API_BASE: &str = "https://api.tidal.com/v1";
+const OPENAPI_BASE: &str = "https://openapi.tidal.com/v2";
 const MAX_PLAYBACK_ATTEMPTS: usize = 3;
 const MAX_RETRY_AFTER_SECS: u64 = 10;
 
@@ -83,6 +85,7 @@ pub struct V1Client {
     source: Option<Arc<dyn TokenSource>>,
     country: String,
     base: String,
+    openapi_base: String,
 }
 
 fn track_ids(value: &Value) -> Vec<i64> {
@@ -163,12 +166,18 @@ impl V1Client {
             source: None,
             country: country.into(),
             base: base.into(),
+            openapi_base: OPENAPI_BASE.to_owned(),
         }
     }
 
     pub fn with_token_source(mut self, source: Arc<dyn TokenSource>) -> Self {
         self.source = Some(source);
         self
+    }
+
+    pub fn with_openapi_base_url(mut self, base: impl AsRef<str>) -> Result<Self> {
+        self.openapi_base = normalize_base(base.as_ref())?;
+        Ok(self)
     }
 
     fn current_token(&self) -> String {
@@ -489,6 +498,62 @@ impl V1Client {
                 return Err(PlaybackError::Preview);
             }
             return Ok(info);
+        }
+    }
+
+    pub async fn track_manifests(
+        &self,
+        id: i64,
+        formats: &[&str],
+    ) -> std::result::Result<PlaybackInfo, PlaybackError> {
+        let url = format!("{}/trackManifests/{id}", self.openapi_base);
+        let mut attempt = 0usize;
+        let mut refreshed = false;
+        loop {
+            let mut request = self.http.get(&url).query(&[
+                ("manifestType", "MPEG_DASH"),
+                ("uriScheme", "DATA"),
+                ("usage", "PLAYBACK"),
+                ("adaptive", "false"),
+            ]);
+            for format in formats {
+                request = request.query(&[("formats", *format)]);
+            }
+            let response = request
+                .header(AUTHORIZATION, format!("Bearer {}", self.current_token()))
+                .header(ACCEPT, "application/vnd.api+json")
+                .header(USER_AGENT, "Talune/0.1")
+                .send()
+                .await
+                .map_err(|error| PlaybackError::Other(anyhow::Error::new(error.without_url())))?;
+            let status = response.status().as_u16();
+            let retry_after = retry_after_seconds(response.headers());
+            let text = response
+                .text()
+                .await
+                .map_err(|error| PlaybackError::Other(anyhow::Error::new(error.without_url())))?;
+            if status == 429 {
+                if attempt + 1 < MAX_PLAYBACK_ATTEMPTS {
+                    attempt += 1;
+                    tokio::time::sleep(retry_delay(retry_after)).await;
+                    continue;
+                }
+                return Err(PlaybackError::RateLimited(retry_after));
+            }
+            if status == 401 && !refreshed && self.refresh_token().await {
+                refreshed = true;
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                return Err(
+                    PlaybackError::from_response(status, &text).unwrap_or_else(|| {
+                        PlaybackError::Other(anyhow!("{status} em trackManifests: {text}"))
+                    }),
+                );
+            }
+            let document: ManifestDocument = serde_json::from_str(&text)
+                .map_err(|error| PlaybackError::Other(anyhow!("parse trackManifests: {error}")))?;
+            return document.into_playback_info();
         }
     }
 

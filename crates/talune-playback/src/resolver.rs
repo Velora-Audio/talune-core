@@ -233,6 +233,17 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    fn refused_openapi_base() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                drop(stream);
+            }
+        });
+        format!("http://127.0.0.1:{port}/v2")
+    }
+
     #[test]
     fn defaults_to_buffered_mode() {
         let resolver = TidalResolver::new(V1Client::new("token".to_string(), "BR"), false);
@@ -277,7 +288,10 @@ mod tests {
         });
 
         let track_id = i64::from(rand::random::<u32>()) + 1_000_000_000;
-        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base");
+        let client = V1Client::with_base_url("token".to_string(), "BR", base)
+            .expect("base")
+            .with_openapi_base_url(refused_openapi_base())
+            .expect("openapi base");
         let resolver = TidalResolver::new(client, false);
         let error = match resolver.open(track_id, "HI_RES_LOSSLESS").await {
             Ok(_) => panic!("DRM deve recusar"),
@@ -340,7 +354,10 @@ mod tests {
         });
 
         let track_id = i64::from(rand::random::<u32>()) + 1_000_000_000;
-        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base");
+        let client = V1Client::with_base_url("token".to_string(), "BR", base)
+            .expect("base")
+            .with_openapi_base_url(refused_openapi_base())
+            .expect("openapi base");
         let fallbacks = Arc::new(Mutex::new(Vec::new()));
         let sink = fallbacks.clone();
         let resolver = TidalResolver::new(client, false)
@@ -410,7 +427,10 @@ mod tests {
         });
 
         let track_id = i64::from(rand::random::<u32>()) + 1_000_000_000;
-        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base");
+        let client = V1Client::with_base_url("token".to_string(), "BR", base)
+            .expect("base")
+            .with_openapi_base_url(refused_openapi_base())
+            .expect("openapi base");
         let ceiling = Ceiling::new(talune_api::parse_quality("LOSSLESS"));
         let resolver = TidalResolver::new(client, false).with_ceiling(ceiling);
         let _ = resolver.load(track_id, "HI_RES_LOSSLESS").await;
