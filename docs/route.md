@@ -24,8 +24,8 @@ o código vence: corrija o documento antes de continuar.
 | Login device em duas etapas + `LoginManager` | `talune-api/src/auth.rs`, `auth/device.rs`, `auth/manager.rs` | feito; `start_device_login`/`complete` sem stdout nem navegador, `login()` idempotente, `logout()` idempotente, eventos `Pending`/`LoggedIn`/`LoggedOut`/`Failed` uma vez por transição, `Auth` sem sessão, refresh grava só pelo `SecretStore` injetado ([spec](specs/2026-10-31-auth-device-login-split.md), [ADR 0015](adr/0015-login-manager-in-core.md)) |
 | Login externo PKCE em duas etapas | `talune-api/src/auth/external.rs`, `auth/manager.rs` | feito; `start_external_login` gera URL S256 sem rede, `ExternalLogin::finish` valida state e troca o code, `complete_external` grava e emite `LoggedIn` uma vez, `login_external` segue para o CLI ([spec](specs/auth.md)) |
 | Sessão desktop (INTERNAL/PARTNER) | `desktop_session.rs` | feito, atrás da feature `legacy-desktop-session` |
-| v1 catálogo/playbackinfo | `v1.rs` | feito |
-| v2 search/track/manifest | `v2.rs` | feito |
+| v1 catálogo/playbackinfo | `v1.rs` | feito; playbackinfo é fallback do `trackManifests` |
+| v2 search/track/manifest | `v2.rs` | feito; `trackManifests` seleciona formato ([ADR 0018](adr/0018-track-manifests-format-selection.md)) |
 | BTS + DASH em claro | `manifest.rs`, `dash.rs` | feito; cifra/DRM recusa com erro tipado ([ADR 0012](adr/0012-community-playback-drm-policy.md)) |
 | DASH/AAC-LC (`HIGH`) | `talune-playback/src/dash.rs` | feito |
 | HE-AAC/SBR (`LOW`) | `talune-playback/src/stream/decode.rs` | feito em arquivo/cache; streaming sem trim |

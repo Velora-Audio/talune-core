@@ -103,7 +103,7 @@ impl StreamSource {
         let mut refetched = false;
         let mut expected_format = None;
         let (actual_quality, prepared) = loop {
-            let info = client.playback_info(track_id, quality).await?;
+            let info = crate::playback_manifest(&client, track_id, quality).await?;
             info.ensure_clear()?;
             ensure_full_track(&info)?;
             let actual_quality = info.audio_quality.as_deref().unwrap_or(quality).to_string();
@@ -620,10 +620,12 @@ async fn reload_plan(
     rate: f64,
     format: AudioFormat,
 ) -> Result<ReloadPlan, SourceError> {
-    let info = client
-        .playback_info(track_id, quality)
+    let info = crate::playback_manifest(&client, track_id, quality)
         .await
-        .map_err(playback_error)?;
+        .map_err(|error| match error.downcast::<PlaybackError>() {
+            Ok(playback) => playback_error(playback),
+            Err(error) => SourceError::Network(error.to_string()),
+        })?;
     info.ensure_clear().map_err(playback_error)?;
     ensure_full_track(&info).map_err(network_error)?;
     if !info.is_dash() {
@@ -733,6 +735,17 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
+
+    fn refused_openapi_base() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                drop(stream);
+            }
+        });
+        format!("http://127.0.0.1:{port}/v2")
+    }
 
     fn fixture() -> (Vec<u8>, Vec<u8>) {
         (
@@ -954,7 +967,9 @@ mod tests {
             "BR",
             format!("http://127.0.0.1:{port}"),
         )
-        .expect("base url");
+        .expect("base url")
+        .with_openapi_base_url(refused_openapi_base())
+        .expect("openapi base");
         let (init, first) = fixture();
         let error = match reload_plan(
             client,
@@ -1003,7 +1018,9 @@ mod tests {
             "BR",
             format!("http://127.0.0.1:{port}"),
         )
-        .expect("base url");
+        .expect("base url")
+        .with_openapi_base_url(refused_openapi_base())
+        .expect("openapi base");
         *inner.error_slot.lock().expect("slot") = Some(FetchError::Expired);
         assert!(inner.begin_reload());
         assert!(!inner.begin_reload(), "refetch duplicado");
@@ -1117,6 +1134,8 @@ mod tests {
             format!("http://127.0.0.1:{port}"),
         )
         .expect("base url")
+        .with_openapi_base_url(refused_openapi_base())
+        .expect("openapi base")
     }
 
     async fn open_and_pull(server: &DashServer, track_id: i64) -> usize {

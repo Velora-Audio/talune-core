@@ -15,12 +15,32 @@ pub use queue::{shuffle_tracks, Queue};
 pub use stream::decode::{decode_reader, PcmDecoder};
 pub use talune_player::Decoded;
 
+pub async fn playback_manifest(
+    client: &V1Client,
+    track_id: i64,
+    quality: &str,
+) -> Result<PlaybackInfo> {
+    let formats = quality::manifest_formats(quality);
+    match client.track_manifests(track_id, &formats).await {
+        Ok(info) => Ok(info),
+        Err(error) if fallback_to_playback_info(&error) => client
+            .playback_info(track_id, quality)
+            .await
+            .map_err(anyhow::Error::new),
+        Err(error) => Err(anyhow::Error::new(error)),
+    }
+}
+
+fn fallback_to_playback_info(error: &talune_api::PlaybackError) -> bool {
+    !matches!(error, talune_api::PlaybackError::RateLimited(_))
+}
+
 pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<PathBuf> {
     if let Some(path) = cache::find(track_id, quality)? {
         return Ok(path);
     }
 
-    let info = client.playback_info(track_id, quality).await?;
+    let info = playback_manifest(client, track_id, quality).await?;
     info.ensure_clear()?;
     ensure_full_track(&info)?;
 
@@ -178,6 +198,7 @@ pub fn decode(path: &PathBuf) -> Result<Decoded> {
 #[cfg(test)]
 mod tests {
     use super::{ensure_full_track, fetch_audio, http_error};
+    use base64::Engine;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use talune_api::{BtsManifest, PlaybackError, PlaybackInfo};
@@ -379,5 +400,102 @@ mod tests {
         ));
         assert!(bts(Some("")).ensure_clear().is_ok());
         assert!(bts(None).ensure_clear().is_ok());
+    }
+
+    #[test]
+    fn rate_limited_never_falls_back_to_playback_info() {
+        assert!(!super::fallback_to_playback_info(
+            &PlaybackError::RateLimited(None)
+        ));
+        assert!(super::fallback_to_playback_info(&PlaybackError::TierTooLow));
+        assert!(super::fallback_to_playback_info(&PlaybackError::Preview));
+        assert!(super::fallback_to_playback_info(
+            &PlaybackError::DrmUnavailable
+        ));
+        assert!(super::fallback_to_playback_info(&PlaybackError::Other(
+            anyhow::anyhow!("x")
+        )));
+    }
+
+    fn strategy_server(
+        track_manifests_status: u16,
+        track_manifests_body: &str,
+        playback_info_body: Option<&str>,
+    ) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let playback_body = playback_info_body.map(str::to_owned);
+        let manifests_body = track_manifests_body.to_owned();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let response = if request.contains("/v2/trackManifests/7") {
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/vnd.api+json\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n{body}",
+                        status = track_manifests_status,
+                        len = manifests_body.len(),
+                        body = manifests_body
+                    )
+                } else if let Some(body) = playback_body.as_deref() {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n{body}",
+                        len = body.len()
+                    )
+                } else {
+                    "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                        .to_owned()
+                };
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        port
+    }
+
+    fn strategy_client(port: u16) -> talune_api::V1Client {
+        talune_api::V1Client::with_base_url(
+            "token".to_owned(),
+            "BR",
+            format!("http://127.0.0.1:{port}/v1"),
+        )
+        .expect("base")
+        .with_openapi_base_url(format!("http://127.0.0.1:{port}/v2"))
+        .expect("openapi base")
+    }
+
+    fn track_manifests_body(formats: &str, manifest: &str) -> String {
+        format!(
+            r#"{{"data":{{"id":"7","attributes":{{"uri":"data:application/dash+xml;base64,{manifest}","formats":{formats},"trackPresentation":"FULL"}}}}}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn playback_manifest_prefers_track_manifests() {
+        let manifest = base64::engine::general_purpose::STANDARD.encode(b"<MPD/>");
+        let body = track_manifests_body(r#"["AACLC"]"#, &manifest);
+        let port = strategy_server(200, &body, None);
+        let client = strategy_client(port);
+        let info = super::playback_manifest(&client, 7, "HIGH").await.unwrap();
+        assert_eq!(info.audio_quality.as_deref(), Some("HIGH"));
+        assert!(info.is_dash());
+        assert_eq!(info.manifest_bytes().unwrap(), b"<MPD/>".to_vec());
+    }
+
+    #[tokio::test]
+    async fn playback_manifest_falls_back_to_playback_info() {
+        let bts = br#"{"mimeType":"audio/flac","codecs":"flac","encryptionKey":null,"urls":["https://example.invalid/track.flac"]}"#;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bts);
+        let playback = format!(
+            r#"{{"trackId":7,"audioQuality":"LOSSLESS","audioMode":"STEREO","assetPresentation":"FULL","manifestMimeType":"application/vnd.tidal.bts","manifest":"{encoded}"}}"#
+        );
+        let port = strategy_server(403, r#"{"errors":[]}"#, Some(&playback));
+        let client = strategy_client(port);
+        let info = super::playback_manifest(&client, 7, "LOSSLESS")
+            .await
+            .unwrap();
+        assert_eq!(info.audio_quality.as_deref(), Some("LOSSLESS"));
+        assert!(!info.is_dash());
+        assert!(info.bts().is_ok());
     }
 }

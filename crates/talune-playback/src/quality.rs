@@ -30,6 +30,18 @@ pub fn next_lower(current: &str) -> Option<&'static str> {
     }
 }
 
+pub fn manifest_formats(quality: &str) -> Vec<&'static str> {
+    let Some(requested) = parse_quality(quality) else {
+        return vec!["FLAC"];
+    };
+    match requested.as_str() {
+        "LOW" => vec!["HEAACV1"],
+        "HIGH" => vec!["HEAACV1", "AACLC"],
+        "LOSSLESS" => vec!["HEAACV1", "AACLC", "FLAC"],
+        _ => vec!["HEAACV1", "AACLC", "FLAC", "FLAC_HIRES"],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,5 +69,29 @@ mod tests {
         assert_eq!(next_lower("HI_RES_LOSSLESS"), Some("LOSSLESS"));
         assert_eq!(next_lower("LOSSLESS"), Some("HIGH"));
         assert_eq!(next_lower("HIGH"), None);
+    }
+
+    #[test]
+    fn manifest_formats_list_every_codec_up_to_the_tier() {
+        assert_eq!(manifest_formats("LOW"), vec!["HEAACV1"]);
+        assert_eq!(manifest_formats("HIGH"), vec!["HEAACV1", "AACLC"]);
+        assert_eq!(
+            manifest_formats("LOSSLESS"),
+            vec!["HEAACV1", "AACLC", "FLAC"]
+        );
+        assert_eq!(
+            manifest_formats("HI_RES_LOSSLESS"),
+            vec!["HEAACV1", "AACLC", "FLAC", "FLAC_HIRES"]
+        );
+        assert_eq!(
+            manifest_formats("HI_RES"),
+            vec!["HEAACV1", "AACLC", "FLAC", "FLAC_HIRES"]
+        );
+    }
+
+    #[test]
+    fn unknown_quality_asks_flac_only() {
+        assert_eq!(manifest_formats("FUTURE"), vec!["FLAC"]);
+        assert_eq!(manifest_formats(""), vec!["FLAC"]);
     }
 }

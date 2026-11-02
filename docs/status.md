@@ -104,6 +104,13 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
   escopo catálogo/biblioteca, tipos, ordenação e filtros. O player emite
   `playback.state` com `position_ms` e `duration_ms` e implementa `previous`.
   Spec em `talune-protocol/docs/specs/2026-11-01-search-scope-filters.md`.
+- Seleção de formato pelo `trackManifests` com fallback v1: `playback_manifest`
+  pede os codecs até o tier (`HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`) no
+  endpoint THIRD_PARTY do OAS e cai para `playbackinfopostpaywall` quando ele
+  recusa (exceto rate limit). Buffered, streaming e reload usam o mesmo
+  caminho; DRM recusa tipada nos dois. Spec em
+  [specs/2026-11-02-track-manifests-formats.md](specs/2026-11-02-track-manifests-formats.md)
+  e [ADR 0018](adr/0018-track-manifests-format-selection.md).
 - Origem da fila, tier de qualidade e volume forçado no player compartilhado:
   `PlayRequest`/`queue.set` carregam `source` (`QueueSource`), guardado no
   player e devolvido em `queue()`, `playback.state` e no snapshot `status`;
