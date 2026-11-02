@@ -111,6 +111,13 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
   caminho; DRM recusa tipada nos dois. Spec em
   [specs/2026-11-02-track-manifests-formats.md](specs/2026-11-02-track-manifests-formats.md)
   e [ADR 0018](adr/0018-track-manifests-format-selection.md).
+- Tier de qualidade servido: `Source::served_quality()` leva o
+  `audio_quality` do manifesto (tier que o TIDAL entregou) até
+  `track.started` e o snapshot `status`; `HIGH` e `LOW` saem `lossy`,
+  `LOSSLESS` sai `lossless`, `HI_RES_LOSSLESS` sai `hi_res`. Sem tier servido
+  vale a derivação por formato e pedido. O buffered carrega o tier resolvido
+  pelo `prepare`. Spec em
+  [specs/2026-11-02-served-quality-tier.md](specs/2026-11-02-served-quality-tier.md).
 - Origem da fila, tier de qualidade e volume forçado no player compartilhado:
   `PlayRequest`/`queue.set` carregam `source` (`QueueSource`), guardado no
   player e devolvido em `queue()`, `playback.state` e no snapshot `status`;

@@ -80,6 +80,12 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Changed
 
+- Tier de qualidade passa a vir do formato **servido**: o manifesto já entrega
+  `audio_quality` (`HI_RES_LOSSLESS`, `LOSSLESS`, `HIGH`, `LOW`), o `Source`
+  expõe `served_quality()` e o player mapeia para `hi_res`, `lossless` ou
+  `lossy`. Sem tier servido (engine antigo, BTS v1, fonte sem metadado) vale a
+  derivação por formato e pedido. `quality_label` continua vindo do formato.
+  Spec em `docs/specs/2026-11-02-served-quality-tier.md`.
 - `talune-api`: item de `MIX_LIST` passa de `type=mix` para
   `item_types::PLAYLIST` com `subtype=mix`. O app só navega `artist`, `album`,
   `playlist` e `track`; `mix` era descartado. `catalog.playlist` agora resolve

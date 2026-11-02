@@ -89,8 +89,8 @@ impl Resolver for TidalResolver {
             if legacy {
                 return Err(anyhow::Error::new(PlaybackError::Encrypted));
             }
-            let path = prepare(&client, track_id, &quality).await?;
-            tokio::task::spawn_blocking(move || decode_cached(&path))
+            let prepared = prepare(&client, track_id, &quality).await?;
+            tokio::task::spawn_blocking(move || decode_cached(&prepared.path))
                 .await
                 .map_err(|error| anyhow!("decode: {error}"))?
         })
@@ -181,11 +181,15 @@ async fn buffered_open(
     track_id: i64,
     quality: &str,
 ) -> anyhow::Result<Box<dyn Source>> {
-    let path = prepare(&client, track_id, quality).await?;
-    let decoded = tokio::task::spawn_blocking(move || decode_cached(&path))
+    let prepared = prepare(&client, track_id, quality).await?;
+    let quality = prepared.quality.clone();
+    let decoded = tokio::task::spawn_blocking(move || decode_cached(&prepared.path))
         .await
         .map_err(|error| anyhow!("decode: {error}"))??;
-    Ok(Box::new(DecodedSource::new(Arc::new(decoded))))
+    Ok(Box::new(DecodedSource::with_quality(
+        Arc::new(decoded),
+        quality,
+    )))
 }
 
 fn denied(error: &anyhow::Error) -> bool {

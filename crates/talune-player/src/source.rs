@@ -13,6 +13,9 @@ pub trait Source: Send {
     fn is_buffering(&self) -> bool {
         false
     }
+    fn served_quality(&self) -> Option<&str> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,11 +51,24 @@ impl std::error::Error for SourceError {}
 pub struct DecodedSource {
     decoded: Arc<Decoded>,
     cursor: usize,
+    served_quality: Option<String>,
 }
 
 impl DecodedSource {
     pub fn new(decoded: Arc<Decoded>) -> Self {
-        Self { decoded, cursor: 0 }
+        Self {
+            decoded,
+            cursor: 0,
+            served_quality: None,
+        }
+    }
+
+    pub fn with_quality(decoded: Arc<Decoded>, served_quality: impl Into<String>) -> Self {
+        Self {
+            decoded,
+            cursor: 0,
+            served_quality: Some(served_quality.into()),
+        }
     }
 }
 
@@ -94,6 +110,10 @@ impl Source for DecodedSource {
     fn buffered_frames(&self) -> usize {
         self.decoded.frames().saturating_sub(self.cursor)
     }
+
+    fn served_quality(&self) -> Option<&str> {
+        self.served_quality.as_deref()
+    }
 }
 
 #[cfg(test)]
@@ -134,5 +154,13 @@ mod tests {
     fn decoded_source_never_buffers() {
         let source = DecodedSource::new(Arc::new(fixture_decoded(10)));
         assert!(!source.is_buffering());
+    }
+
+    #[test]
+    fn decoded_source_reports_served_quality_when_known() {
+        let source = DecodedSource::new(Arc::new(fixture_decoded(10)));
+        assert_eq!(source.served_quality(), None);
+        let source = DecodedSource::with_quality(Arc::new(fixture_decoded(10)), "HIGH");
+        assert_eq!(source.served_quality(), Some("HIGH"));
     }
 }
