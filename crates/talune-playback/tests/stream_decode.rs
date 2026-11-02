@@ -146,6 +146,7 @@ fn decoder_thread_matches_full_decode() {
         SegmentReader::new(init.to_vec(), rx, cancel.clone()),
         "mp4",
         0,
+        None,
         ring.clone(),
         cancel,
     );
@@ -175,12 +176,128 @@ fn decoder_thread_skips_frames() {
         SegmentReader::new(init.to_vec(), rx, cancel.clone()),
         "mp4",
         1000,
+        None,
         ring.clone(),
         cancel,
     );
     let pcm = drain(&ring);
     handle.join().unwrap();
     assert_eq!(pcm, full.pcm[1000 * 4..]);
+}
+
+#[test]
+fn decoder_thread_applies_skip_and_limit() {
+    let init = include_bytes!("fixtures/init.mp4");
+    let first = include_bytes!("fixtures/seg1.m4s");
+    let mut file = init.to_vec();
+    file.extend_from_slice(first);
+    let path = std::env::temp_dir().join("talune-stream-limit-fixture.m4a");
+    let _ = fs::remove_file(&path);
+    fs::write(&path, &file).unwrap();
+    let full = talune_playback::decode(&path).unwrap();
+    let _ = fs::remove_file(&path);
+
+    let (tx, rx) = channel();
+    tx.try_send(Ok(first.to_vec())).unwrap();
+    drop(tx);
+    let ring = PcmRing::new(44_100 * 3);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let handle = spawn_decoder(
+        SegmentReader::new(init.to_vec(), rx, cancel.clone()),
+        "mp4",
+        1_000,
+        Some(1_000),
+        ring.clone(),
+        cancel,
+    );
+    let pcm = drain(&ring);
+    handle.join().unwrap();
+    assert_eq!(pcm, full.pcm[1_000 * 4..2_000 * 4]);
+}
+
+fn fragments(name: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let bytes = fs::read(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name),
+    )
+    .expect("fixture");
+    let mut init_end = None;
+    let mut starts = Vec::new();
+    let mut at = 0usize;
+    while at + 8 <= bytes.len() {
+        let size = u32::from_be_bytes(bytes[at..at + 4].try_into().expect("size")) as usize;
+        assert!(
+            size >= 8 && at + size <= bytes.len(),
+            "caixa inválida em {name}"
+        );
+        if &bytes[at + 4..at + 8] == b"styp" {
+            init_end.get_or_insert(at);
+            starts.push(at);
+        }
+        at += size;
+    }
+    let init_end = init_end.expect("init");
+    starts.push(bytes.len());
+    let segments = starts
+        .windows(2)
+        .map(|window| bytes[window[0]..window[1]].to_vec())
+        .collect();
+    (bytes[..init_end].to_vec(), segments)
+}
+
+fn decode_fixture(name: &str) -> talune_player::Decoded {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    talune_playback::decode(&path).expect("decode")
+}
+
+fn stream_fixture(name: &str, skip: u64, limit: Option<u64>) -> Vec<u8> {
+    let (init, segments) = fragments(name);
+    let (tx, rx) = channel();
+    for segment in &segments {
+        tx.try_send(Ok(segment.clone())).expect("segmento");
+    }
+    drop(tx);
+    let ring = PcmRing::new(44_100 * 3);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let handle = spawn_decoder(
+        SegmentReader::new(init, rx, cancel.clone()),
+        "mp4",
+        skip,
+        limit,
+        ring.clone(),
+        cancel,
+    );
+    let pcm = drain(&ring);
+    handle.join().unwrap();
+    pcm
+}
+
+#[test]
+fn streams_aac_lc_segments_like_the_file() {
+    let full = decode_fixture("aac-lc.mp4");
+    assert_eq!(full.pcm.len() / 4, 44_100);
+    let (init, _) = fragments("aac-lc.mp4");
+    let trim = talune_playback::stream::mp4::trim_from_init(&init).expect("trim");
+    let frames = trim.frames(full.sample_rate);
+    assert_eq!(frames.offset, 1_024);
+    let pcm = stream_fixture("aac-lc.mp4", frames.offset, frames.length);
+    assert_eq!(pcm, full.pcm);
+}
+
+#[test]
+fn streams_he_aac_segments_like_the_file() {
+    let full = decode_fixture("he-aac.mp4");
+    assert_eq!(full.sample_rate, 44_100);
+    assert_eq!(full.pcm.len() / 4, 44_062);
+    let (init, _) = fragments("he-aac.mp4");
+    let trim = talune_playback::stream::mp4::trim_from_init(&init).expect("trim");
+    let frames = trim.frames(full.sample_rate);
+    assert_eq!(frames.offset, 3_042);
+    let pcm = stream_fixture("he-aac.mp4", frames.offset, frames.length);
+    assert_eq!(pcm, full.pcm);
 }
 
 #[tokio::test]

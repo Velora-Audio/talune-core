@@ -43,6 +43,11 @@ pub fn trim_from_path(path: &Path) -> Option<Trim> {
     trim_from_moov(&moov)
 }
 
+pub fn trim_from_init(init: &[u8]) -> Option<Trim> {
+    let moov = read_moov(&mut std::io::Cursor::new(init))?;
+    trim_from_moov(&moov)
+}
+
 pub fn read_moov(reader: &mut (impl Read + Seek)) -> Option<Vec<u8>> {
     for index in 0..MAX_BOXES {
         let mut header = [0u8; 8];
@@ -344,5 +349,49 @@ mod tests {
         .expect("he-aac trim");
         assert!(he.priming > 0);
         assert!(he.length.is_some());
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(name),
+        )
+        .expect("fixture")
+    }
+
+    fn init_of(bytes: &[u8]) -> &[u8] {
+        let mut at = 0usize;
+        while at + 8 <= bytes.len() {
+            let size = u32::from_be_bytes(bytes[at..at + 4].try_into().expect("size")) as usize;
+            if size < 8 || at + size > bytes.len() {
+                break;
+            }
+            if &bytes[at + 4..at + 8] == b"styp" {
+                return &bytes[..at];
+            }
+            at += size;
+        }
+        panic!("sem styp");
+    }
+
+    #[test]
+    fn init_trim_comes_from_the_moov() {
+        let aac = fixture("aac-lc.mp4");
+        let trim = trim_from_init(init_of(&aac)).expect("aac-lc init trim");
+        assert_eq!(trim.timescale, 44_100);
+        assert_eq!(trim.priming, 1_024);
+        assert_eq!(trim.length, Some(44_100));
+
+        let he = fixture("he-aac.mp4");
+        let trim = trim_from_init(init_of(&he)).expect("he-aac init trim");
+        assert_eq!(trim.priming, 3_042);
+        assert_eq!(trim.length, Some(44_100));
+    }
+
+    #[test]
+    fn flac_init_has_no_trim() {
+        let flac = fixture("init.mp4");
+        assert_eq!(trim_from_init(&flac), None);
     }
 }

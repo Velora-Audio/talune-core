@@ -517,12 +517,13 @@ pub fn spawn_decoder<R: MediaSource + 'static>(
     source: R,
     hint: &'static str,
     skip_frames: u64,
+    limit_frames: Option<u64>,
     ring: Arc<PcmRing>,
     cancel: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            decode_loop(source, hint, skip_frames, &ring, &cancel)
+            decode_loop(source, hint, skip_frames, limit_frames, &ring, &cancel)
         }));
         match result {
             Ok(Ok(())) => ring.close(),
@@ -536,6 +537,7 @@ fn decode_loop<R: MediaSource + 'static>(
     source: R,
     hint: &'static str,
     skip_frames: u64,
+    limit_frames: Option<u64>,
     ring: &PcmRing,
     cancel: &AtomicBool,
 ) -> Result<()> {
@@ -546,6 +548,7 @@ fn decode_loop<R: MediaSource + 'static>(
         return Err(anyhow!("formato sem bytes por frame"));
     }
     let mut skipped = 0u64;
+    let mut delivered = 0u64;
     loop {
         if cancel.load(Ordering::SeqCst) {
             break;
@@ -564,8 +567,22 @@ fn decode_loop<R: MediaSource + 'static>(
             chunk.drain(..drop_frames * frame_bytes);
             skipped = skip_frames;
         }
-        let frames = chunk.len() / frame_bytes;
+        let mut frames = chunk.len() / frame_bytes;
+        if let Some(limit) = limit_frames {
+            let remaining = limit.saturating_sub(delivered);
+            if remaining == 0 {
+                break;
+            }
+            if frames as u64 > remaining {
+                chunk.truncate(remaining as usize * frame_bytes);
+                frames = remaining as usize;
+            }
+            delivered += frames as u64;
+        }
         if frames > 0 && !ring.push(chunk, frames) {
+            break;
+        }
+        if limit_frames.is_some_and(|limit| delivered >= limit) {
             break;
         }
     }
