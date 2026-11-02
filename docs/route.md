@@ -28,10 +28,10 @@ o código vence: corrija o documento antes de continuar.
 | v2 search/track/manifest | `v2.rs` | feito; `trackManifests` seleciona formato ([ADR 0018](adr/0018-track-manifests-format-selection.md)) |
 | BTS + DASH em claro | `manifest.rs`, `dash.rs` | feito; cifra/DRM recusa com erro tipado ([ADR 0012](adr/0012-community-playback-drm-policy.md)) |
 | DASH/AAC-LC (`HIGH`) | `talune-playback/src/dash.rs` | feito |
-| HE-AAC/SBR (`LOW`) | `talune-playback/src/stream/decode.rs` | feito em arquivo/cache; streaming sem trim |
-| Trim de AAC (`elst`/`iTunSMPB`) | `talune-playback/src/stream/mp4.rs` | feito em arquivo/cache |
+| HE-AAC/SBR (`LOW`) | `talune-playback/src/stream/decode.rs` | feito em arquivo/cache e streaming, com trim do init |
+| Trim de AAC (`elst`/`iTunSMPB`) | `talune-playback/src/stream/mp4.rs` | feito em arquivo/cache e streaming |
 | Download retomável por `Range` | `talune-playback/src/lib.rs` | feito para BTS/segmento |
-| DASH FLAC por segmento + ring PCM | `talune-playback/src/stream` | feito; `Streaming` opt-in |
+| DASH FLAC/AAC por segmento + ring PCM | `talune-playback/src/stream` | feito; `Streaming` opt-in ([spec](specs/2026-11-02-aac-streaming.md)) |
 | Cache write-through `.part` | `talune-playback/src/cache.rs` | feito |
 | FLAC + AAC-LC (Symphonia 0.6.1) | `talune-playback/src/lib.rs` | feito |
 | WASAPI shared/exclusive + bit-perfect | `talune-windows/engine/src/win.rs` | feito |
@@ -62,13 +62,12 @@ Não afirmar que existe:
 - Superfície FFI (`talune-ffi`); a spec está em
   `specs/2026-11-01-ffi-runtime-auth.md`, sem código.
 - Sinks Apple/Android nos repos de plataforma.
-- Streaming BTS por `Range` (DASH FLAC já existe).
+- Streaming BTS por `Range` (DASH FLAC/AAC já existe).
 - Alertas, notificações e novidades personalizadas.
 - Gênero musical (a API não expõe).
 - Capa animada na UI.
 - Letras por palavra ou sílaba.
 - Atmos, DRM, Widevine, PlayReady ou FairPlay.
-- Trim de AAC no streaming DASH contínuo.
 - Playlist local própria.
 - Detalhe de mix no catálogo: o core resolve o item (`playlist` com
   `subtype=mix`) por `pages/mix?mixId=...` com fallback `playlists/{id}`

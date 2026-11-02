@@ -17,7 +17,7 @@ bit-perfect, sem contornar DRM.
 cache hit? devolve arquivo e encerra
   → playbackinfo
   → recusa PREVIEW
-  → manifest DASH FLAC em fMP4
+  → manifest DASH FLAC/AAC em fMP4
   → GET init + segmento 0
   → probe Symphonia no buffer
   → fetcher em série a partir do segmento 1
@@ -29,12 +29,12 @@ cache hit? devolve arquivo e encerra
 O primeiro som sai depois de `init` + primeiro segmento. O resolver nasce
 `StreamMode::Buffered`; a plataforma escolhe. A engine Windows usa
 `Streaming` como padrão desde 2026-11-01 e cai para `Buffered` quando o
-manifesto não é DASH FLAC ou quando a abertura do stream falha por transporte
-ou decode. O app Apple ativa `StreamMode::Streaming` explicitamente.
+manifesto não é DASH FLAC/AAC ou quando a abertura do stream falha por
+transporte ou decode. O app Apple ativa `StreamMode::Streaming` explicitamente.
 
 Fallback de abertura (`TidalResolver::open`): erro de transporte
 (`FetchError::Network`/`Expired`/status), erro de decode, manifesto não-DASH
-ou codec não-FLAC notifica um `StreamFallback`
+ou codec fora de FLAC/AAC notifica um `StreamFallback`
 (`unsupported|transport|decode`) e repete a abertura pelo caminho `Buffered`
 na mesma qualidade. Erros terminais (DRM, criptografia, credencial, tier,
 rate limit e cancelamento) não fazem fallback; `TierTooLow`/`Preview`
@@ -133,8 +133,9 @@ recebe `PlaybackError::Encrypted`; um MPD com `ContentProtection` recebe
 ## 6. Decode
 
 - Symphonia 0.6.1 (features `flac`, `aac`, `isomp4`).
-- DASH FLAC: decode incremental por pacote em `PcmDecoder`; a thread de decode
-  enche o ring PCM e o player puxa por `Source`.
+- DASH FLAC/AAC: decode incremental por pacote em `PcmDecoder`; a thread de
+  decode enche o ring PCM e o player puxa por `Source`. AAC aplica o trim do
+  `elst` do init por `skip`/limite de frames.
 - BTS/cache hit: `decode_reader` decodifica o arquivo inteiro em memória
   quando o caminho buffered é usado; é o caminho **sem trim**: quem precisa de
   gapless usa `decode` (migra os MP4 trim) e `decode_reader_with_trim` explicitamente.
@@ -146,7 +147,8 @@ recebe `PlaybackError::Encrypted`; um MPD com `ContentProtection` recebe
   resample.
 - O caminho DASH não trata `UnexpectedEof` como fim de faixa; erro de rede vira
   `Pull::Failed`, não `TrackEnded`.
-- Fase 1 aceita DASH FLAC. DASH AAC (`HIGH`/`LOW`) cai em `Buffered`.
+- Fase 1 aceita DASH FLAC e AAC (`HIGH`/`LOW`); init AAC sem trim cai em
+  `Buffered`.
 
 ## 7. Fila
 

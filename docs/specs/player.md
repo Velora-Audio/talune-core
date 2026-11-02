@@ -156,10 +156,10 @@ Implementação TIDAL: `talune_playback::resolver::TidalResolver`, com
   não toca.
 - Volume de software só em shared.
 - Volume de hardware e release explícito de device não existem.
-- DASH FLAC usa `StreamSource`; BTS legado continua baixando a faixa inteira.
+- DASH FLAC/AAC usa `StreamSource`; BTS legado continua baixando a faixa
+  inteira.
 - Falha de source reabre uma vez em `Buffered` a partir da posição ouvida; se
   a reabertura também falhar, a faixa encerra com `playback_failed`.
-- Trim de AAC não cobre o streaming DASH contínuo.
 
 ## 12. Testes
 

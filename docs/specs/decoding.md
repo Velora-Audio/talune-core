@@ -75,8 +75,10 @@ como degradação, não como HE-AAC.
 - MP4/AAC usa `edts/elst` para cortar priming e padding.
 - `iTunSMPB` cobre arquivos sem edit list útil.
 - `PcmDecoder` aplica o trim no arquivo e no cache, e corrige o alvo de seek.
-- O streaming DASH contínuo ainda não aplica o trim: o `moov` não está
-  completo antes do primeiro segmento.
+- O streaming DASH lê o `elst` do `moov` do init e aplica `skip`/limite na
+  thread de decode. Seek dentro de segmento em HE-AAC tem aquecimento de SBR
+  (~200 ms) e não é bit-exato; AAC-LC é.
+- Init AAC sem `elst`/`iTunSMPB` cai em `Buffered` para não perder gapless.
 - O caminho de fila preenche o buffer com a próxima faixa quando o formato é
   igual; o trim do encoder agora é responsabilidade do decoder de arquivo.
 
@@ -141,5 +143,4 @@ serve para detectar regressão grosseira.
 - Resample, crossfade e DSP.
 - Buffer progressivo completo e seek por Range no BTS; só o retry de download
   é retomável nesta rodada.
-- Trim de AAC no streaming DASH contínuo.
 - Decode em mobile; lá o player nativo resolve o ticket.

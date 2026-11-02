@@ -73,4 +73,3 @@ os `formats`.
 - Troca de qualidade ao vivo (`quality.set`).
 - EAC3_JOC (Atmos): não pedido, não mapeado; se vier, decode recusa com
   erro tipado.
-- Trim de HE-AAC no streaming contínuo (limitação pré-existente).
