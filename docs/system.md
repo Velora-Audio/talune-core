@@ -26,8 +26,8 @@ o app oficial no uso diário, com biblioteca, busca, fila, letras, rádio, mixes
 | Sessão do desktop oficial (legado) | feito, experimental |
 | Catálogo v1/v2 | feito |
 | BTS + DASH em claro | feito; DRM/OLD_AES recusam |
-| DASH/AAC | parcial, download completo; AAC-LC/HE-AAC |
-| FLAC + AAC + decode | feito, Symphonia/rusty_aac, full-file |
+| DASH/AAC | feito; streaming por segmento e buffered; AAC-LC/HE-AAC |
+| FLAC + AAC + decode | feito, Symphonia/rusty_aac, incremental no streaming |
 | WASAPI shared | feito |
 | WASAPI exclusive | feito, opt-in |
 | Bit-perfect com valid bits | feito |

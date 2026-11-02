@@ -175,6 +175,15 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
 
 ## Pendências
 
+- Planejado (sem implementação): troca de qualidade ao vivo no player, com
+  recarga da faixa na posição ouvida, teto declarado e renegociação de
+  saída. Contrato em `talune-protocol/docs/specs/2026-11-02-quality-set.md`;
+  desenho em [specs/2026-11-02-quality-set.md](specs/2026-11-02-quality-set.md).
+- Planejado (sem implementação): sorteio por escopo no core (faixas,
+  favoritos, álbuns, artistas e playlists), com escolha determinística por
+  seed e origem devolvida na fila. Depende da persistência da fila. Contrato
+  em `talune-protocol/docs/specs/2026-11-02-queue-shuffle-scope.md`; desenho
+  em [specs/2026-11-02-queue-shuffle-scope.md](specs/2026-11-02-queue-shuffle-scope.md).
 - Implementar `talune-ffi` e bindings Swift/Kotlin conforme
   [spec](specs/2026-11-01-ffi-runtime-auth.md); Apple e Android estão bloqueados
   até lá.
@@ -194,6 +203,10 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
   Keystore/EncryptedSharedPreferences em `talune-android` (pendente).
 - Atualizar Android para `Auth::new(config, store)`; Windows e Apple já
   adaptados.
+- Streaming de AAC: quando o decoder recusa o config SBR, o caminho deve cair
+  para `Buffered` em vez de degradar o núcleo para 22,05 kHz; a decisão e as
+  demais pendências do AAC estão em
+  [specs/2026-11-02-aac-streaming.md](specs/2026-11-02-aac-streaming.md) §8.
 
 ## Critério para a primeira UI
 
