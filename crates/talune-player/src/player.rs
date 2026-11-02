@@ -1,7 +1,7 @@
 use crate::audio::{apply_volume, frame_bytes, AudioFormat};
 use crate::event::PlayerEvent;
 use crate::output::{Output, OutputError, OutputFactory, OutputMode};
-use crate::quality::{label, tier};
+use crate::quality::{label, resolved_tier};
 use crate::resolver::Resolver;
 use crate::source::{Pull, Source, SourceError, SourceHandle};
 use std::collections::VecDeque;
@@ -318,6 +318,7 @@ struct Segment {
     total_frames: Option<u64>,
     start: u64,
     offset: usize,
+    served_quality: Option<String>,
 }
 
 #[derive(Clone)]
@@ -327,6 +328,7 @@ struct Loaded {
     source: SourceHandle,
     format: AudioFormat,
     total_frames: Option<u64>,
+    served_quality: Option<String>,
 }
 
 enum NextSlot {
@@ -715,16 +717,17 @@ impl Engine {
         start_seconds: f64,
     ) {
         self.loading_current = false;
-        let (format, total_frames, seek_error) = match source.lock() {
+        let (format, total_frames, served_quality, seek_error) = match source.lock() {
             Ok(mut source) => {
                 let format = source.format();
                 let total_frames = source.total_frames();
+                let served_quality = source.served_quality().map(str::to_owned);
                 let frame = seconds_to_frames(start_seconds, format.sample_rate);
                 let frame = total_frames
                     .map(|total| (frame as u64).min(total))
                     .unwrap_or(frame as u64);
                 let error = source.seek(frame).err();
-                (format, total_frames, error)
+                (format, total_frames, served_quality, error)
             }
             Err(_) => {
                 self.fail(error_codes::PLAYBACK_FAILED, "source indisponível");
@@ -753,6 +756,7 @@ impl Engine {
             total_frames,
             start: 0,
             offset: frame as usize,
+            served_quality,
         });
         self.write_frame = frame as usize;
         self.index = index;
@@ -783,10 +787,11 @@ impl Engine {
         }
         match result {
             Ok(source) => {
-                let (format, total_frames) = {
+                let (format, total_frames, served_quality) = {
                     let format = source.as_ref().format();
                     let total = source.as_ref().total_frames();
-                    (format, total)
+                    let served = source.as_ref().served_quality().map(str::to_owned);
+                    (format, total, served)
                 };
                 if total_frames == Some(0) {
                     self.next = NextSlot::Idle;
@@ -800,6 +805,7 @@ impl Engine {
                     source: std::sync::Arc::new(std::sync::Mutex::new(source)),
                     format,
                     total_frames,
+                    served_quality,
                 });
             }
             Err(error) => {
@@ -1046,6 +1052,7 @@ impl Engine {
             total_frames: loaded.total_frames,
             start: self.enqueued,
             offset: 0,
+            served_quality: loaded.served_quality,
         });
         self.write_frame = 0;
         true
@@ -1128,6 +1135,7 @@ impl Engine {
                     total_frames: loaded.total_frames,
                     start: 0,
                     offset: 0,
+                    served_quality: loaded.served_quality,
                 });
                 self.index = loaded.index;
                 self.write_frame = 0;
@@ -1225,6 +1233,7 @@ impl Engine {
                 source: later.source,
                 format: later.format,
                 total_frames: later.total_frames,
+                served_quality: later.served_quality,
             }));
         }
         self.segments.clear();
@@ -1761,7 +1770,12 @@ impl Engine {
             device: self.device_name.clone(),
             device_id: self.device_id.clone(),
             mode: self.mode.map(|mode| mode.as_str().to_string()),
-            quality_tier: tier(Some(&front.format), &self.quality).map(str::to_owned),
+            quality_tier: resolved_tier(
+                front.served_quality.as_deref(),
+                Some(&front.format),
+                &self.quality,
+            )
+            .map(str::to_owned),
             quality_label: label(&front.format),
         }));
     }
@@ -1832,7 +1846,13 @@ impl Engine {
             seq: None,
             source: self.source.clone(),
             quality_tier: front
-                .and_then(|front| tier(Some(&front.format), &self.quality))
+                .and_then(|front| {
+                    resolved_tier(
+                        front.served_quality.as_deref(),
+                        Some(&front.format),
+                        &self.quality,
+                    )
+                })
                 .map(str::to_owned),
             quality_label: front.and_then(|front| label(&front.format)),
             volume_forced: Some(self.volume_forced),

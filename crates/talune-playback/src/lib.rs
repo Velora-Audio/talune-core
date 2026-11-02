@@ -35,9 +35,17 @@ fn fallback_to_playback_info(error: &talune_api::PlaybackError) -> bool {
     !matches!(error, talune_api::PlaybackError::RateLimited(_))
 }
 
-pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<PathBuf> {
+pub struct Prepared {
+    pub path: PathBuf,
+    pub quality: String,
+}
+
+pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<Prepared> {
     if let Some(path) = cache::find(track_id, quality)? {
-        return Ok(path);
+        return Ok(Prepared {
+            path,
+            quality: quality.to_string(),
+        });
     }
 
     let info = playback_manifest(client, track_id, quality).await?;
@@ -47,7 +55,10 @@ pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<
     let actual_quality = info.audio_quality.as_deref().unwrap_or(quality);
     if actual_quality != quality {
         if let Some(path) = cache::find(track_id, actual_quality)? {
-            return Ok(path);
+            return Ok(Prepared {
+                path,
+                quality: actual_quality.to_string(),
+            });
         }
     }
 
@@ -71,7 +82,10 @@ pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<
         (plain, "flac")
     };
 
-    cache::store(track_id, actual_quality, extension, &plain)
+    cache::store(track_id, actual_quality, extension, &plain).map(|path| Prepared {
+        path,
+        quality: actual_quality.to_string(),
+    })
 }
 
 const FETCH_ATTEMPTS: u32 = 3;

@@ -23,6 +23,7 @@ enum Inner {
 
 pub struct StreamSource {
     inner: Inner,
+    served_quality: Option<String>,
 }
 
 struct StreamSetup {
@@ -96,7 +97,7 @@ impl StreamSource {
                 .await;
         if let Some(path) = cache::find(track_id, quality)? {
             if let Ok(source) = Self::from_file(&path) {
-                return Ok(source);
+                return Ok(source.serving(quality));
             }
         }
 
@@ -110,7 +111,7 @@ impl StreamSource {
             if actual_quality != quality {
                 if let Some(path) = cache::find(track_id, &actual_quality)? {
                     if let Ok(source) = Self::from_file(&path) {
-                        return Ok(source);
+                        return Ok(source.serving(&actual_quality));
                     }
                 }
             }
@@ -155,6 +156,7 @@ impl StreamSource {
             .map_err(|error| anyhow!(error.to_string()))?;
         Ok(Self {
             inner: Inner::Stream(Box::new(inner)),
+            served_quality: Some(actual_quality),
         })
     }
 
@@ -162,7 +164,13 @@ impl StreamSource {
         let source = FileSource::open(path)?;
         Ok(Self {
             inner: Inner::File(Box::new(source)),
+            served_quality: None,
         })
+    }
+
+    fn serving(mut self, quality: impl Into<String>) -> Self {
+        self.served_quality = Some(quality.into());
+        self
     }
 
     #[cfg(test)]
@@ -200,6 +208,7 @@ impl StreamSource {
         inner.start(1, prefix, 0, None).expect("start");
         Self {
             inner: Inner::Stream(Box::new(inner)),
+            served_quality: Some("LOSSLESS".to_string()),
         }
     }
 }
@@ -245,6 +254,10 @@ impl Source for StreamSource {
             Inner::File(_) => false,
             Inner::Stream(source) => source.is_buffering(),
         }
+    }
+
+    fn served_quality(&self) -> Option<&str> {
+        self.served_quality.as_deref()
     }
 }
 
@@ -809,6 +822,15 @@ mod tests {
             &full.pcm[start..start + frames * frame_bytes],
             "seek não descartou os frames errados"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_reports_the_served_quality() {
+        let (init, first) = fixture();
+        let format = fixture_format(&init, &first);
+        let source =
+            StreamSource::from_segments(init, Arc::new(vec![first]), vec![0.0], format, None);
+        assert_eq!(source.served_quality(), Some("LOSSLESS"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

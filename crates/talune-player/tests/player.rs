@@ -623,6 +623,29 @@ impl Resolver for SwitchResolver {
     }
 }
 
+struct ServedResolver {
+    decoded: Decoded,
+    served: Option<String>,
+}
+
+impl Resolver for ServedResolver {
+    fn load(&self, _track_id: i64, _quality: &str) -> LoadFuture {
+        Box::pin(async { Err(anyhow::anyhow!("use open")) })
+    }
+
+    fn open(&self, _track_id: i64, _quality: &str) -> OpenFuture {
+        let decoded = Arc::new(self.decoded.clone());
+        let served = self.served.clone();
+        Box::pin(async move {
+            let source: Box<dyn Source> = match served {
+                Some(quality) => Box::new(DecodedSource::with_quality(decoded, quality)),
+                None => Box::new(DecodedSource::new(decoded)),
+            };
+            Ok(source)
+        })
+    }
+}
+
 fn tone(value: i16, frames: usize, sample_rate: u32) -> Decoded {
     let mut pcm = Vec::with_capacity(frames * 2);
     for _ in 0..frames {
@@ -1724,6 +1747,56 @@ fn play_reports_source_and_quality_in_snapshot_and_events() {
     assert_eq!(snapshot.quality_label.as_deref(), Some("16-BIT 8KHZ"));
     assert_eq!(snapshot.volume_forced, Some(false));
     assert_eq!(harness.player.queue().source, Some(source));
+}
+
+#[test]
+fn served_quality_from_source_drives_tier_and_keeps_label() {
+    let resolver = Arc::new(ServedResolver {
+        decoded: tone(1, 800, 44_100),
+        served: Some("HIGH".to_string()),
+    });
+    let mut harness = harness_resolver(resolver, false);
+    harness.player.play(PlayRequest {
+        quality: "HI_RES_LOSSLESS".to_string(),
+        ..request(vec![1], false)
+    });
+    let events = collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    let Some(PlayerEvent::TrackStarted(started)) = events.last() else {
+        panic!("track.started ausente");
+    };
+    assert_eq!(started.quality_tier.as_deref(), Some("lossy"));
+    assert_eq!(started.quality_label.as_deref(), Some("16-BIT 44.1KHZ"));
+
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.quality_tier.as_deref(), Some("lossy"));
+    assert_eq!(snapshot.quality_label.as_deref(), Some("16-BIT 44.1KHZ"));
+}
+
+#[test]
+fn missing_served_quality_keeps_request_and_format_tier() {
+    let resolver = Arc::new(ServedResolver {
+        decoded: tone(1, 800, 44_100),
+        served: None,
+    });
+    let mut harness = harness_resolver(resolver, false);
+    harness.player.play(PlayRequest {
+        quality: "HI_RES_LOSSLESS".to_string(),
+        ..request(vec![1], false)
+    });
+    let events = collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    let Some(PlayerEvent::TrackStarted(started)) = events.last() else {
+        panic!("track.started ausente");
+    };
+    assert_eq!(started.quality_tier.as_deref(), Some("lossless"));
+    assert_eq!(started.quality_label.as_deref(), Some("16-BIT 44.1KHZ"));
 }
 
 #[test]

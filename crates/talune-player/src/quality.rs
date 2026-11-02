@@ -16,6 +16,25 @@ pub fn tier(format: Option<&AudioFormat>, requested: &str) -> Option<&'static st
     }
 }
 
+pub fn resolved_tier(
+    served: Option<&str>,
+    format: Option<&AudioFormat>,
+    requested: &str,
+) -> Option<&'static str> {
+    served
+        .and_then(served_tier)
+        .or_else(|| tier(format, requested))
+}
+
+pub fn served_tier(served: &str) -> Option<&'static str> {
+    match served.trim().to_ascii_uppercase().as_str() {
+        "HI_RES_LOSSLESS" => Some(quality_tiers::HI_RES),
+        "LOSSLESS" => Some(quality_tiers::LOSSLESS),
+        "HIGH" | "LOW" => Some(quality_tiers::LOSSY),
+        _ => None,
+    }
+}
+
 pub fn label(format: &AudioFormat) -> Option<String> {
     let bits = effective_bits(format)?;
     let rate = sample_rate_upper(format.sample_rate)?;
@@ -94,6 +113,44 @@ mod tests {
     fn empty_format_has_no_tier() {
         assert_eq!(tier(None, "LOSSLESS"), None);
         assert_eq!(tier(Some(&AudioFormat::default()), "LOSSLESS"), None);
+    }
+
+    #[test]
+    fn served_tier_wins_over_format() {
+        let cd = format(44_100, 16, 16);
+        assert_eq!(
+            resolved_tier(Some("HIGH"), Some(&cd), "HI_RES_LOSSLESS"),
+            Some(quality_tiers::LOSSY)
+        );
+        assert_eq!(
+            resolved_tier(Some("LOW"), Some(&cd), "LOSSLESS"),
+            Some(quality_tiers::LOSSY)
+        );
+        assert_eq!(
+            resolved_tier(Some("LOSSLESS"), Some(&cd), "LOSSLESS"),
+            Some(quality_tiers::LOSSLESS)
+        );
+        assert_eq!(
+            resolved_tier(Some("HI_RES_LOSSLESS"), Some(&cd), "HI_RES_LOSSLESS"),
+            Some(quality_tiers::HI_RES)
+        );
+    }
+
+    #[test]
+    fn without_served_tier_format_and_request_decide() {
+        let cd = format(44_100, 16, 16);
+        assert_eq!(
+            resolved_tier(None, Some(&cd), "LOSSLESS"),
+            Some(quality_tiers::LOSSLESS)
+        );
+        assert_eq!(
+            resolved_tier(None, Some(&cd), "LOW"),
+            Some(quality_tiers::LOSSY)
+        );
+        assert_eq!(
+            resolved_tier(Some("FUTURE"), Some(&cd), "LOSSLESS"),
+            Some(quality_tiers::LOSSLESS)
+        );
     }
 
     #[test]
