@@ -124,8 +124,9 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
   player e devolvido em `queue()`, `playback.state` e no snapshot `status`;
   `talune-player/src/quality.rs` deriva `quality_tier` (`lossy`, `lossless`,
   `hi_res`) e `quality_label` do formato negociado com a qualidade pedida;
-  `set_volume(volume, force)` mantém volume 1.0 em exclusivo sem `force` e o
-  snapshot devolve `volume_forced`. Spec em
+  `set_volume(volume, force)` trava a saída em volume 1.0 no exclusivo e
+  também com `force: true` em qualquer modo, e o snapshot devolve
+  `volume_forced`. Spec em
   `talune-protocol/docs/specs/2026-11-02-playback-source-quality.md`.
 - Catálogo v1.6 no core: `catalog.home` real via `pages/home` (v1 200, 3 seções em 2026-10-31); `artist`/`album`/`playlist`/`more`, `guest_available()`, cursor opaco e CLI `catalog-home`. Detalhes em [specs/2026-10-31-catalog-guest.md](specs/2026-10-31-catalog-guest.md). Engine/app pendentes.
 - Home personalizada para usuário: `catalog.home` consulta `pages/for_you`

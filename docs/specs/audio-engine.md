@@ -170,7 +170,7 @@ ou captura com loopback virtual.
 | `stop` | para, drena por padding e grava a faixa atual |
 | `set_device` | troca ID/nome ao vivo, preservando posição |
 | `set_exclusive` | troca shared/exclusive ao vivo, preservando posição |
-| `set_volume` | volume de software em shared; exclusivo força 100% |
+| `set_volume` | volume de software em shared; exclusivo ou volume forçado trava em 100% |
 
 `Snapshot` publica status, faixa, índice, posição, duração, formato,
 dispositivo, bit-perfect, volume, erro e faixas concluídas. Posição desconta o
@@ -201,7 +201,9 @@ Limitações atuais:
 - Pausa em exclusivo libera o DAC; o resume reabre e continua do frame ouvido.
 - Troca de dispositivo e de modo exclusivo é ao vivo.
 - Volume de software só existe em shared. Em exclusivo o volume é forçado a
-  100%; volume de hardware é responsabilidade do DAC/sistema.
+  100%; com "forçar volume" ligado a saída também fica em 100% no shared e o
+  controle passa ao volume do sistema/dispositivo. Volume de hardware é
+  responsabilidade do DAC/sistema.
 
 Medido: Realtek 16/44.1 fecha bit-perfect em exclusivo; 24/96 fecha em 24/32
 quando o formato é anunciado com valid bits corretos; shared sempre marca
