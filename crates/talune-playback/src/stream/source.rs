@@ -1013,6 +1013,18 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn aac_lc_stream_total_matches_the_full_decode() {
+        let format = audio_format("aac-lc.mp4");
+        let frame_bytes = usize::from(format.channels) * usize::from(format.bits / 8);
+        let full = audio_decode("aac-lc.mp4");
+        let source = audio_stream("aac-lc.mp4", aac_starts(), format);
+        assert_eq!(
+            source.total_frames(),
+            Some((full.pcm.len() / frame_bytes) as u64)
+        );
+    }
+
     fn max_difference(actual: &[u8], expected: &[u8]) -> (i32, usize) {
         let mut max = 0i32;
         let mut divergent = 0usize;

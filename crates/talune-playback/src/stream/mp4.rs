@@ -92,10 +92,34 @@ pub fn trim_from_moov(moov: &[u8]) -> Option<Trim> {
     let trak = sound_track(moov)?;
     let timescale = mdhd_timescale(trak)?;
     let edit = edit_list(moov, trak, timescale);
-    match edit {
+    let trim = match edit {
         Some(trim) if trim.priming > 0 => Some(trim),
         _ => itunes_trim(moov, timescale).or(edit),
+    };
+    trim.map(|trim| trim.with_fragment_length(moov))
+}
+
+impl Trim {
+    fn with_fragment_length(mut self, moov: &[u8]) -> Self {
+        if self.length.is_none() {
+            self.length = fragment_length(moov, self.timescale, self.priming);
+        }
+        self
     }
+}
+
+fn fragment_length(moov: &[u8], media: u32, priming: u64) -> Option<u64> {
+    let mehd = child(child(moov, b"mvex")?, b"mehd")?;
+    let duration = if mehd.first() == Some(&1) {
+        u64::from_be_bytes(mehd.get(4..12)?.try_into().ok()?)
+    } else {
+        u64::from(u32::from_be_bytes(mehd.get(4..8)?.try_into().ok()?))
+    };
+    let movie = mvhd_timescale(moov)?;
+    if duration == 0 || movie == 0 || media == 0 {
+        return None;
+    }
+    Some(scale(duration, media, movie).saturating_sub(priming))
 }
 
 fn children(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
@@ -288,6 +312,38 @@ mod tests {
                 timescale: 44_100,
                 priming: 1024,
                 length: None,
+            })
+        );
+    }
+
+    #[test]
+    fn fragment_duration_fills_a_missing_edit_length() {
+        let mut mehd = vec![0u8, 0, 0, 0];
+        mehd.extend_from_slice(&44_100u32.to_be_bytes());
+        let tail = mp4_box(b"mvex", &mp4_box(b"mehd", &mehd));
+        let moov = moov(44_100, &elst(0, &[(0, 2048)]), &tail);
+        assert_eq!(
+            trim_from_moov(&moov),
+            Some(Trim {
+                timescale: 44_100,
+                priming: 2048,
+                length: Some(44_100 - 2048),
+            })
+        );
+    }
+
+    #[test]
+    fn edit_length_wins_over_fragment_duration() {
+        let mut mehd = vec![0u8, 0, 0, 0];
+        mehd.extend_from_slice(&88_200u32.to_be_bytes());
+        let tail = mp4_box(b"mvex", &mp4_box(b"mehd", &mehd));
+        let moov = moov(44_100, &elst(0, &[(44_100, 2048)]), &tail);
+        assert_eq!(
+            trim_from_moov(&moov),
+            Some(Trim {
+                timescale: 44_100,
+                priming: 2048,
+                length: Some(44_100),
             })
         );
     }

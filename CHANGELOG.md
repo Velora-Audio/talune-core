@@ -301,6 +301,15 @@ ToS explícito.
 - Faixa criptografada sem modo legado é recusada antes do download.
 - Redirect OAuth aceita `[::1]`; `localhost` faz bind em `127.0.0.1` sem DNS.
 
+### Fixed
+
+- Duração de faixa transmitida AAC: o `elst` do init real da TIDAL chega com
+  `duration` 0 e só priming, então `mp4::trim_from_moov` ficava sem `length` e
+  o `StreamSource` caía na duração do MPD. Sem `elst`/`iTunSMPB` com tamanho,
+  o trim agora preenche o comprimento útil com `mvex/mehd` (duração dos
+  fragmentos menos priming), e `total_frames`, clamp de seek e limite de
+  decode usam esse valor.
+
 ## [0.1.0] - 2026-10-27
 
 ### Added
