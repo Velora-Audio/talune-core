@@ -9,6 +9,14 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- Seleção de formato pelo `trackManifests` (OAS THIRD_PARTY) com fallback
+  para `playbackinfopostpaywall`: `V1Client.track_manifests` pede os codecs
+  até o tier (`HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`), converte o
+  documento json:api em `PlaybackInfo` e o playback usa a estratégia em
+  `playback_manifest` (buffered, streaming e reload). Baixa entrega HE-AAC
+  96 e Alta AAC-LC 320 de verdade; DRM continua recusa tipada. Spec em
+  `docs/specs/2026-11-02-track-manifests-formats.md` e
+  [ADR 0018](docs/adr/0018-track-manifests-format-selection.md).
 - Origem da fila no player compartilhado: `PlayRequest` e `set_queue`
   carregam `source` (`QueueSource` do protocolo v1.11), guardado junto da
   fila e devolvido em `queue()`, `playback.state` e no snapshot `status`.
