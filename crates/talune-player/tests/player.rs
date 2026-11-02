@@ -704,6 +704,7 @@ fn request(tracks: Vec<i64>, exclusive: bool) -> PlayRequest {
         exclusive,
         start_seconds: 0.0,
         max_seconds: None,
+        source: None,
     }
 }
 
@@ -916,7 +917,7 @@ fn queue_change_cancels_the_stale_preload() {
         Duration::from_secs(2),
         |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
     );
-    harness.player.set_queue(vec![1, 3], 0);
+    harness.player.set_queue(vec![1, 3], 0, None);
     let events = collect_until(&mut harness.events, Duration::from_secs(3), stopped);
     assert_eq!(started_ids(&events), vec![3]);
 }
@@ -1683,4 +1684,97 @@ fn player_events_match_the_protocol_fixture() {
     .to_event()
     .unwrap();
     assert_eq!(event, expected);
+}
+
+#[test]
+fn play_reports_source_and_quality_in_snapshot_and_events() {
+    let mut harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    let source = talune_protocol::payloads::QueueSource {
+        kind: "album".to_string(),
+        title: "Desire".to_string(),
+        item_type: Some("album".to_string()),
+        item_id: Some("7".to_string()),
+    };
+    harness.player.play(PlayRequest {
+        source: Some(source.clone()),
+        ..request(vec![1], false)
+    });
+    let events = collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    let Some(PlayerEvent::TrackStarted(started)) = events.last() else {
+        panic!("track.started ausente");
+    };
+    assert_eq!(started.quality_tier.as_deref(), Some("lossless"));
+    assert_eq!(started.quality_label.as_deref(), Some("16-BIT 8KHZ"));
+
+    let state = collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(event, PlayerEvent::State(_))
+    });
+    assert!(state.iter().any(|event| matches!(
+        event,
+        PlayerEvent::State(state) if state.source == Some(source.clone())
+    )));
+
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.source, Some(source.clone()));
+    assert_eq!(snapshot.quality_tier.as_deref(), Some("lossless"));
+    assert_eq!(snapshot.quality_label.as_deref(), Some("16-BIT 8KHZ"));
+    assert_eq!(snapshot.volume_forced, Some(false));
+    assert_eq!(harness.player.queue().source, Some(source));
+}
+
+#[test]
+fn queue_set_replaces_and_clears_source() {
+    let mut harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    let album = talune_protocol::payloads::QueueSource {
+        kind: "album".to_string(),
+        title: "Desire".to_string(),
+        item_type: Some("album".to_string()),
+        item_id: Some("7".to_string()),
+    };
+    harness.player.play(PlayRequest {
+        source: Some(album.clone()),
+        ..request(vec![1], false)
+    });
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+
+    let search = talune_protocol::payloads::QueueSource {
+        kind: "search".to_string(),
+        title: "Busca".to_string(),
+        item_type: None,
+        item_id: None,
+    };
+    harness.player.set_queue(vec![1], 0, Some(search.clone()));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(harness.player.queue().source, Some(search.clone()));
+    assert_eq!(harness.player.snapshot().source, Some(search));
+
+    harness.player.set_queue(vec![1], 0, None);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(harness.player.queue().source, None);
+    assert_eq!(harness.player.snapshot().source, None);
+}
+
+#[test]
+fn forced_volume_survives_exclusive_mode() {
+    let harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    harness.player.set_volume(0.5, true);
+    harness.player.set_exclusive(true);
+    std::thread::sleep(Duration::from_millis(50));
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.volume_forced, Some(true));
+    assert!((snapshot.volume - 0.5).abs() < f32::EPSILON);
+
+    harness.player.set_volume(0.5, false);
+    std::thread::sleep(Duration::from_millis(50));
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.volume_forced, Some(false));
+    assert!((snapshot.volume - 1.0).abs() < f32::EPSILON);
 }

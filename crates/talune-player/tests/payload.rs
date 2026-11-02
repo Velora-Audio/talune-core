@@ -39,6 +39,7 @@ fn playback_state_omits_buffering_when_unset() {
         buffering: None,
         position_ms: None,
         duration_ms: None,
+        source: None,
     };
     assert_eq!(
         encode(&state),
@@ -53,6 +54,7 @@ fn playback_state_serializes_buffering_when_set() {
         buffering: Some(true),
         position_ms: None,
         duration_ms: None,
+        source: None,
     };
     assert_eq!(
         encode(&state),

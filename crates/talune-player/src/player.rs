@@ -1,6 +1,7 @@
 use crate::audio::{apply_volume, frame_bytes, AudioFormat};
 use crate::event::PlayerEvent;
 use crate::output::{Output, OutputError, OutputFactory, OutputMode};
+use crate::quality::{label, tier};
 use crate::resolver::Resolver;
 use crate::source::{Pull, Source, SourceError, SourceHandle};
 use std::collections::VecDeque;
@@ -10,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use talune_protocol::payloads::{
     DeviceInfo, DeviceLost, DeviceRecovered, ErrorEvent, FinishedTrack, OutputFallback,
-    PlaybackState, Position, QueueChanged, StatusSnapshot, TrackEnded, TrackStarted,
+    PlaybackState, Position, QueueChanged, QueueSource, StatusSnapshot, TrackEnded, TrackStarted,
 };
 use talune_protocol::{error_codes, playback_states, repeat_modes};
 use tokio::runtime::Handle;
@@ -74,12 +75,14 @@ pub struct PlayRequest {
     pub exclusive: bool,
     pub start_seconds: f64,
     pub max_seconds: Option<u64>,
+    pub source: Option<QueueSource>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QueueView {
     pub tracks: Vec<i64>,
     pub index: usize,
+    pub source: Option<QueueSource>,
 }
 
 enum Command {
@@ -92,10 +95,17 @@ enum Command {
     Previous,
     Jump(usize),
     Append(Vec<i64>),
-    SetQueue { tracks: Vec<i64>, index: usize },
+    SetQueue {
+        tracks: Vec<i64>,
+        index: usize,
+        source: Option<QueueSource>,
+    },
     SetRepeat(Repeat),
     SetShuffle(u32),
-    SetVolume(f32),
+    SetVolume {
+        volume: f32,
+        force: bool,
+    },
     SetDevice(Option<String>),
     SetExclusive(bool),
     Shutdown,
@@ -195,8 +205,12 @@ impl Player {
         self.send(Command::Append(tracks));
     }
 
-    pub fn set_queue(&self, tracks: Vec<i64>, index: usize) {
-        self.send(Command::SetQueue { tracks, index });
+    pub fn set_queue(&self, tracks: Vec<i64>, index: usize, source: Option<QueueSource>) {
+        self.send(Command::SetQueue {
+            tracks,
+            index,
+            source,
+        });
     }
 
     pub fn set_repeat(&self, repeat: Repeat) {
@@ -207,8 +221,11 @@ impl Player {
         self.send(Command::SetShuffle(seed));
     }
 
-    pub fn set_volume(&self, volume: f32) {
-        self.send(Command::SetVolume(volume.clamp(0.0, 1.0)));
+    pub fn set_volume(&self, volume: f32, force: bool) {
+        self.send(Command::SetVolume {
+            volume: volume.clamp(0.0, 1.0),
+            force,
+        });
     }
 
     pub fn set_device(&self, device: Option<String>) {
@@ -285,6 +302,10 @@ fn empty_snapshot() -> StatusSnapshot {
         fallback_reason: None,
         buffering: None,
         seq: None,
+        source: None,
+        quality_tier: None,
+        quality_label: None,
+        volume_forced: None,
     }
 }
 
@@ -362,6 +383,7 @@ struct Engine {
     queue: Vec<i64>,
     index: usize,
     quality: String,
+    source: Option<QueueSource>,
     device: Option<String>,
     exclusive: bool,
     autoplay: bool,
@@ -371,6 +393,7 @@ struct Engine {
     next_failed: bool,
     repeat: Repeat,
     volume: f32,
+    volume_forced: bool,
     status: Status,
     output: Option<Box<dyn Output>>,
     segments: VecDeque<Segment>,
@@ -420,6 +443,7 @@ impl Engine {
             queue: Vec::new(),
             index: 0,
             quality: "LOSSLESS".to_string(),
+            source: None,
             device: None,
             exclusive: false,
             autoplay: false,
@@ -429,6 +453,7 @@ impl Engine {
             next_failed: false,
             repeat: Repeat::Off,
             volume: 1.0,
+            volume_forced: false,
             status: Status::Stopped,
             output: None,
             segments: VecDeque::new(),
@@ -521,14 +546,23 @@ impl Engine {
                     self.emit_queue();
                 }
             }
-            Command::SetQueue { tracks, index } => self.set_queue(tracks, index),
+            Command::SetQueue {
+                tracks,
+                index,
+                source,
+            } => self.set_queue(tracks, index, source),
             Command::SetRepeat(repeat) => {
                 self.repeat = repeat;
                 self.reset_next();
             }
             Command::SetShuffle(seed) => self.shuffle_tail(seed),
-            Command::SetVolume(volume) => {
-                self.volume = if self.exclusive { 1.0 } else { volume };
+            Command::SetVolume { volume, force } => {
+                self.volume_forced = force;
+                self.volume = if self.exclusive && !force {
+                    1.0
+                } else {
+                    volume
+                };
             }
             Command::SetDevice(device) => {
                 self.device = device;
@@ -536,7 +570,7 @@ impl Engine {
             }
             Command::SetExclusive(exclusive) => {
                 self.exclusive = exclusive;
-                if exclusive {
+                if exclusive && !self.volume_forced {
                     self.volume = 1.0;
                 }
                 self.reopen_heard();
@@ -553,12 +587,13 @@ impl Engine {
         self.reset_buffering();
         self.queue = request.tracks;
         self.quality = request.quality;
+        self.source = request.source;
         self.device = request.device;
         self.autoplay = request.autoplay;
         self.radio_exhausted = false;
         self.skip_after_radio = false;
         self.exclusive = request.exclusive;
-        if self.exclusive {
+        if self.exclusive && !self.volume_forced {
             self.volume = 1.0;
         }
         self.limit_ms = request
@@ -1382,7 +1417,8 @@ impl Engine {
         }
     }
 
-    fn set_queue(&mut self, tracks: Vec<i64>, index: usize) {
+    fn set_queue(&mut self, tracks: Vec<i64>, index: usize, source: Option<QueueSource>) {
+        self.source = source;
         if tracks.is_empty() {
             self.queue.clear();
             self.index = 0;
@@ -1709,6 +1745,7 @@ impl Engine {
             buffering: self.buffering,
             position_ms: Some(position.position_ms),
             duration_ms: Some(position.duration_ms),
+            source: self.source.clone(),
         }));
     }
 
@@ -1724,6 +1761,8 @@ impl Engine {
             device: self.device_name.clone(),
             device_id: self.device_id.clone(),
             mode: self.mode.map(|mode| mode.as_str().to_string()),
+            quality_tier: tier(Some(&front.format), &self.quality).map(str::to_owned),
+            quality_label: label(&front.format),
         }));
     }
 
@@ -1791,6 +1830,12 @@ impl Engine {
             fallback_reason: self.fallback_reason.clone(),
             buffering: self.buffering,
             seq: None,
+            source: self.source.clone(),
+            quality_tier: front
+                .and_then(|front| tier(Some(&front.format), &self.quality))
+                .map(str::to_owned),
+            quality_label: front.and_then(|front| label(&front.format)),
+            volume_forced: Some(self.volume_forced),
         };
         if let Ok(mut shared) = self.shared.snapshot.lock() {
             *shared = snapshot;
@@ -1798,6 +1843,7 @@ impl Engine {
         if let Ok(mut queue) = self.shared.queue.lock() {
             queue.tracks.clone_from(&self.queue);
             queue.index = self.index;
+            queue.source = self.source.clone();
         }
     }
 }

@@ -1,6 +1,6 @@
 # Status
 
-Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
+Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
 
 ## Feito
 
@@ -100,11 +100,18 @@ Data: 2026-11-01. Fase: core portátil com player compartilhado e streaming DASH
 - CLI `talune` como cliente de desenvolvimento.
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
-<<<<<<< HEAD
-- Core portátil consome `talune-protocol` v1.9 (0.7.0) por path; busca aceita
+- Core portátil consome `talune-protocol` v1.11 (0.9.0) por path; busca aceita
   escopo catálogo/biblioteca, tipos, ordenação e filtros. O player emite
   `playback.state` com `position_ms` e `duration_ms` e implementa `previous`.
   Spec em `talune-protocol/docs/specs/2026-11-01-search-scope-filters.md`.
+- Origem da fila, tier de qualidade e volume forçado no player compartilhado:
+  `PlayRequest`/`queue.set` carregam `source` (`QueueSource`), guardado no
+  player e devolvido em `queue()`, `playback.state` e no snapshot `status`;
+  `talune-player/src/quality.rs` deriva `quality_tier` (`lossy`, `lossless`,
+  `hi_res`) e `quality_label` do formato negociado com a qualidade pedida;
+  `set_volume(volume, force)` mantém volume 1.0 em exclusivo sem `force` e o
+  snapshot devolve `volume_forced`. Spec em
+  `talune-protocol/docs/specs/2026-11-02-playback-source-quality.md`.
 - Catálogo v1.6 no core: `catalog.home` real via `pages/home` (v1 200, 3 seções em 2026-10-31); `artist`/`album`/`playlist`/`more`, `guest_available()`, cursor opaco e CLI `catalog-home`. Detalhes em [specs/2026-10-31-catalog-guest.md](specs/2026-10-31-catalog-guest.md). Engine/app pendentes.
 - Home personalizada para usuário: `catalog.home` consulta `pages/for_you`
   (`deviceType=BROWSER`, fallback `DESKTOP`) antes de `pages/home` e usa

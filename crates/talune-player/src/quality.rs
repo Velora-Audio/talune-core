@@ -1,0 +1,112 @@
+use talune_protocol::payloads::AudioFormat;
+use talune_protocol::quality_tiers;
+
+pub fn tier(format: Option<&AudioFormat>, requested: &str) -> Option<&'static str> {
+    let format = format?;
+    if !has_format(format) {
+        return None;
+    }
+    if requested.trim().eq_ignore_ascii_case("LOW") {
+        return Some(quality_tiers::LOSSY);
+    }
+    if is_hi_res(format) {
+        Some(quality_tiers::HI_RES)
+    } else {
+        Some(quality_tiers::LOSSLESS)
+    }
+}
+
+pub fn label(format: &AudioFormat) -> Option<String> {
+    let bits = effective_bits(format)?;
+    let rate = sample_rate_upper(format.sample_rate)?;
+    Some(format!("{bits}-BIT {rate}"))
+}
+
+fn has_format(format: &AudioFormat) -> bool {
+    format.sample_rate > 0 || format.bits > 0 || format.valid_bits > 0
+}
+
+fn effective_bits(format: &AudioFormat) -> Option<u16> {
+    if format.valid_bits > 0 {
+        Some(format.valid_bits)
+    } else if format.bits > 0 {
+        Some(format.bits)
+    } else {
+        None
+    }
+}
+
+fn is_hi_res(format: &AudioFormat) -> bool {
+    effective_bits(format).is_some_and(|bits| bits > 16) || format.sample_rate > 48_000
+}
+
+fn sample_rate_label(sample_rate: u32) -> Option<String> {
+    if sample_rate == 0 {
+        return None;
+    }
+    Some(format!("{}k", decimal(f64::from(sample_rate) / 1000.0, 1)))
+}
+
+fn sample_rate_upper(sample_rate: u32) -> Option<String> {
+    sample_rate_label(sample_rate).map(|label| format!("{}HZ", label.to_ascii_uppercase()))
+}
+
+fn decimal(value: f64, places: usize) -> String {
+    let text = format!("{value:.places$}");
+    match text.split_once('.') {
+        Some((whole, fraction)) if fraction.chars().all(|digit| digit == '0') => whole.to_string(),
+        _ => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn format(sample_rate: u32, valid_bits: u16, bits: u16) -> AudioFormat {
+        AudioFormat {
+            sample_rate,
+            channels: 2,
+            bits,
+            valid_bits,
+        }
+    }
+
+    #[test]
+    fn cd_format_is_lossless_unless_low_was_requested() {
+        let cd = format(44_100, 16, 16);
+        assert_eq!(tier(Some(&cd), "LOSSLESS"), Some(quality_tiers::LOSSLESS));
+        assert_eq!(tier(Some(&cd), "LOW"), Some(quality_tiers::LOSSY));
+    }
+
+    #[test]
+    fn hi_res_bits_and_rate_are_detected() {
+        let bits = format(44_100, 24, 24);
+        assert_eq!(
+            tier(Some(&bits), "HI_RES_LOSSLESS"),
+            Some(quality_tiers::HI_RES)
+        );
+        let rate = format(96_000, 16, 16);
+        assert_eq!(tier(Some(&rate), "LOSSLESS"), Some(quality_tiers::HI_RES));
+    }
+
+    #[test]
+    fn empty_format_has_no_tier() {
+        assert_eq!(tier(None, "LOSSLESS"), None);
+        assert_eq!(tier(Some(&AudioFormat::default()), "LOSSLESS"), None);
+    }
+
+    #[test]
+    fn label_uses_effective_bits_and_trimmed_rate() {
+        assert_eq!(
+            label(&format(44_100, 16, 16)).as_deref(),
+            Some("16-BIT 44.1KHZ")
+        );
+        assert_eq!(
+            label(&format(96_000, 24, 32)).as_deref(),
+            Some("24-BIT 96KHZ")
+        );
+        assert_eq!(label(&format(48_000, 0, 0)), None);
+        assert_eq!(label(&format(0, 16, 16)), None);
+    }
+}

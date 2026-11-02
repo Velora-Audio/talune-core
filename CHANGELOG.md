@@ -9,6 +9,19 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- Origem da fila no player compartilhado: `PlayRequest` e `set_queue`
+  carregam `source` (`QueueSource` do protocolo v1.11), guardado junto da
+  fila e devolvido em `queue()`, `playback.state` e no snapshot `status`.
+  Shuffle e unshuffle preservam a origem.
+- Tier e rótulo de qualidade no player: `talune-player/src/quality.rs` deriva
+  `quality_tier` (`lossy`, `lossless`, `hi_res`) e `quality_label`
+  (`16-BIT 44.1KHZ`) do formato negociado com a qualidade pedida, publicados
+  no snapshot `status` e no `track.started`.
+- Volume forçado: `set_volume(volume, force)` aplica volume de software
+  também em modo exclusivo com `force: true`; o snapshot devolve
+  `volume_forced`.
+- Spec em `talune-protocol/docs/specs/2026-11-02-playback-source-quality.md`
+  e ADR 0017.
 - Planejado (sem implementação): capas de mix na home com prefetch e cache
   de 300 s, sem URL assinada no fio. Spec em
   `docs/specs/2026-11-01-mix-covers.md`.

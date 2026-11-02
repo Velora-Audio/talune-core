@@ -2,6 +2,7 @@ pub mod audio;
 pub mod event;
 pub mod output;
 pub mod player;
+pub mod quality;
 pub mod resolver;
 pub mod source;
 
