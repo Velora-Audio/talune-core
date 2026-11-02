@@ -40,6 +40,12 @@ O trim vive no init, não no segmento.
 segmento é convertido com arredondamento, não truncamento, para não deslocar o
 seek em um frame por erro de ponto flutuante.
 
+O `elst` do init real da TIDAL vem com `duration` 0 e só `media_time` (priming),
+então não há `length`. Nesse caso o `trim_from_moov` usa
+`mvex/mehd` (`fragment_duration`, em vezes do `mvhd`) menos o priming como
+comprimento útil. A duração deixa de depender do MPD: `total_frames`, o limite
+de decode e o clamp de seek usam o valor do init.
+
 ## 4. Decode incremental
 
 `decode_loop` continua decodificando os pacotes anteriores ao alvo para manter
