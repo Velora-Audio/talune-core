@@ -25,9 +25,9 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   `quality_tier` (`lossy`, `lossless`, `hi_res`) e `quality_label`
   (`16-BIT 44.1KHZ`) do formato negociado com a qualidade pedida, publicados
   no snapshot `status` e no `track.started`.
-- Volume forçado: `set_volume(volume, force)` aplica volume de software
-  também em modo exclusivo com `force: true`; o snapshot devolve
-  `volume_forced`.
+- Volume forçado: `set_volume(volume, force)` com `force: true` trava a
+  saída em volume 1.0 em qualquer modo e deixa o controle para o volume do
+  sistema/dispositivo; o snapshot devolve `volume_forced`.
 - Spec em `talune-protocol/docs/specs/2026-11-02-playback-source-quality.md`
   e ADR 0017.
 - Planejado (sem implementação): capas de mix na home com prefetch e cache
@@ -90,6 +90,9 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Changed
 
+- Semântica do volume forçado corrigida antes de qualquer release: o toggle
+  ligado trava a saída em 1.0 em qualquer modo, em vez de destravar o volume
+  de software no exclusivo. Semântica confirmada pelo usuário em 2026-11-02.
 - Docs: o streaming AAC por segmento, com trim do init, está registrado como
   feito; as pendências (config SBR recusado cair para `Buffered`, validação de
   `LOW` em faixa real e seek HE-AAC não bit-exato) estão na §8 da spec, e o

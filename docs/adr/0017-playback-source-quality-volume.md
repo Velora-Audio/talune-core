@@ -25,10 +25,17 @@ O contrato v1.10 não transportava origem, tier nem estado do toggle de volume.
    negociado do segmento atual e da qualidade pedida, e publicados no
    snapshot `status` e no `track.started`. Uma implementação, quatro
    clientes.
-3. O volume forçado é política do player: sem `force`, modo exclusivo mantém
-   volume efetivo 1.0 (bit-perfect); com `force`, o volume de software vale
-   também em exclusivo. `volume.set` ganha `force` e o snapshot devolve
-   `volume_forced`.
+3. O volume forçado é política do player: com `force: true` a saída fica
+   travada em volume efetivo 1.0 em qualquer modo, o volume do TALUNE fica
+   indisponível e o controle passa ao volume do sistema/dispositivo. Com
+   `force: false` o player aplica o volume de software normalmente. Modo
+   exclusivo sem `force` continua em 1.0 por bit-perfect: o travamento
+   preserva a saída a pleno sinal, não abre mão dela. `volume.set` ganha
+   `force` e o snapshot devolve `volume_forced`, que é o estado do toggle.
+   Revisão de 2026-11-02: a primeira redação invertia a semântica ao dizer
+   que `force: true` destravava o volume de software em exclusivo; a
+   semântica do produto foi confirmada pelo usuário e corrigida antes de
+   qualquer release.
 
 ## Alternativas rejeitadas
 
