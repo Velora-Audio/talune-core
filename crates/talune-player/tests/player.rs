@@ -646,6 +646,48 @@ impl Resolver for ServedResolver {
     }
 }
 
+struct QualityResolver {
+    decoded: Decoded,
+    qualities: Arc<Mutex<Vec<String>>>,
+}
+
+impl Resolver for QualityResolver {
+    fn load(&self, _track_id: i64, _quality: &str) -> LoadFuture {
+        Box::pin(async { Err(anyhow::anyhow!("use open")) })
+    }
+
+    fn open(&self, _track_id: i64, quality: &str) -> OpenFuture {
+        self.qualities.lock().unwrap().push(quality.to_string());
+        let mut decoded = self.decoded.clone();
+        if quality.eq_ignore_ascii_case("HI_RES_LOSSLESS") {
+            decoded.sample_rate = 192_000;
+        }
+        Box::pin(
+            async move { Ok(Box::new(DecodedSource::new(Arc::new(decoded))) as Box<dyn Source>) },
+        )
+    }
+}
+
+struct FailingQualityResolver {
+    decoded: Decoded,
+}
+
+impl Resolver for FailingQualityResolver {
+    fn load(&self, _track_id: i64, _quality: &str) -> LoadFuture {
+        Box::pin(async { Err(anyhow::anyhow!("use open")) })
+    }
+
+    fn open(&self, _track_id: i64, quality: &str) -> OpenFuture {
+        if quality.eq_ignore_ascii_case("HI_RES_LOSSLESS") {
+            return Box::pin(async { Err(anyhow::anyhow!("hi-res indisponível")) });
+        }
+        let decoded = self.decoded.clone();
+        Box::pin(
+            async move { Ok(Box::new(DecodedSource::new(Arc::new(decoded))) as Box<dyn Source>) },
+        )
+    }
+}
+
 fn tone(value: i16, frames: usize, sample_rate: u32) -> Decoded {
     let mut pcm = Vec::with_capacity(frames * 2);
     for _ in 0..frames {
@@ -1797,6 +1839,73 @@ fn missing_served_quality_keeps_request_and_format_tier() {
     };
     assert_eq!(started.quality_tier.as_deref(), Some("lossless"));
     assert_eq!(started.quality_label.as_deref(), Some("16-BIT 44.1KHZ"));
+}
+
+#[test]
+fn quality_set_reloads_the_current_track_at_the_same_position() {
+    let qualities = Arc::new(Mutex::new(Vec::new()));
+    let resolver = Arc::new(QualityResolver {
+        decoded: tone(1, 44_100 * 4, 44_100),
+        qualities: qualities.clone(),
+    });
+    let mut harness = harness_resolver(resolver, false);
+    harness.player.play(request(vec![1], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(
+            event,
+            PlayerEvent::TrackStarted(started)
+                if started.track_id == 1 && started.format.sample_rate == 44_100
+        )
+    });
+    harness.player.seek(0.3);
+    std::thread::sleep(Duration::from_millis(50));
+
+    harness.player.set_quality("HI_RES_LOSSLESS");
+    let events = collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(
+            event,
+            PlayerEvent::TrackStarted(started)
+                if started.track_id == 1 && started.format.sample_rate == 192_000
+        )
+    });
+    let Some(PlayerEvent::TrackStarted(started)) = events.last() else {
+        panic!("track.started ausente");
+    };
+    assert_eq!(started.index, 0);
+    assert_eq!(started.quality_tier.as_deref(), Some("hi_res"));
+
+    std::thread::sleep(Duration::from_millis(60));
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.format.sample_rate, 192_000);
+    assert_eq!(snapshot.quality_tier.as_deref(), Some("hi_res"));
+    assert!(snapshot.position_ms >= 300);
+
+    let qualities = qualities.lock().unwrap();
+    assert!(qualities.iter().any(|quality| quality == "LOSSLESS"));
+    assert!(qualities.iter().any(|quality| quality == "HI_RES_LOSSLESS"));
+}
+
+#[test]
+fn quality_set_failure_keeps_the_previous_stream() {
+    let resolver = Arc::new(FailingQualityResolver {
+        decoded: tone(1, 44_100 * 4, 44_100),
+    });
+    let mut harness = harness_resolver(resolver, false);
+    harness.player.play(request(vec![1], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.set_quality("HI_RES_LOSSLESS");
+    collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(event, PlayerEvent::Error(_))
+    });
+    std::thread::sleep(Duration::from_millis(60));
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.status, playback_states::PLAYING);
+    assert_eq!(snapshot.format.sample_rate, 44_100);
+    assert_eq!(snapshot.quality_tier.as_deref(), Some("lossless"));
 }
 
 #[test]

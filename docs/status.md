@@ -9,6 +9,11 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
 - Teto de qualidade medido (`Ceiling`) e `PlaybackError` com `subStatus` mapeado.
 - Parser DASH com `BaseURL`, `$Time$`, `$RepresentationID$`, `$Bandwidth$`,
   `SegmentList` e recusa de `ContentProtection`.
+- Troca de qualidade ao vivo no player: `Player::set_quality` guarda o tier
+  pedido e recarrega a faixa atual na mesma posição, sem tocar a rede quando o
+  cache do tier existe. A saída é renegociada quando o formato muda; falha de
+  manifesto/decode restaura o fluxo anterior e emite erro recuperável, sem
+  parar a faixa. Contrato `quality.set` v1.12.
 - OAuth PKCE, loopback, refresh e store de token. Política em
   [ADR 0011](adr/0011-community-auth-policy.md).
 - `Auth::new(config, store)` recebe `SecretStore` injetado; access token só em
@@ -176,10 +181,6 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
 
 ## Pendências
 
-- Planejado (sem implementação): troca de qualidade ao vivo no player, com
-  recarga da faixa na posição ouvida, teto declarado e renegociação de
-  saída. Contrato em `talune-protocol/docs/specs/2026-11-02-quality-set.md`;
-  desenho em [specs/2026-11-02-quality-set.md](specs/2026-11-02-quality-set.md).
 - Planejado (sem implementação): sorteio por escopo no core (faixas,
   favoritos, álbuns, artistas e playlists), com escolha determinística por
   seed e origem devolvida na fila. Depende da persistência da fila. Contrato
