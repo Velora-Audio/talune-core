@@ -1836,6 +1836,45 @@ fn queue_set_replaces_and_clears_source() {
 }
 
 #[test]
+fn forced_volume_locks_shared_output_at_full_scale() {
+    let harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    harness.player.set_volume(0.5, true);
+    std::thread::sleep(Duration::from_millis(50));
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.volume_forced, Some(true));
+    assert!((snapshot.volume - 1.0).abs() < f32::EPSILON);
+
+    harness.player.set_volume(0.3, true);
+    std::thread::sleep(Duration::from_millis(50));
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.volume_forced, Some(true));
+    assert!((snapshot.volume - 1.0).abs() < f32::EPSILON);
+
+    harness.player.set_volume(0.5, false);
+    std::thread::sleep(Duration::from_millis(50));
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.volume_forced, Some(false));
+    assert!((snapshot.volume - 0.5).abs() < f32::EPSILON);
+}
+
+#[test]
+fn exclusive_keeps_full_scale_without_force() {
+    let harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    harness.player.set_volume(0.5, false);
+    harness.player.set_exclusive(true);
+    std::thread::sleep(Duration::from_millis(50));
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.volume_forced, Some(false));
+    assert!((snapshot.volume - 1.0).abs() < f32::EPSILON);
+
+    harness.player.set_volume(0.5, false);
+    std::thread::sleep(Duration::from_millis(50));
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.volume_forced, Some(false));
+    assert!((snapshot.volume - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
 fn forced_volume_survives_exclusive_mode() {
     let harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
     harness.player.set_volume(0.5, true);
@@ -1843,11 +1882,21 @@ fn forced_volume_survives_exclusive_mode() {
     std::thread::sleep(Duration::from_millis(50));
     let snapshot = harness.player.snapshot();
     assert_eq!(snapshot.volume_forced, Some(true));
-    assert!((snapshot.volume - 0.5).abs() < f32::EPSILON);
+    assert!((snapshot.volume - 1.0).abs() < f32::EPSILON);
 
     harness.player.set_volume(0.5, false);
     std::thread::sleep(Duration::from_millis(50));
     let snapshot = harness.player.snapshot();
     assert_eq!(snapshot.volume_forced, Some(false));
     assert!((snapshot.volume - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn shared_output_applies_the_requested_volume() {
+    let harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    harness.player.set_volume(0.5, false);
+    std::thread::sleep(Duration::from_millis(50));
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.volume_forced, Some(false));
+    assert!((snapshot.volume - 0.5).abs() < f32::EPSILON);
 }

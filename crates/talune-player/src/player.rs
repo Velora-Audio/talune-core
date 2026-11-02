@@ -560,11 +560,7 @@ impl Engine {
             Command::SetShuffle(seed) => self.shuffle_tail(seed),
             Command::SetVolume { volume, force } => {
                 self.volume_forced = force;
-                self.volume = if self.exclusive && !force {
-                    1.0
-                } else {
-                    volume
-                };
+                self.volume = if self.volume_locked() { 1.0 } else { volume };
             }
             Command::SetDevice(device) => {
                 self.device = device;
@@ -572,7 +568,7 @@ impl Engine {
             }
             Command::SetExclusive(exclusive) => {
                 self.exclusive = exclusive;
-                if exclusive && !self.volume_forced {
+                if self.volume_locked() {
                     self.volume = 1.0;
                 }
                 self.reopen_heard();
@@ -595,7 +591,7 @@ impl Engine {
         self.radio_exhausted = false;
         self.skip_after_radio = false;
         self.exclusive = request.exclusive;
-        if self.exclusive && !self.volume_forced {
+        if self.volume_locked() {
             self.volume = 1.0;
         }
         self.limit_ms = request
@@ -1820,6 +1816,10 @@ impl Engine {
             position_ms,
             duration_ms,
         }
+    }
+
+    fn volume_locked(&self) -> bool {
+        self.exclusive || self.volume_forced
     }
 
     fn publish(&self) {
