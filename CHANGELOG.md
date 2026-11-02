@@ -40,6 +40,16 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 - Planejado (sem implementação): tabela `playlist_tracks` (SQLite v4, só
   leitura) para filtros offline e detalhe de playlist; edições fora.
   Spec em `docs/specs/2026-11-01-playlist-tracks.md`.
+- Planejado (sem implementação): troca de qualidade ao vivo no player, com
+  recarga do manifesto no tier novo, seek na posição ouvida e renegociação de
+  saída sem `format_unsupported` silencioso. Contrato em
+  `talune-protocol/docs/specs/2026-11-02-quality-set.md`; desenho em
+  `docs/specs/2026-11-02-quality-set.md`.
+- Planejado (sem implementação): sorteio por escopo no core, com escolha
+  determinística por seed sobre a biblioteca e origem devolvida. Integra a
+  persistência da fila e depende dela para sobreviver a reinício. Contrato em
+  `talune-protocol/docs/specs/2026-11-02-queue-shuffle-scope.md`; desenho em
+  `docs/specs/2026-11-02-queue-shuffle-scope.md`.
 - `talune-playback`: `queue::shuffle_tracks(tracks, seed, pivot)` público para
   embaralhar uma lista com seed u32 e pivot. Reutiliza o `StdRng` seedado e o
   Fisher-Yates de `Queue::shuffle`: pivot em primeiro, nenhuma faixa repetida
