@@ -2,6 +2,7 @@ use crate::cache::{self, PartWriter};
 use crate::stream::decode::{spawn_decoder, PcmDecoder, PcmRing};
 use crate::stream::fetch::{fetch_bytes, FetchError, FetchPlan, SegmentFetcher};
 use crate::stream::file::FileSource;
+use crate::stream::mp4;
 use crate::stream::reader::SegmentReader;
 use crate::{dash::DashManifest, ensure_full_track};
 use anyhow::{anyhow, Result};
@@ -33,6 +34,7 @@ struct StreamSetup {
     init: Vec<u8>,
     format: AudioFormat,
     total_frames: Option<u64>,
+    bounds: StreamBounds,
 }
 
 struct StreamPrepared {
@@ -41,6 +43,13 @@ struct StreamPrepared {
     first: Vec<u8>,
     format: AudioFormat,
     total_frames: Option<u64>,
+    bounds: StreamBounds,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StreamBounds {
+    delay: u64,
+    length: Option<u64>,
 }
 
 enum Reload {
@@ -57,8 +66,10 @@ struct ReloadPlan {
     prefix: Vec<u8>,
     segment: usize,
     skip: u64,
+    limit: Option<u64>,
     plan: FetchPlan,
     total_frames: Option<u64>,
+    bounds: StreamBounds,
 }
 
 struct StreamInner {
@@ -69,6 +80,7 @@ struct StreamInner {
     init: Vec<u8>,
     format: AudioFormat,
     total_frames: Option<u64>,
+    bounds: StreamBounds,
     ring: Arc<PcmRing>,
     cancel: Arc<AtomicBool>,
     fetcher: Option<TaskHandle<()>>,
@@ -129,6 +141,7 @@ impl StreamSource {
             first,
             format,
             total_frames,
+            bounds,
         } = prepared;
         let mut prefix = init.clone();
         prefix.extend_from_slice(&first);
@@ -149,10 +162,12 @@ impl StreamSource {
                 init,
                 format,
                 total_frames,
+                bounds,
             },
         );
+        let (skip, limit) = (inner.bounds.delay, inner.bounds.length);
         inner
-            .start(1, prefix, 0, writer)
+            .start(1, prefix, skip, limit, writer)
             .map_err(|error| anyhow!(error.to_string()))?;
         Ok(Self {
             inner: Inner::Stream(Box::new(inner)),
@@ -181,6 +196,8 @@ impl StreamSource {
         format: AudioFormat,
         total_frames: Option<u64>,
     ) -> Self {
+        let bounds = bounds_from_trim(mp4::trim_from_init(&init), format.sample_rate);
+        let total_frames = total_frames.or(bounds.length);
         let mut inner = StreamInner::new(
             Handle::current(),
             StreamSetup {
@@ -198,6 +215,7 @@ impl StreamSource {
                 init: init.clone(),
                 format,
                 total_frames,
+                bounds,
             },
         );
         inner.feed = Some(segments.clone());
@@ -205,7 +223,9 @@ impl StreamSource {
         if let Some(first) = segments.first() {
             prefix.extend_from_slice(first);
         }
-        inner.start(1, prefix, 0, None).expect("start");
+        inner
+            .start(1, prefix, bounds.delay, bounds.length, None)
+            .expect("start");
         Self {
             inner: Inner::Stream(Box::new(inner)),
             served_quality: Some("LOSSLESS".to_string()),
@@ -271,6 +291,7 @@ impl StreamInner {
             init: setup.init,
             format: setup.format,
             total_frames: setup.total_frames,
+            bounds: setup.bounds,
             ring: PcmRing::new(1),
             cancel: Arc::new(AtomicBool::new(false)),
             fetcher: None,
@@ -290,6 +311,7 @@ impl StreamInner {
         segment: usize,
         prefix: Vec<u8>,
         skip_frames: u64,
+        limit_frames: Option<u64>,
         writer: Option<Arc<Mutex<Option<PartWriter>>>>,
     ) -> Result<(), SourceError> {
         self.stop();
@@ -304,6 +326,7 @@ impl StreamInner {
             reader,
             "mp4",
             skip_frames,
+            limit_frames,
             ring.clone(),
             self.cancel.clone(),
         );
@@ -461,10 +484,11 @@ impl StreamInner {
         self.abort_reload();
         self.plan = plan.plan;
         self.init = plan.init;
+        self.bounds = plan.bounds;
         if let Some(total_frames) = plan.total_frames {
             self.total_frames = Some(total_frames);
         }
-        self.start(plan.segment, plan.prefix, plan.skip, None)
+        self.start(plan.segment, plan.prefix, plan.skip, plan.limit, None)
     }
 
     fn seek(&mut self, frame: u64) -> Result<(), SourceError> {
@@ -516,15 +540,19 @@ impl StreamInner {
         if segment >= self.plan.segment_urls.len() {
             return Err(SourceError::Decode("seek fora da faixa".to_string()));
         }
-        let start_frame = (self
-            .plan
-            .segment_starts
-            .get(segment)
-            .copied()
-            .unwrap_or(0.0)
-            * rate) as u64;
-        let skip = frame.saturating_sub(start_frame);
-        self.start(segment, self.init.clone(), skip, None)?;
+        let start_frame = frames_for_seconds(
+            self.plan
+                .segment_starts
+                .get(segment)
+                .copied()
+                .unwrap_or(0.0),
+            self.format.sample_rate,
+        );
+        let skip = frame
+            .saturating_add(self.bounds.delay)
+            .saturating_sub(start_frame);
+        let limit = self.bounds.length.map(|total| total.saturating_sub(frame));
+        self.start(segment, self.init.clone(), skip, limit, None)?;
         self.delivered = frame;
         Ok(())
     }
@@ -566,13 +594,9 @@ async fn prepare_stream(
     }
     let xml = String::from_utf8(info.manifest_bytes()?).map_err(anyhow::Error::from)?;
     let dash = DashManifest::parse(&xml)?;
-    let is_flac = dash
-        .codecs
-        .as_deref()
-        .map(|codecs| codecs.to_ascii_lowercase().contains("flac"))
-        .unwrap_or(false);
-    if !is_flac {
-        return Err(StreamUnsupported("codec não é FLAC".to_string()).into());
+    let codecs = dash.codecs.as_deref();
+    if !streamable_codec(codecs) {
+        return Err(StreamUnsupported("codec não suportado no streaming".to_string()).into());
     }
     let urls = dash.segment_urls();
     if urls.is_empty() {
@@ -589,7 +613,14 @@ async fn prepare_stream(
     prefix.extend_from_slice(&first);
     let format = probe_format(prefix)?;
     set_or_require_format(expected_format, format)?;
-    let total_frames = total_seconds.map(|seconds| frames_for_seconds(seconds, format.sample_rate));
+    let trim = mp4::trim_from_init(&init);
+    if trim.is_none() && is_aac(codecs) {
+        return Err(StreamUnsupported("init AAC sem trim no streaming".to_string()).into());
+    }
+    let bounds = bounds_from_trim(trim, format.sample_rate);
+    let total_frames = bounds
+        .length
+        .or_else(|| total_seconds.map(|seconds| frames_for_seconds(seconds, format.sample_rate)));
     Ok(StreamPrepared {
         plan: FetchPlan {
             init_url: dash.init_url,
@@ -602,7 +633,32 @@ async fn prepare_stream(
         first,
         format,
         total_frames,
+        bounds,
     })
+}
+
+fn streamable_codec(codecs: Option<&str>) -> bool {
+    codecs
+        .map(|codecs| {
+            let codecs = codecs.to_ascii_lowercase();
+            codecs.contains("flac") || codecs.contains("mp4a")
+        })
+        .unwrap_or(false)
+}
+
+fn is_aac(codecs: Option<&str>) -> bool {
+    codecs
+        .map(|codecs| codecs.to_ascii_lowercase().contains("mp4a"))
+        .unwrap_or(false)
+}
+
+fn bounds_from_trim(trim: Option<mp4::Trim>, sample_rate: u32) -> StreamBounds {
+    trim.map(|trim| trim.frames(sample_rate))
+        .map(|frames| StreamBounds {
+            delay: frames.offset,
+            length: frames.length,
+        })
+        .unwrap_or_default()
 }
 
 fn should_refetch(error: &anyhow::Error) -> bool {
@@ -647,13 +703,11 @@ async fn reload_plan(
     let xml = String::from_utf8(info.manifest_bytes().map_err(network_error)?)
         .map_err(|error| SourceError::Decode(error.to_string()))?;
     let dash = DashManifest::parse(&xml).map_err(decode_error)?;
-    let is_flac = dash
-        .codecs
-        .as_deref()
-        .map(|codecs| codecs.to_ascii_lowercase().contains("flac"))
-        .unwrap_or(false);
-    if !is_flac {
-        return Err(SourceError::Decode("codec não é FLAC".to_string()));
+    let codecs = dash.codecs.as_deref();
+    if !streamable_codec(codecs) {
+        return Err(SourceError::Decode(
+            "codec não suportado no streaming".to_string(),
+        ));
     }
     let urls = dash.segment_urls();
     if urls.is_empty() {
@@ -675,6 +729,13 @@ async fn reload_plan(
     let init = fetch_bytes(&dash.init_url)
         .await
         .map_err(|error| SourceError::Network(error.to_string()))?;
+    let trim = mp4::trim_from_init(&init);
+    if trim.is_none() && is_aac(codecs) {
+        return Err(SourceError::Decode(
+            "init AAC sem trim no streaming".to_string(),
+        ));
+    }
+    let bounds = bounds_from_trim(trim, format.sample_rate);
     let segment_url = urls
         .get(segment)
         .cloned()
@@ -687,16 +748,24 @@ async fn reload_plan(
     let probed = probe_format(prefix.clone())?;
     require_same_format(probed, format)?;
     let total_seconds = dash.total_seconds();
-    let total_frames = total_seconds.map(|seconds| frames_for_seconds(seconds, format.sample_rate));
+    let total_frames = bounds
+        .length
+        .or_else(|| total_seconds.map(|seconds| frames_for_seconds(seconds, format.sample_rate)));
     if total_frames.is_some_and(|total| total < delivered) {
         return Err(SourceError::Decode("duração mudou no refetch".to_string()));
     }
-    let start_frame = (starts.get(segment).copied().unwrap_or(0.0) * rate) as u64;
+    let start_frame = frames_for_seconds(
+        starts.get(segment).copied().unwrap_or(0.0),
+        format.sample_rate,
+    );
     Ok(ReloadPlan {
         init,
         prefix,
         segment: segment + 1,
-        skip: delivered.saturating_sub(start_frame),
+        skip: delivered
+            .saturating_add(bounds.delay)
+            .saturating_sub(start_frame),
+        limit: bounds.length.map(|total| total.saturating_sub(delivered)),
         plan: FetchPlan {
             init_url: dash.init_url,
             segment_urls: urls,
@@ -705,6 +774,7 @@ async fn reload_plan(
             actual_quality: info.audio_quality.unwrap_or_else(|| quality.to_string()),
         },
         total_frames,
+        bounds,
     })
 }
 
@@ -785,6 +855,70 @@ mod tests {
         decoded
     }
 
+    fn audio_fixture(name: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(name),
+        )
+        .expect("fixture");
+        let mut init_end = None;
+        let mut starts = Vec::new();
+        let mut at = 0usize;
+        while at + 8 <= bytes.len() {
+            let size = u32::from_be_bytes(bytes[at..at + 4].try_into().expect("size")) as usize;
+            assert!(
+                size >= 8 && at + size <= bytes.len(),
+                "caixa inválida em {name}"
+            );
+            if &bytes[at + 4..at + 8] == b"styp" {
+                init_end.get_or_insert(at);
+                starts.push(at);
+            }
+            at += size;
+        }
+        let init_end = init_end.expect("init");
+        starts.push(bytes.len());
+        let segments = starts
+            .windows(2)
+            .map(|window| bytes[window[0]..window[1]].to_vec())
+            .collect();
+        (bytes[..init_end].to_vec(), segments)
+    }
+
+    fn audio_decode(name: &str) -> crate::Decoded {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        crate::decode(&path).expect("decode")
+    }
+
+    fn audio_stream(name: &str, starts: Vec<f64>, format: AudioFormat) -> StreamSource {
+        let (init, segments) = audio_fixture(name);
+        StreamSource::from_segments(init, Arc::new(segments), starts, format, None)
+    }
+
+    fn audio_format(name: &str) -> AudioFormat {
+        let (init, segments) = audio_fixture(name);
+        fixture_format(&init, segments.first().expect("segmento"))
+    }
+
+    fn pull_all(source: &mut StreamSource, frame_bytes: usize) -> Vec<u8> {
+        let mut out = vec![0u8; 65_536];
+        let mut pcm = Vec::new();
+        for _ in 0..20_000 {
+            match source.pull(&mut out, 16_384) {
+                Pull::Frames(frames) => {
+                    pcm.extend_from_slice(&out[..frames * frame_bytes]);
+                }
+                Pull::Pending => std::thread::sleep(Duration::from_millis(5)),
+                Pull::End => return pcm,
+                Pull::Failed(error) => panic!("pull falhou: {error}"),
+            }
+        }
+        panic!("stream não terminou");
+    }
+
     fn pull_some(source: &mut StreamSource, out: &mut [u8], frame_bytes: usize) -> usize {
         for _ in 0..200 {
             match source.pull(out, out.len() / frame_bytes) {
@@ -831,6 +965,97 @@ mod tests {
         let source =
             StreamSource::from_segments(init, Arc::new(vec![first]), vec![0.0], format, None);
         assert_eq!(source.served_quality(), Some("LOSSLESS"));
+    }
+
+    fn aac_starts() -> Vec<f64> {
+        vec![0.0, 15_360.0 / 44_100.0, 30_720.0 / 44_100.0]
+    }
+
+    fn he_aac_starts() -> Vec<f64> {
+        vec![0.0, 16_384.0 / 44_100.0, 32_768.0 / 44_100.0]
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn aac_lc_stream_applies_the_init_trim() {
+        let full = audio_decode("aac-lc.mp4");
+        let format = audio_format("aac-lc.mp4");
+        let frame_bytes = usize::from(format.channels) * usize::from(format.bits / 8);
+        let mut source = audio_stream("aac-lc.mp4", aac_starts(), format);
+        assert_eq!(source.total_frames(), Some(44_100));
+        let pcm = pull_all(&mut source, frame_bytes);
+        assert_eq!(pcm, full.pcm);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn he_aac_stream_applies_the_init_trim() {
+        let full = audio_decode("he-aac.mp4");
+        let format = audio_format("he-aac.mp4");
+        assert_eq!(format.sample_rate, 44_100);
+        let frame_bytes = usize::from(format.channels) * usize::from(format.bits / 8);
+        let mut source = audio_stream("he-aac.mp4", he_aac_starts(), format);
+        assert_eq!(source.total_frames(), Some(44_100));
+        let pcm = pull_all(&mut source, frame_bytes);
+        assert_eq!(pcm, full.pcm);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn aac_lc_seek_matches_the_full_decode() {
+        let full = audio_decode("aac-lc.mp4");
+        let format = audio_format("aac-lc.mp4");
+        let frame_bytes = usize::from(format.channels) * usize::from(format.bits / 8);
+        for target in [500u64, 3_000, 19_384, 31_000] {
+            let mut source = audio_stream("aac-lc.mp4", aac_starts(), format);
+            let _ = pull_all(&mut source, frame_bytes);
+            source.seek(target).expect("seek");
+            let pcm = pull_all(&mut source, frame_bytes);
+            let start = target as usize * frame_bytes;
+            assert_eq!(pcm, full.pcm[start..], "alvo {target}");
+        }
+    }
+
+    fn max_difference(actual: &[u8], expected: &[u8]) -> (i32, usize) {
+        let mut max = 0i32;
+        let mut divergent = 0usize;
+        for (actual, expected) in actual
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(expected.as_chunks::<4>().0)
+        {
+            let mut frame_diff = 0i32;
+            for at in [0, 2] {
+                let left = i16::from_le_bytes([actual[at], actual[at + 1]]) as i32;
+                let right = i16::from_le_bytes([expected[at], expected[at + 1]]) as i32;
+                frame_diff = frame_diff.max((left - right).abs());
+            }
+            if frame_diff > 0 {
+                divergent += 1;
+            }
+            max = max.max(frame_diff);
+        }
+        (max, divergent)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn he_aac_seek_is_close_to_the_full_decode() {
+        let full = audio_decode("he-aac.mp4");
+        let format = audio_format("he-aac.mp4");
+        let frame_bytes = usize::from(format.channels) * usize::from(format.bits / 8);
+        for target in [500u64, 16_884, 19_384, 33_268, 35_768] {
+            let mut source = audio_stream("he-aac.mp4", he_aac_starts(), format);
+            let _ = pull_all(&mut source, frame_bytes);
+            source.seek(target).expect("seek");
+            let pcm = pull_all(&mut source, frame_bytes);
+            let start = target as usize * frame_bytes;
+            let expected = &full.pcm[start..];
+            assert_eq!(pcm.len(), expected.len(), "alvo {target}");
+            let (max, divergent) = max_difference(&pcm, expected);
+            assert!(max <= 128, "alvo {target}: diferença de {max} LSB");
+            assert!(
+                divergent <= 2_000,
+                "alvo {target}: {divergent} frames divergentes"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1144,9 +1369,121 @@ mod tests {
     }
 
     fn clear_cache(track_id: i64) {
-        if let Ok(Some(path)) = crate::cache::find(track_id, "LOSSLESS") {
+        clear_quality_cache(track_id, "LOSSLESS");
+    }
+
+    fn clear_quality_cache(track_id: i64, quality: &str) {
+        if let Ok(Some(path)) = crate::cache::find(track_id, quality) {
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    fn aac_dash_server(
+        track_id: i64,
+        quality: &str,
+        codecs: &str,
+        fixture_name: &str,
+        segment_duration: u64,
+    ) -> DashServer {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let (init, segments) = audio_fixture(fixture_name);
+        let repeat = segments.len().saturating_sub(1);
+        let xml = format!(
+            r#"<MPD mediaPresentationDuration="PT1S"><Period><AdaptationSet><Representation codecs="{codecs}" bandwidth="320000"><SegmentTemplate initialization="http://127.0.0.1:{port}/init.mp4" media="http://127.0.0.1:{port}/$Number$.m4s" timescale="44100"><SegmentTimeline><S d="{segment_duration}" r="{repeat}"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#
+        );
+        let manifest = STANDARD.encode(xml.as_bytes());
+        let body = format!(
+            r#"{{"trackId":{track_id},"audioQuality":"{quality}","manifestMimeType":"application/dash+xml","manifest":"{manifest}"}}"#
+        );
+        let info_hits = Arc::new(AtomicUsize::new(0));
+        let init_hits = Arc::new(AtomicUsize::new(0));
+        let segment_hits = Arc::new(AtomicUsize::new(0));
+        let info_counter = info_hits.clone();
+        let init_counter = init_hits.clone();
+        let segment_counter = segment_hits.clone();
+        std::thread::spawn(move || loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buffer = [0u8; 8192];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let target = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let response = if target.contains("playbackinfopostpaywall") {
+                info_counter.fetch_add(1, Ordering::SeqCst);
+                http_response("200 OK", "application/json", body.as_bytes())
+            } else if target.starts_with("/init.mp4") {
+                init_counter.fetch_add(1, Ordering::SeqCst);
+                http_response("200 OK", "audio/mp4", &init)
+            } else {
+                let number = target
+                    .trim_start_matches('/')
+                    .split('.')
+                    .next()
+                    .and_then(|number| number.parse::<usize>().ok());
+                match number.and_then(|number| segments.get(number.saturating_sub(1))) {
+                    Some(segment) => {
+                        segment_counter.fetch_add(1, Ordering::SeqCst);
+                        http_response("200 OK", "audio/mp4", segment)
+                    }
+                    None => http_response("404 Not Found", "text/plain", b""),
+                }
+            };
+            let _ = stream.write_all(&response);
+        });
+        DashServer {
+            port,
+            info_hits,
+            init_hits,
+            segment_hits,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn aac_lc_stream_open_serves_high_without_fallback() {
+        let track_id = 9_200_010;
+        clear_quality_cache(track_id, "HIGH");
+        let server = aac_dash_server(track_id, "HIGH", "mp4a.40.2", "aac-lc.mp4", 15_360);
+        let full = audio_decode("aac-lc.mp4");
+        let mut source = StreamSource::open(loopback_client(server.port), track_id, "HIGH", false)
+            .await
+            .expect("open");
+        assert_eq!(source.served_quality(), Some("HIGH"));
+        assert_eq!(source.total_frames(), Some(44_100));
+        let format = source.format();
+        let frame_bytes = usize::from(format.channels) * usize::from(format.bits / 8);
+        let pcm = pull_all(&mut source, frame_bytes);
+        assert_eq!(pcm, full.pcm);
+        assert!(server.segment_hits.load(Ordering::SeqCst) >= 3);
+        clear_quality_cache(track_id, "HIGH");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn he_aac_stream_open_serves_low_without_fallback() {
+        let track_id = 9_200_011;
+        clear_quality_cache(track_id, "LOW");
+        let server = aac_dash_server(track_id, "LOW", "mp4a.40.5", "he-aac.mp4", 16_384);
+        let full = audio_decode("he-aac.mp4");
+        let mut source = StreamSource::open(loopback_client(server.port), track_id, "LOW", false)
+            .await
+            .expect("open");
+        assert_eq!(source.served_quality(), Some("LOW"));
+        assert_eq!(source.total_frames(), Some(44_100));
+        let format = source.format();
+        assert_eq!(format.sample_rate, 44_100);
+        let frame_bytes = usize::from(format.channels) * usize::from(format.bits / 8);
+        let pcm = pull_all(&mut source, frame_bytes);
+        assert_eq!(pcm, full.pcm);
+        assert!(server.segment_hits.load(Ordering::SeqCst) >= 3);
+        clear_quality_cache(track_id, "LOW");
     }
 
     fn loopback_client(port: u16) -> V1Client {
@@ -1227,6 +1564,17 @@ mod tests {
         let frames = open_and_pull(&server, track_id).await;
         assert!(frames > 0);
         clear_cache(track_id);
+    }
+
+    #[test]
+    fn codec_gate_accepts_flac_and_aac() {
+        assert!(streamable_codec(Some("flac")));
+        assert!(streamable_codec(Some("mp4a.40.2")));
+        assert!(streamable_codec(Some("mp4a.40.5")));
+        assert!(!streamable_codec(Some("ec-3")));
+        assert!(!streamable_codec(None));
+        assert!(is_aac(Some("mp4a.40.2")));
+        assert!(!is_aac(Some("flac")));
     }
 
     #[test]

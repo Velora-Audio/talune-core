@@ -37,7 +37,7 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
   retry único em 401, sem refresh em cadeia. Leituras v1 e `playback_info`
   repetem 429 com `Retry-After` limitado.
 - Parser BTS e probe HTTP Range.
-- Playback v1 em claro: BTS FLAC e DASH FLAC; `licenseUrl`/`drmData`/
+- Playback v1 em claro: BTS FLAC e DASH FLAC/AAC; `licenseUrl`/`drmData`/
   `ContentProtection`/BTS cifrado recusam com erro tipado, sem CDM ou licença.
   Política em [ADR 0012](adr/0012-community-playback-drm-policy.md).
 - Caminho `OLD_AES` removido do produto (`decryption.rs`, chave e deps
@@ -45,8 +45,8 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
 - Decode FLAC/AAC-LC para PCM com Symphonia 0.6.1 e features mínimas.
 - HE-AAC v1/v2 com SBR/PS por `rusty_aac` 2.0.1, incluindo `LOW` em 44,1 kHz
   quando o núcleo é 22,05 kHz; fallback para Symphonia se o config for inválido.
-- Trim de AAC por `edts/elst` e `iTunSMPB` em arquivo/cache, com correção de
-  seek e duração.
+- Trim de AAC por `edts/elst` e `iTunSMPB` em arquivo/cache e no streaming
+  DASH, com correção de seek e duração.
 - Download retomável por `Range` em falha de rede/corpo, 5xx e 429, com até
   três tentativas e sem reenviar URL assinada no erro.
 - Regressão de decode medida: FLAC 16/24 com hash PCM estável; AAC-LC com
@@ -61,9 +61,10 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
 - `Source` pull-based (`DecodedSource`, `FileSource`, `StreamSource`) e fim por
   `Pull::End`; `Pull::Pending` não avança o frame escrito.
 - Preload da próxima faixa só nos últimos 30 s.
-- Streaming DASH FLAC por segmento: `init` + segmento 0 antes do play, fetcher
-  em série, decode incremental em thread, ring PCM de 3 s, seek por segmento
-  com atalho dentro da janela e cancelamento.
+- Streaming DASH FLAC/AAC por segmento: `init` + segmento 0 antes do play,
+  fetcher em série, decode incremental em thread, ring PCM de 3 s, seek por
+  segmento com atalho dentro da janela e cancelamento. AAC aplica o trim
+  (`elst`) do `moov` do init; sem trim no init, cai em `Buffered`.
 - Rebuffer no streaming: `StreamSource` reporta ring PCM vazio e aberto; o
   player espera 250 ms, emite `playback.state` com `buffering` e publica o
   campo no snapshot `status` (protocolo v1.3). Reset em play/pause/stop/seek/
@@ -161,10 +162,10 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
   [specs/credentials.md](specs/credentials.md) e ADR 0008; seleção ainda não
   implementada.
 - **Modo legado**: token expira em ~4 h e não tem refresh.
-- **Áudio**: DASH FLAC usa streaming por segmento; BTS legado ainda baixa a
-  faixa inteira e não tem `Range`.
-- **HE-AAC**: suportado em arquivo/cache; no streaming DASH contínuo o trim
-  de AAC ainda não é aplicado.
+- **Áudio**: DASH FLAC/AAC usa streaming por segmento; BTS legado ainda baixa
+  a faixa inteira e não tem `Range`.
+- **HE-AAC**: suportado em arquivo/cache e no streaming DASH com trim; o seek
+  dentro de segmento tem aquecimento de SBR (~200 ms, não bit-exato).
 - **Plataforma**: CoreAudio validado em macOS; WASAPI shared validado com
   `StreamMode::Streaming`, exclusive ainda pendente. Sinks Android/Linux não
   existem.
@@ -181,7 +182,6 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
   ela já serve `auth.login`/`auth.status`/`auth.logout`, `auth.changed` e
   `catalog.*`. Depois, ligar o app à home e ao login reais.
 - Fixtures de conformidade no CI.
-- Aplicar trim de AAC no streaming DASH contínuo.
 - Cache com expiração por idade e criptografia; versionar procedência para
   ignorar cache criado por build com `OLD_AES`.
 - Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
