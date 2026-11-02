@@ -102,6 +102,7 @@ enum Command {
     },
     SetRepeat(Repeat),
     SetShuffle(u32),
+    SetQuality(String),
     SetVolume {
         volume: f32,
         force: bool,
@@ -221,6 +222,10 @@ impl Player {
         self.send(Command::SetShuffle(seed));
     }
 
+    pub fn set_quality(&self, quality: impl Into<String>) {
+        self.send(Command::SetQuality(quality.into()));
+    }
+
     pub fn set_volume(&self, volume: f32, force: bool) {
         self.send(Command::SetVolume {
             volume: volume.clamp(0.0, 1.0),
@@ -321,6 +326,12 @@ struct Segment {
     served_quality: Option<String>,
 }
 
+struct ReloadBackup {
+    segment: Segment,
+    position_seconds: f64,
+    paused: bool,
+}
+
 #[derive(Clone)]
 struct Loaded {
     index: usize,
@@ -405,6 +416,7 @@ struct Engine {
     next: NextSlot,
     paused_frame: Option<usize>,
     recovery: Option<Recovery>,
+    reload: Option<ReloadBackup>,
     limit_ms: Option<u64>,
     heard_ms: u64,
     last_played: u64,
@@ -465,6 +477,7 @@ impl Engine {
             next: NextSlot::Idle,
             paused_frame: None,
             recovery: None,
+            reload: None,
             limit_ms: None,
             heard_ms: 0,
             last_played: 0,
@@ -558,6 +571,7 @@ impl Engine {
                 self.reset_next();
             }
             Command::SetShuffle(seed) => self.shuffle_tail(seed),
+            Command::SetQuality(quality) => self.set_quality(quality),
             Command::SetVolume { volume, force } => {
                 self.volume_forced = force;
                 self.volume = if self.volume_locked() { 1.0 } else { volume };
@@ -585,6 +599,7 @@ impl Engine {
         self.reset_buffering();
         self.queue = request.tracks;
         self.quality = request.quality;
+        self.reload = None;
         self.source = request.source;
         self.device = request.device;
         self.autoplay = request.autoplay;
@@ -689,7 +704,15 @@ impl Engine {
                                     start_seconds,
                                 ),
                                 Err(error) => {
-                                    self.fail(error_codes::PLAYBACK_FAILED, &error.to_string())
+                                    if let Some(backup) = self.reload.take() {
+                                        self.restore_reload(backup);
+                                        self.report(
+                                            error_codes::PLAYBACK_FAILED,
+                                            &error.to_string(),
+                                        );
+                                    } else {
+                                        self.fail(error_codes::PLAYBACK_FAILED, &error.to_string());
+                                    }
                                 }
                             }
                         }
@@ -713,6 +736,7 @@ impl Engine {
         start_seconds: f64,
     ) {
         self.loading_current = false;
+        self.reload = None;
         let (format, total_frames, served_quality, seek_error) = match source.lock() {
             Ok(mut source) => {
                 let format = source.format();
@@ -765,6 +789,34 @@ impl Engine {
         if self.open_for_front() {
             self.emit_started();
             self.emit_state();
+        }
+    }
+
+    fn restore_reload(&mut self, backup: ReloadBackup) {
+        self.loading_current = false;
+        self.segments.clear();
+        self.index = backup.segment.index;
+        let sample_rate = backup.segment.format.sample_rate;
+        let total_frames = backup.segment.total_frames;
+        let frame = seconds_to_frames(backup.position_seconds, sample_rate);
+        let frame = total_frames
+            .map(|total| (frame as u64).min(total))
+            .unwrap_or(frame as u64) as usize;
+        if let Ok(mut source) = backup.segment.source.lock() {
+            let _ = source.seek(frame as u64);
+        }
+        let mut segment = backup.segment;
+        segment.offset = frame;
+        self.segments.push_back(segment);
+        self.write_frame = frame;
+        self.pending.clear();
+        self.back_ended = false;
+        if backup.paused {
+            self.paused_frame = Some(frame);
+            self.set_status(Status::Paused);
+        } else {
+            self.set_status(Status::Playing);
+            self.open_for_front();
         }
     }
 
@@ -1341,6 +1393,7 @@ impl Engine {
         self.back_ended = false;
         self.close_output();
         self.recovery = None;
+        self.reload = None;
         self.paused_frame = None;
         self.loading_current = false;
         self.limit_ms = None;
@@ -1450,6 +1503,37 @@ impl Engine {
             self.start_track(index, 0.0);
         }
         self.emit_queue();
+    }
+
+    fn set_quality(&mut self, quality: String) {
+        if self.quality == quality {
+            return;
+        }
+        self.quality = quality;
+        self.reset_next();
+        let Some(front) = self.segments.front().cloned() else {
+            if let Some(backup) = self.reload.as_ref() {
+                let index = backup.segment.index;
+                let position = backup.position_seconds;
+                let paused = backup.paused;
+                self.start_track(index, position);
+                if paused {
+                    self.pause();
+                }
+            }
+            return;
+        };
+        let paused = self.status == Status::Paused;
+        let position = self.position().position_ms as f64 / 1000.0;
+        self.reload = Some(ReloadBackup {
+            segment: front.clone(),
+            position_seconds: position,
+            paused,
+        });
+        self.start_track(front.index, position);
+        if paused {
+            self.pause();
+        }
     }
 
     fn shuffle_tail(&mut self, seed: u32) {

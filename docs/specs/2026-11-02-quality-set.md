@@ -1,10 +1,9 @@
 # Spec — Troca de qualidade ao vivo no player
 
-Data: 2026-11-02. Status: **planejado, sem implementação.** Esta spec só
-desenha o caminho do core; nenhum código muda por causa dela. O contrato que
-ela atende está em
+Data: 2026-11-02. Status: **implementado.** Esta spec descreve o caminho do
+core; o contrato está em
 [`quality.set`](../../../talune-protocol/docs/specs/2026-11-02-quality-set.md),
-previsto para a v1.12 aditiva.
+na v1.12 aditiva.
 
 ## 1. Problema
 

@@ -17,6 +17,11 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   96 e Alta AAC-LC 320 de verdade; DRM continua recusa tipada. Spec em
   `docs/specs/2026-11-02-track-manifests-formats.md` e
   [ADR 0018](docs/adr/0018-track-manifests-format-selection.md).
+- Troca de qualidade ao vivo no player: `Player::set_quality` mantém o tier
+  pedido e recarrega a faixa atual nele, na posição ouvida, renegociando a
+  saída quando o formato muda. Falha na recarga restaura o fluxo anterior e
+  emite erro recuperável, sem parar a faixa. Contrato `quality.set` do
+  protocolo v1.12. Spec em `docs/specs/2026-11-02-quality-set.md`.
 - Origem da fila no player compartilhado: `PlayRequest` e `set_queue`
   carregam `source` (`QueueSource` do protocolo v1.11), guardado junto da
   fila e devolvido em `queue()`, `playback.state` e no snapshot `status`.
