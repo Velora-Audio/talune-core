@@ -77,3 +77,20 @@ Cobrem:
 - EAC3/Atmos, DRM, HLS de áudio.
 - Gapless entre faixas AAC e prefetch da próxima faixa.
 - Correção do aquecimento de SBR no seek de HE-AAC.
+
+## 8. Pendências
+
+- **Config SBR recusado.** Se o `rusty_aac` recusar o `AudioSpecificConfig`
+  do HE-AAC, o streaming hoje cai no decoder alternativo e entrega o núcleo
+  em 22,05 kHz, perdendo a taxa de saída. Decisão: no streaming, a recusa deve
+  cair para `Buffered`, que foi validado, em vez de degradar a taxa em
+  silêncio. O caminho de arquivo/cache mantém a regra atual até a correção.
+  Sem implementação nesta fatia.
+- **Validação de `LOW`.** O HE-AAC em DASH foi medido com fixture e em smoke,
+  mas falta uma faixa real do catálogo, com muitos segmentos e seek, para
+  fechar a validação. Até lá, `LOW` é suportado e medido só no que a fixture
+  cobre.
+- **Seek em HE-AAC não é bit-exato.** O aquecimento de SBR deixa o trecho
+  logo após o seek com diferença de poucos LSB por cerca de 200 ms. É
+  inaudível, não muda o PCM contínuo e fica aceito; o produto não promete
+  bit-perfect nesse seek.

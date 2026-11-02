@@ -90,6 +90,10 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Changed
 
+- Docs: o streaming AAC por segmento, com trim do init, está registrado como
+  feito; as pendências (config SBR recusado cair para `Buffered`, validação de
+  `LOW` em faixa real e seek HE-AAC não bit-exato) estão na §8 da spec, e o
+  estado do streaming foi acertado em `docs/system.md`.
 - Tier de qualidade passa a vir do formato **servido**: o manifesto já entrega
   `audio_quality` (`HI_RES_LOSSLESS`, `LOSSLESS`, `HIGH`, `LOW`), o `Source`
   expõe `served_quality()` e o player mapeia para `hi_res`, `lossless` ou

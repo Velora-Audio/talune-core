@@ -203,6 +203,10 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
   Keystore/EncryptedSharedPreferences em `talune-android` (pendente).
 - Atualizar Android para `Auth::new(config, store)`; Windows e Apple já
   adaptados.
+- Streaming de AAC: quando o decoder recusa o config SBR, o caminho deve cair
+  para `Buffered` em vez de degradar o núcleo para 22,05 kHz; a decisão e as
+  demais pendências do AAC estão em
+  [specs/2026-11-02-aac-streaming.md](specs/2026-11-02-aac-streaming.md) §8.
 
 ## Critério para a primeira UI
 
