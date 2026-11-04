@@ -33,7 +33,7 @@ referência de comportamento e não recebem feature nova.
 | `crates/talune-player` | player compartilhado: fila, preload, gapless e recuperação |
 | `crates/talune-cli` | binário `talune`, cliente de desenvolvimento |
 | `crates/talune-engine-pipe` | transporte do engine: pipe, framing, sessão e supervisor |
-| `crates/talune-engine-dispatch` | despacho de domínio portátil (planejado; ADR 0004 da raiz) |
+| `crates/talune-engine-dispatch` | despacho de domínio portátil (S0+S1: `status`, `queue.get`, `snapshot`; ADR 0004 da raiz) |
 | `docs/specs` | specs vivas por domínio |
 | `docs/adr` | decisões estruturais |
 | `docs/specs/tidal` | operações da API TIDAL usadas pelo produto |
