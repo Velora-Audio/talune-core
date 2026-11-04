@@ -27,10 +27,10 @@ cache hit? devolve arquivo e encerra
 ```
 
 O primeiro som sai depois de `init` + primeiro segmento. O resolver nasce
-`StreamMode::Buffered`; a plataforma escolhe. A engine Windows usa
+`StreamMode::Buffered`; a plataforma escolhe. O engine de referência usa
 `Streaming` como padrão desde 2026-11-01 e cai para `Buffered` quando o
 manifesto não é DASH FLAC/AAC ou quando a abertura do stream falha por
-transporte ou decode. O app Apple ativa `StreamMode::Streaming` explicitamente.
+transporte ou decode. O root do cliente escolhe o modo por plataforma.
 
 Fallback de abertura (`TidalResolver::open`): erro de transporte
 (`FetchError::Network`/`Expired`/status), erro de decode, manifesto não-DASH
@@ -38,8 +38,8 @@ ou codec fora de FLAC/AAC notifica um `StreamFallback`
 (`unsupported|transport|decode`) e repete a abertura pelo caminho `Buffered`
 na mesma qualidade. Erros terminais (DRM, criptografia, credencial, tier,
 rate limit e cancelamento) não fazem fallback; `TierTooLow`/`Preview`
-continuam descendo a escada de qualidade. A engine Windows registra o
-`StreamFallback` no log.
+continuam descendo a escada de qualidade. O root registra o `StreamFallback` no
+log.
 
 Se a source falhar no meio da faixa, o player reabre uma vez pelo
 `Resolver::open_buffered` (padrão: `open`) a partir da posição ouvida. O

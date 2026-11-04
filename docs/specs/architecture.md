@@ -1,10 +1,10 @@
 # Arquitetura
 
-Última atualização: 2026-11-01.
+Última atualização: 2026-11-04.
 
 ## 1. Visão
 
-Talune é um cliente TIDAL third-party, com áudio bit-perfect e um cliente
+Talune é um cliente TIDAL third-party com áudio bit-perfect, construído em
 Svelte 5 + Tauri 2 para os cinco alvos. O produto é dividido em repositórios
 independentes ligados por um contrato versionado.
 
@@ -43,8 +43,8 @@ O core entrega:
 
 O core não entrega:
 
-- saída WASAPI, CoreAudio, ALSA ou Media3 (`talune-audio` e o plugin do cliente
-  implementam `Output` e `OutputFactory`);
+- saída WASAPI, CoreAudio, ALSA ou Media3 (`talune-audio` no desktop e o plugin
+  do cliente no mobile);
 - janela, tray, media keys ou notificação;
 - empacotamento, assinatura ou atualização;
 - URL assinada para a UI.
@@ -98,7 +98,7 @@ talune-design   ──► talune-client
 - O composition root do cliente depende de protocol, core e áudio. O WebView
   não importa tipo interno do core.
 - Design não depende de código.
-- Nenhum cliente depende de outro cliente.
+- Não existe segundo cliente; `talune-client` é o único consumidor da UI.
 
 ## 6. Atualização
 
