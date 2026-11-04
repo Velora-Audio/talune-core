@@ -38,9 +38,9 @@ aparecem.
 
 `client_id` é identificador OAuth, não token. O default do core é o client ID
 Android público já adotado pelo projeto, com override por `TIDAL_CLIENT_ID`.
-Nenhum valor de UAPP, desktop oficial ou outro app de terceiro é usado ou
-documentado. O tier é concedido ao client, não à conta: client de terceiro pode
-receber preview; o client mobile oficial entrega FULL. O risco de ToS,
+Nenhum valor de outro cliente de referência, desktop oficial ou outro app de
+terceiro é usado ou documentado. O tier é concedido ao client, não à conta:
+client de terceiro pode receber preview; o client mobile oficial entrega FULL. O risco de ToS,
 impersonação e rotação está no [ADR 0011](../adr/0011-community-auth-policy.md).
 
 ## 3. Resolução

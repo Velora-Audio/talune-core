@@ -135,6 +135,10 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Changed
 
+- Documentação: ADRs, specs e planos deixam de apontar para caminhos de
+  pesquisa não versionados e para arquivos de outros clientes. Decisões,
+  medidas, formatos e avisos de licença ficam; a referência externa passa a ser
+  descrita pelo comportamento observado.
 - Semântica do volume forçado corrigida antes de qualquer release: o toggle
   ligado trava a saída em 1.0 em qualquer modo, em vez de destravar o volume
   de software no exclusivo. Semântica confirmada pelo usuário em 2026-11-02.

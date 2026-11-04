@@ -3,15 +3,15 @@
 - Status: aceito
 - Data: 2026-10-31
 - Contexto: `docs/specs/auth.md`, `docs/specs/credentials.md`,
-  `docs/specs/security.md`, `labs/auth-specs/2026-10-31-uapp-tidal-login-auth.md`,
-  `labs/auth-specs/tidal-auth-e-playback.md` e `labs/installers/Tidal/uapp-re.md`
+  `docs/specs/security.md` e comportamento observado em clientes de referência
+  externos
 - Substitui parcialmente: [ADR 0010](0010-auth-market-standard.md) no que diz
   respeito a storage, refresh e política de client ID
 
 ## Contexto
 
-O levantamento de 25 clientes em `labs/refs`, dos artefatos oficiais em
-`labs/installers/Tidal` e do UAPP mostra o mesmo desenho:
+O levantamento de 25 clientes externos e dos artefatos oficiais mostra o mesmo
+desenho:
 
 - Authorization Code + PKCE S256 é o fluxo dos clientes que tocam áudio.
 - Device code existe, mas o cliente de device não recebe o escopo de playback.
@@ -19,8 +19,8 @@ O levantamento de 25 clientes em `labs/refs`, dos artefatos oficiais em
   preview; um client mobile oficial recebe FULL.
 - Quase todos os clientes da comunidade usam um client ID público de app da
   TIDAL. Nenhum registra client próprio na v1.
-- O UAPP esconde o client ID em código nativo e não usa `client_secret`. O que
-  o diferencia é o entitlement do client, não uma técnica de login.
+- Um dos clientes analisados não usa `client_secret`; o que o diferencia é o
+  entitlement do client, não uma técnica de login.
 - Storage varia de keyring do SO a JSON em texto claro. Os clientes maduros
   usam keyring e refresh single-flight.
 
@@ -46,9 +46,9 @@ fecha a política para o caminho de comunidade sem copiar código de terceiro.
   Ele é identificador OAuth, não token, e não é segredo.
 - O valor não é documentado, logado nem usado como credencial secreta. A
   constante fica em `config.rs` e pode ser sobrescrita por `TIDAL_CLIENT_ID`.
-- Não usar o client ID ou qualquer valor do UAPP, do desktop oficial ou de
-  outro app de terceiro. A única exceção é o client Android público já
-  decisão anterior deste projeto.
+- Não usar o client ID ou qualquer valor de outro app de terceiro, incluindo o
+  desktop oficial. A única exceção é o client Android público já decisão
+  anterior deste projeto.
 - Client próprio registrado no portal é permitido e recomendado quando houver
   tier compatível; o tier de terceiro é menor.
 - Device client continua separado e restrito a catálogo/TV.
@@ -104,7 +104,7 @@ impersonação de cliente perante a TIDAL:
   autorizado. Registrar client próprio é o caminho de menor risco, com o tier
   que a TIDAL conceder.
 - O valor do ID não é segredo, mas também não deve ser caçado, publicado ou
-  trocado por valores do UAPP ou do app oficial.
+  trocado por valores de outro app de terceiro ou do app oficial.
 
 Mitigação: override por ambiente, detecção de `invalid_client`, procedimento de
 rotação documentado em `credentials.md`, nenhum log de client ID, nenhum
@@ -137,9 +137,8 @@ O leitor de IndexedDB e o comando `sync-token` ficam atrás da feature
 
 ## Proveniência
 
-A decisão foi informada por leitura de `labs/auth-specs/`,
-`labs/installers/Tidal/uapp-re.md`, do RAG em
-`labs/installers/Tidal/rag/` e das fichas em `labs/refs/refs.json`. Nenhum
-código, string, fixture, client ID ou secret de terceiro foi copiado. As
-referências GPL, BUSL, proprietárias ou sem licença serviram apenas para
-entender comportamento e protocolo. A implementação no core é própria.
+A decisão foi informada por observação de comportamento e protocolo em clientes
+de referência externos. Nenhum código, string, fixture, client ID ou secret de
+terceiro foi copiado. As referências GPL, BUSL, proprietárias ou sem licença
+serviram apenas para entender comportamento e protocolo. A implementação no
+core é própria.

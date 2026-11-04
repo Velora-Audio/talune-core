@@ -65,7 +65,7 @@ arquivo e continua sendo degradação registrada.
 
 ## 6. Testes
 
-Fixtures `aac-lc.mp4` e `he-aac.mp4` (MIT, via `CIoudGuy/tidalfast`) são
+Fixtures `aac-lc.mp4` e `he-aac.mp4` (MIT; aviso em `THIRD-PARTY.md`) são
 partidos em init + 3 segmentos pelos limites de `styp`, sem binário novo.
 
 Cobrem:

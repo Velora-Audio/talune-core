@@ -8,13 +8,14 @@
 
 **Tech Stack:** Rust 2024, tokio, reqwest, symphonia 0.6.1, cpal/CoreAudio/WASAPI via `talune-player`, protocolo `talune-protocol` v1.2.
 
-**Spec:** `labs/playback-specs/plano-final-streaming.md`
+**Spec:** pesquisa de playback fora deste repositório, não versionada.
 
 > **Estado 2026-10-30:** Tasks 1–20 concluídas; Tasks 21–22 canceladas (todas as faixas medidas usam DASH, sem URL BTS); Task 23 parcial: shared validado no Windows, exclusive/DAC bloqueado, default `Buffered`.
 > Caixa sem tick marca teste/etapa que não foi feita, mesmo quando o código existe.
 > Pós-plano: `FileSource` virou incremental; cache hit de 192/24 abriu em 0,2 s.
 
-**Levantamento:** `labs/playback-specs/tidal-playback-pipeline.md`
+**Levantamento:** observação de comportamento e protocolo fora deste
+repositório, não versionada.
 
 ---
 
@@ -87,7 +88,7 @@ Estas são as cinco falhas que a spec implica e que testes comuns não pegam. Ca
 **Files:**
 - Create: `talune-core/crates/talune-playback/examples/ttfs_bench.rs`
 - Create: `talune-core/crates/talune-playback/tests/fixtures/.gitkeep` (só se não existir)
-- Verify: `labs/playback-specs/bench-fase0.md` (resultado, não código)
+- Verify: resultado do bench registrado fora do repositório (não versionado)
 
 **Interfaces:**
 - Consumes: `talune_api::{Auth, Config, V1Client}`, `talune_playback::dash::DashManifest`, `talune_playback::decode`.
@@ -106,7 +107,7 @@ O bench responde, com número, antes de qualquer desenho:
 7. O ring de 2 s do CoreAudio aguenta jitter sem underrun?
 8. Seek no meio do segmento é sample-exact por reabertura + skip?
 
-Cada resposta vai para `labs/playback-specs/bench-fase0.md` com o comando usado. Task que depende de hipótese não confirmada não começa.
+Cada resposta vai para o registro de bench fora do repositório com o comando usado. Task que depende de hipótese não confirmada não começa.
 
 - [x] **Step 1: escrever o esqueleto do bench**
 
@@ -145,7 +146,7 @@ Expected: tabela completa nas duas qualidades, sem panic.
 
 - [x] **Step 4: registrar o resultado**
 
-Criar `labs/playback-specs/bench-fase0.md` com a tabela crua e a conclusão de qual etapa domina o tempo. Não inventar número; copiar a saída.
+Registrar a tabela crua e a conclusão de qual etapa domina o tempo no registro de bench fora do repositório. Não inventar número; copiar a saída.
 
 - [x] **Step 5: commit**
 
@@ -741,7 +742,7 @@ Mover o corpo de `decode()` para `decode_reader`. `decode(path)` abre o `File`, 
 
 **Regra de EOF:** remover o `match` que transforma qualquer `IoError::UnexpectedEof` em fim (`lib.rs:179-185`). No caminho streaming, `UnexpectedEof` é erro de rede e deve virar `SourceError::Network`. Fim só com `Ok(None)` ou quando o reader devolver `Ok(0)` depois do último segmento. Teste: reader que injeta `UnexpectedEof` no meio devolve `Failed(Network)`, não `TrackEnded`.
 
-**Codec:** fase 1 aceita só DASH FLAC. DASH AAC cai em `Unsupported` e o resolver usa `Buffered`; seek por reabertura perde estado MDCT/SBR (lição de `from-nibly__tidal-forces`).
+**Codec:** fase 1 aceita só DASH FLAC. DASH AAC cai em `Unsupported` e o resolver usa `Buffered`; seek por reabertura perde estado MDCT/SBR (lição de cliente de referência externo).
 
 - [x] **Step 4: rodar os dois testes de decode**
 
@@ -1169,7 +1170,7 @@ git commit -m "test(native): play tracks through streaming source"
 
 **Files:**
 - Modify: `talune-core/crates/talune-playback/examples/ttfs_bench.rs` (modo `--stream`)
-- Modify: `labs/playback-specs/bench-fase0.md`
+- Modify: registro de bench fora do repositório (não versionado)
 
 - [x] **Step 0: adicionar `--stream` ao bench**
 
@@ -1205,9 +1206,9 @@ Expected: ≤ 64 MB acima do baseline medido na fase 0.
 O bench compara o PCM streamado com `decode()` da faixa em cache.
 Expected: hash igual.
 
-- [x] **Step 5: registrar o resultado no lab**
+- [x] **Step 5: registrar o resultado fora do repositório**
 
-Editar `labs/playback-specs/bench-fase0.md`. `labs/` não é versionado; não há `git add`.
+Editar o registro de bench fora do repositório. Não é versionado; não há `git add`.
 
 **Aceite:** tabela preenchida e todos os limites atingidos. Se TTFS > 10 s, não promover `Streaming` a default.
 

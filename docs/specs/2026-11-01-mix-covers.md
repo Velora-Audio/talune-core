@@ -51,21 +51,14 @@ Core, código e specs:
 - `docs/specs/2026-11-01-home-personalized.md:56-59`: testes de capa
   pública, capa derivada da primeira faixa e URL assinada recusada.
 
-Refs canônicos (só forma, sem copiar carga):
+Forma observada em clientes de referência externos (só forma, sem copiar
+carga):
 
-- `CIoudGuy__tidalfast/src/api/tidal/mod.rs:2583`: busca `pages/mix`.
-- `CIoudGuy__tidalfast/src/api/tidal/mod.rs:2595`: detalhe sai do módulo
-  `MIX_HEADER` (`module["mix"]`).
-- `CIoudGuy__tidalfast/src/api/tidal/fixtures/favorites_mixes.json:15,20,25`
-  e `src/api/tidal/fixtures/page_home.json:51,56,61`: forma
-  `images.{small,medium,large}.url` por mix (fixtures locais).
-- `CIoudGuy__tidalfast/src/api/tidal/feed.rs:135`: mesma forma
-  `images.SMALL.url` em fixture de teste.
-- `TidalSwift/.../Codables/Mixes.swift:44-49`: `MixesItem` com `graphic`.
-- `TidalSwift/.../Codables/Mixes.swift:61-65`: `MixesGraphic` com
-  `images[]` de `id` + cor vibrante.
-- `TidalSwift/.../Codables/Mixes.swift:71-79`: imagem resolvida por
-  `session.imageUrl(imageId,resolution)`, nunca URL colada no modelo.
+- o detalhe do mix vem de `pages/mix`, com o módulo `MIX_HEADER`
+  (`module["mix"]`);
+- cada mix traz `images.{small,medium,large}.url`;
+- há variante em que `graphic.images[]` traz `id` e cor vibrante;
+- a imagem é resolvida por id, nunca colada como URL no modelo.
 
 App Windows (efeito visível):
 
@@ -80,7 +73,7 @@ App Windows (efeito visível):
 | --- | --- | --- |
 | 1. N+1 bloqueante | `pages/mix` por card antes de responder a home | Estoura os 3 s; N chamadas por home; 429 fácil |
 | 2. Prefetch com cache | Home sai com placeholder; core busca detalhes em paralelo, com cache | Home rápida; capa chega depois; precisa de cache e invalidação |
-| 3. Campo público alternativo | `graphic.images[].id` (estilo TidalSwift) ou primeira faixa | Sem chamada extra quando o id é público; `for_you` hoje só traz placeholder |
+| 3. Campo público alternativo | `graphic.images[].id` público ou primeira faixa | Sem chamada extra quando o id é público; `for_you` hoje só traz placeholder |
 | 4. Placeholder definitivo | Iniciais para sempre | Zero rede; home pessoal sem capa para sempre |
 
 Decisão recomendada: **2 com 3 quando der, 4 como piso**. A home nunca

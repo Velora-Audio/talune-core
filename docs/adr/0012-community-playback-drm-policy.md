@@ -6,23 +6,22 @@ Status: aceito em 2026-10-31. Substitui o caminho `OLD_AES` do
 ## Contexto
 
 O playback do Talune usa a API v1 (`playbackinfopostpaywall`) com sessão do
-desktop oficial. A pesquisa de 2026-10-31 em `labs/playback-specs`,
-`labs/auth-specs` e `labs/installers/Tidal` comparou três referências:
+desktop oficial. A pesquisa de 2026-10-31 comparou três referências externas:
 
-- **UAPP**: só entende BTS em claro; não modela `encryptionType`, `keyId`,
-  `licenseUrl` ou DRM de áudio.
-- **TIDAL Android oficial 2.215**: entende BTS e DASH; o modelo BTS atual tem
+- **Um player externo**: só entende BTS em claro; não modela `encryptionType`,
+  `keyId`, `licenseUrl` ou DRM de áudio.
+- **O cliente oficial Android**: entende BTS e DASH; o modelo BTS atual tem
   apenas `codecs` e `urls`, sem campos de cifra; `licenseUrl` e `drmData`
   aparecem só quando o conteúdo exige proteção.
 - **Clientes da comunidade**: a política dominante é exigir BTS `NONE` ou
-  recusar `ContentProtection` no DASH. Um único ref decifra `OLD_AES`, e a
-  própria ficha o marca como não portável.
+  recusar `ContentProtection` no DASH. Um único cliente analisado decifra
+  `OLD_AES`, em caminho não portável.
 
 O `OLD_AES` é campo legado da v1. Nenhum cliente oficial atual modela esse
 caminho. Mantê-lo exigiria chave, código de decifra e opt-in sem benefício:
 os tiers usados pelo Talune entregam BTS/DASH em claro.
 
-O APK oficial também contém `EAC3_JOC` para Atmos. O Talune é transporte
+O cliente oficial também declara `EAC3_JOC` para Atmos. O Talune é transporte
 stereo bit-perfect e não implementa render multicanal; Atmos não muda a
 política de manifesto.
 
@@ -83,11 +82,7 @@ política de manifesto.
 
 ## Proveniência
 
-- `labs/playback-specs/2026-10-31-uapp-tidal-bts-drm.md`
-- `labs/playback-specs/tidal-playback-pipeline.md`
-- `labs/auth-specs/tidal-auth-e-playback.md`
-- `labs/installers/Tidal/uapp-re.md`
-
-Esses documentos foram usados como leitura de comportamento e protocolo. Nenhum
-código, chave, ID de cliente, fixture ou trecho de terceiros foi copiado. As
-referências GPL/BUSL/sem licença não foram usadas como base de implementação.
+A decisão veio de observação de comportamento e protocolo em clientes de
+referência externos. Nenhum código, chave, ID de cliente, fixture ou trecho de
+terceiros foi copiado. As referências GPL/BUSL/sem licença não foram usadas como
+base de implementação.

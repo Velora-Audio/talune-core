@@ -86,4 +86,4 @@ paridade verde e decisão nova.
 
 Auditoria feita com `cargo metadata --format-version 1` e
 `cargo tree -e normal`, além de inspeção de assets, fontes e manifests em
-2026-10-31. O catálogo de referências do lab não faz parte do binário.
+2026-10-31. O catálogo de referências externas não faz parte do binário.

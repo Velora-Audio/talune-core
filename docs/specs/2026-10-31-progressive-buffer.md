@@ -14,9 +14,9 @@ mantém três custos:
 - RAM proporcional ao arquivo decodificado;
 - BTS não tem seek remoto, retomada por byte nem leitura enquanto baixa.
 
-O Tidalfast resolve isso com um download progressivo em `buffer.rs`: leitura
-por `Range`, spill em disco, retomada, refresh de URL e leitura enquanto os
-bytes chegam. O Talune ainda não tem esse módulo.
+Um cliente de referência externo sob licença MIT resolve isso com download
+progressivo: leitura por `Range`, spill em disco, retomada, refresh de URL e
+leitura enquanto os bytes chegam. O Talune ainda não tem esse módulo.
 
 ## 2. Estado atual
 
@@ -29,7 +29,7 @@ bytes chegam. O Talune ainda não tem esse módulo.
 | `FileSource` | arquivo local/cache | depende de download completo |
 
 O que já existe é **streaming segmentado de DASH FLAC**. Não é o buffer
-progressivo de arquivo inteiro do Tidalfast.
+progressivo de arquivo inteiro do cliente de referência.
 
 ## 3. Alvo
 
@@ -127,8 +127,8 @@ Teste manual, com DAC, depois do buffer implementado:
 - Buffer progressivo no mobile; lá o player nativo resolve o ticket.
 - Mudar o default de `Buffered` para progressivo antes da matriz acima.
 
-## 8. Relação com o Tidalfast
+## 8. Relação com cliente de referência externo
 
-O Tidalfast é a referência de comportamento em `src/tidal_engine/buffer.rs` e
-`src/tidal_engine/store.rs`, MIT. O desenho do Talune deve ser próprio e menor,
-limitado ao que o core precisa. Não copiar auth, client ID ou o monólito.
+Um cliente externo sob licença MIT é a referência de comportamento para buffer
+e store. O desenho do Talune deve ser próprio e menor, limitado ao que o core
+precisa. Não copiar auth, client ID ou o monólito.

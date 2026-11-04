@@ -3,7 +3,7 @@
 - Status: aceito
 - Data: 2026-10-31
 - Contexto: `docs/specs/decoding.md`, `docs/specs/playback.md`,
-  `docs/specs/security.md` e a referência MIT `labs/refs/CIoudGuy__tidalfast`
+  `docs/specs/security.md` e um cliente de referência externo sob licença MIT
 
 ## Contexto
 
@@ -17,9 +17,8 @@ O core tocava FLAC e AAC-LC, mas tinha três lacunas visíveis no áudio:
 - Um download BTS ou um segmento DASH interrompido perdia o que já tinha
   chegado e recomeçava do zero.
 
-O Tidalfast já resolve os três pontos em código MIT. A leitura foi feita em
-`src/tidal_engine/decode.rs`, `src/tidal_engine/dash.rs` e
-`src/tidal_engine/buffer.rs`.
+Os três pontos aparecem resolvidos em um cliente de referência externo sob
+licença MIT.
 
 ## Decisão
 
@@ -65,8 +64,8 @@ rodada.
 - não repetir 4xx que não seja 429;
 - manter o erro sem URL assinada.
 
-O limite é curto e local. O buffer progressivo completo do Tidalfast continua
-fora de escopo.
+O limite é curto e local. O buffer progressivo completo continua fora de
+escopo.
 
 ## Consequências
 
@@ -95,6 +94,6 @@ fora de escopo.
 
 ## Proveniência
 
-O comportamento e os testes foram estudados no Tidalfast, MIT. O parser deste
-repositório é independente e cobre só o necessário para o Talune. Nenhum
-client ID, secret, chave ou trecho de auth foi copiado.
+O comportamento foi observado em um cliente de referência externo sob licença
+MIT. O parser deste repositório é independente e cobre só o necessário para o
+Talune. Nenhum client ID, secret, chave ou trecho de auth foi copiado.
