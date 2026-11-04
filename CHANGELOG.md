@@ -25,8 +25,10 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   resposta de `session.close` ou o teto de 5 s, e então emite `Stopped` sem
   `Lost`. Corrige a perda de 143/200, 173/200 e 185/200 eventos medida no S4.
 - `talune-engine-pipe`: `stop_and_shutdown` envia `stop` com teto de 500 ms,
-  espera até 1 s pelo encerramento do sidecar e só então mata o processo. Um
-  pipe ocupado não bloqueia mais a saída do app.
+  espera até 1 s pelo encerramento do sidecar e só então mata o processo. A
+  ordem deixa de ser `stop` e `kill` imediatos, e o envio não fica sem teto.
+  O `open` do pipe não ganhou espera bloqueante: instância ocupada retorna
+  `ERROR_PIPE_BUSY`.
 - Documentação: a spec de sessão passa a descrever o comportamento real do
   `seq` — evento de família filtrada não consome `seq` no servidor — conforme a
   medição S4 (§6: 0 `Gap` e 0 `Resync` em 500 eventos com assinatura só

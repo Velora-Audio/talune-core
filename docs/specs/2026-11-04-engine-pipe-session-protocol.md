@@ -441,7 +441,7 @@ O cliente cobre, em `talune-engine-pipe`:
 - close do cliente drenando os eventos pendentes antes de `Stopped`;
 - `Subscribe` filtrando família não pedida;
 - supervisão substituindo o processo filho sem deixar órfão;
-- saída com teto de tempo quando o pipe está ocupado.
+- saída com teto de tempo para o `stop` e ordem `stop` antes de `kill`.
 
 O servidor deve cobrir o par: snapshot na abertura, resposta de `Resync`,
 filtro de `Subscribe`, flush de `session.shutdown`.
