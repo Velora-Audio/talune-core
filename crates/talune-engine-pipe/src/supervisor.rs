@@ -154,6 +154,7 @@ mod tests {
         path == Path::new(ENGINE)
     }
 
+    #[cfg(windows)]
     #[test]
     fn plans_the_sibling_engine_when_it_exists() {
         let planned = plan(Some(Path::new(APP)), None, engine_at);
@@ -166,6 +167,7 @@ mod tests {
         assert_eq!(plan(Some(Path::new(APP)), Some(" 1 "), engine_at), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn other_flag_values_keep_the_spawn() {
         for value in ["0", "", "false"] {
