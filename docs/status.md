@@ -1,8 +1,20 @@
 # Status
 
-Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
+Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; transporte do engine no core; UI não iniciada.
 
 ## Feito
+
+- Transporte do engine em `crates/talune-engine-pipe`: framing JSON Lines,
+  cliente do named pipe por SID, handshake com capacidades versionadas, id de
+  sessão, snapshot na conexão, `seq`, `Resync`, `Subscribe`, encerramento
+  anunciado, supervisão do sidecar e `FakeConnector` sobre `duplex`. O crate não
+  depende de `talune-api` nem de `talune-player`; fora do Windows o backend de
+  pipe é condicional e o crate continua compilando. O supervisor mantém no
+  máximo um processo vivo; `session.open` e `session.subscribe` sem resposta
+  reconectam em vez de ficar surdos; o close drena eventos pendentes; a saída
+  tem teto de tempo. Há teste de integração com named pipe real, servidor
+  mínimo no próprio teste e o cliente de produção. Spec em
+  [specs/2026-11-04-engine-pipe-session-protocol.md](specs/2026-11-04-engine-pipe-session-protocol.md).
 
 - Credencial de app resolvida por lista (`Credential`/`Candidates`), com
   cliente público PKCE sem `client_secret`.
@@ -106,10 +118,16 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
 - CLI `talune` como cliente de desenvolvimento.
 - Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
 - CoreAudio movido para `talune-apple/native`.
-- Core portátil consome `talune-protocol` v1.11 (0.9.0) por path; busca aceita
-  escopo catálogo/biblioteca, tipos, ordenação e filtros. O player emite
-  `playback.state` com `position_ms` e `duration_ms` e implementa `previous`.
+- Core portátil consome `talune-protocol` v1.12 (0.10.0) por path, com a versão
+  exigida declarada no workspace; busca aceita escopo catálogo/biblioteca,
+  tipos, ordenação e filtros. O player emite `playback.state` com
+  `position_ms` e `duration_ms` e implementa `previous`.
   Spec em `talune-protocol/docs/specs/2026-11-01-search-scope-filters.md`.
+- Alinhamento ao wire v1.12: `quality.set` (aditivo) coberto por fixtures do
+  pacote em `talune-player/tests/payload.rs`, alias `HI_RES` aceito em
+  `served_tier`, e degradação por método documentada, inclusive `settings.get`
+  e `settings.set`, que o engine responde `unsupported_method`. Spec em
+  [specs/2026-11-03-protocol-v1.12-alignment.md](specs/2026-11-03-protocol-v1.12-alignment.md).
 - Seleção de formato pelo `trackManifests` com fallback v1: `playback_manifest`
   pede os codecs até o tier (`HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`) no
   endpoint THIRD_PARTY do OAS e cai para `playbackinfopostpaywall` quando ele
@@ -180,6 +198,14 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
 - **UI**: nenhuma tela.
 
 ## Pendências
+
+- Implementar no sidecar do `talune-audio` o lado servidor do contrato de
+  sessão: `session.open` com snapshot, `session.subscribe`, `session.resync`
+  com barreira de eventos, `session.close` e `session.shutdown` com flush antes
+  de fechar. O cliente em `talune-engine-pipe` já cobre o lado dele, reconecta
+  quando `open`/`subscribe` falha e drena o pendente no close.
+- Migrar o app Windows do `driver.rs`/`mod.rs` para `ClientEvent` do
+  `talune-engine-pipe`; o despacho de domínio continua no app nesta onda.
 
 - Planejado (sem implementação): sorteio por escopo no core (faixas,
   favoritos, álbuns, artistas e playlists), com escolha determinística por

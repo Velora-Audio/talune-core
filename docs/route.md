@@ -1,6 +1,6 @@
 # Rota do Talune Core
 
-Atualizado em 2026-11-02. Este repositório inicia um histórico novo.
+Atualizado em 2026-11-03. Este repositório inicia um histórico novo.
 
 Leia este arquivo antes de qualquer tarefa. Se código e documento divergirem,
 o código vence: corrija o documento antes de continuar.
@@ -11,10 +11,14 @@ o código vence: corrija o documento antes de continuar.
 - Migração para multi-repo iniciada; nenhuma UI existe.
 - Transporte decidido: contrato único e core único; Windows/Linux por IPC,
   macOS/iOS/Android por FFI in-process ([ADR 0016](adr/0016-transport-per-platform.md)).
+- Transporte do engine em `talune-engine-pipe`, dentro do core, com sessão
+  versionada, snapshot, `Resync`, `Subscribe` e supervisão do sidecar. O
+  servidor do named pipe continua em `talune-audio`.
 - Player compartilhado em `talune-player`, sobre traits de saída sem device.
 - Engine Windows, WASAPI, controller e daemon já vivem em `talune-windows`;
   CoreAudio vive em `talune-apple`.
-- Core consome `talune-protocol` por path.
+- Core consome `talune-protocol` por path, com a versão exigida declarada no
+  workspace.
 
 ## 2. Implementado
 
@@ -50,8 +54,9 @@ o código vence: corrija o documento antes de continuar.
 | Shared com fallback + valid bits + volume | `engine/src/win.rs`, `player.rs` | feito |
 | DAC por ID, retry, polling, pausa libera | `engine/src/win.rs`, `player.rs` | feito |
 | `taluned-win` named pipe + JSON Lines | `talune-windows/engine` | feito |
+| Transporte do engine (cliente) | `crates/talune-engine-pipe` | feito; framing, cliente do named pipe, handshake, sessão, snapshot, `seq`, `Resync`, `Subscribe`, encerramento anunciado, supervisão e fake server ([spec](specs/2026-11-04-engine-pipe-session-protocol.md)); lado servidor no `talune-audio` |
 | Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; home de usuário usa `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`; engine/app pendentes ([spec](specs/2026-10-31-catalog-guest.md), [home personalizada](specs/2026-11-01-home-personalized.md)) |
-| Contrato de mensagens | `talune-protocol` | v1.11 no protocolo; core consome 0.9.0 |
+| Contrato de mensagens | `talune-protocol` | v1.12 no protocolo; core consome 0.10.0 |
 | Ponte FFI de auth/catálogo | `docs/specs/2026-11-01-ffi-runtime-auth.md` | spec escrita; `talune-ffi` não existe |
 
 ## 3. Não implementado
@@ -85,6 +90,7 @@ Windows e CoreAudio já saíram do core:
 | `win.rs` | core | `talune-windows/engine` |
 | `player.rs` | core | `talune-windows/engine` |
 | `mac.rs` | core | `talune-apple/native` |
+| `app/src/engine/{wire,connector,supervisor,exit,fake}.rs` | `talune-windows/app` | `crates/talune-engine-pipe` como transporte; o despacho de domínio (`driver.rs`, `mod.rs`) fica no app até a migração do cliente |
 
 Pendente: implementar `talune-ffi` conforme a spec de runtime/auth e validar
 `StreamMode::Streaming` no WASAPI exclusive (shared validado em 2026-10-30).
@@ -111,6 +117,7 @@ $u=[Environment]::GetEnvironmentVariable('PATH','User'); $env:PATH="$u;$env:PATH
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo build --release
 cargo build --release -p talune-cli
 
 .\target\release\talune.exe status
@@ -147,6 +154,7 @@ cargo build --release -p talune-cli
 
 ```
 crates/talune-api       auth, v1/v2, manifests, cripto, sessão desktop
+crates/talune-engine-pipe  transporte do engine: pipe, framing, sessão, supervisor
 crates/talune-playback  decode, DASH, streaming por segmento, fila e cache
 crates/talune-library   SQLite, sync, filtros, labels, histórico, fila
 crates/talune-player    player compartilhado: fila, preload, gapless, recuperação

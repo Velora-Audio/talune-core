@@ -1646,6 +1646,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "talune-engine-pipe"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "talune-protocol",
+ "thiserror",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "talune-library"
 version = "0.1.0"
 dependencies = [

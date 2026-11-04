@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/talune-api",
     "crates/talune-cli",
+    "crates/talune-engine-pipe",
     "crates/talune-library",
     "crates/talune-playback",
     "crates/talune-player",
@@ -26,7 +27,7 @@ quick-xml = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-talune-protocol = { path = "../talune-protocol" }
+talune-protocol = { path = "../talune-protocol", version = "0.10.0" }
 thiserror = "2"
 unicode-normalization = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }

@@ -7,8 +7,43 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `talune-engine-pipe`: o supervisor mantém no máximo um processo do sidecar
+  vivo. `spawn` mata e colhe o filho anterior antes de substituí-lo, e
+  `try_start` é idempotente: não sobe outro processo enquanto o atual está
+  vivo. `kill` encerra o processo rastreado. Corrige o vazamento medido no S4
+  (pico de 3 processos e `kill` deixando o sidecar vivo).
+- `talune-engine-pipe`: `session.open` sem resposta emite
+  `Degraded(OpenTimeout)` e reconecta com backoff, em vez de anunciar
+  `Online{Legacy}` para uma sessão que o servidor já criou.
+- `talune-engine-pipe`: `session.subscribe` sem resposta é reenviado até três
+  vezes; timeout persistente ou recusa emitem `Degraded`, fazem
+  `session.close` best-effort e reconectam, em vez de deixar a conexão
+  `Online{Session}` sem eventos.
+- `talune-engine-pipe`: o close do cliente drena os eventos pendentes até a
+  resposta de `session.close` ou o teto de 5 s, e então emite `Stopped` sem
+  `Lost`. Corrige a perda de 143/200, 173/200 e 185/200 eventos medida no S4.
+- `talune-engine-pipe`: `stop_and_shutdown` envia `stop` com teto de 500 ms,
+  espera até 1 s pelo encerramento do sidecar e só então mata o processo. A
+  ordem deixa de ser `stop` e `kill` imediatos, e o envio não fica sem teto.
+  O `open` do pipe não ganhou espera bloqueante: instância ocupada retorna
+  `ERROR_PIPE_BUSY`.
+- Documentação: a spec de sessão passa a descrever o comportamento real do
+  `seq` — evento de família filtrada não consome `seq` no servidor — conforme a
+  medição S4 (§6: 0 `Gap` e 0 `Resync` em 500 eventos com assinatura só
+  `playback`). `session.open` e `session.subscribe` sem resposta agora
+  reconectam.
+
 ### Added
 
+- `crates/talune-engine-pipe`: transporte do engine com framing JSON Lines,
+  cliente do named pipe por SID, handshake com capacidades versionadas, id de
+  sessão, snapshot na conexão, `seq`, `Resync`, `Subscribe`, encerramento
+  anunciado, supervisão do sidecar e `FakeConnector`. O crate não depende de
+  `talune-api` nem de `talune-player`; o backend de pipe é Windows e o restante
+  compila nos cinco alvos. Contrato em
+  `docs/specs/2026-11-04-engine-pipe-session-protocol.md`.
 - Seleção de formato pelo `trackManifests` (OAS THIRD_PARTY) com fallback
   para `playbackinfopostpaywall`: `V1Client.track_manifests` pede os codecs
   até o tier (`HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`), converte o
@@ -22,6 +57,11 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   saída quando o formato muda. Falha na recarga restaura o fluxo anterior e
   emite erro recuperável, sem parar a faixa. Contrato `quality.set` do
   protocolo v1.12. Spec em `docs/specs/2026-11-02-quality-set.md`.
+- Conformidade com o wire v1.12: `crates/talune-player/tests/payload.rs` lê os
+  fixtures `requests/quality.set.json`, `requests/quality.set.alias.json` e
+  `events/track.started.quality.json` do pacote e prova que o core aceita o
+  request, o alias `HI_RES` e o `track.started` com tier e rótulo. Spec em
+  [specs/2026-11-03-protocol-v1.12-alignment.md](docs/specs/2026-11-03-protocol-v1.12-alignment.md).
 - Origem da fila no player compartilhado: `PlayRequest` e `set_queue`
   carregam `source` (`QueueSource` do protocolo v1.11), guardado junto da
   fila e devolvido em `queue()`, `playback.state` e no snapshot `status`.
@@ -120,6 +160,13 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 - `talune-player`: `Resolver::open_buffered` (default `open`) permite ao player
   reabrir uma source que falhou no meio da faixa pelo caminho completo, uma
   vez, a partir da posição ouvida.
+- `talune-protocol` sobe para v1.12 (0.10.0): a dependência de workspace passa a
+  declarar `version = "0.10.0"` junto do path, então um protocolo 0.11 ou um
+  path divergente falha na resolução em vez de passar despercebido.
+- `talune-player`: `quality::served_tier` usa `Quality::parse` do protocolo em
+  vez de repetir os códigos aceitos, então `HI_RES` passa a valer como alias de
+  `HI_RES_LOSSLESS` também no tier servido. Sem mudança para `HIGH`, `LOW`,
+  `LOSSLESS` ou valor desconhecido.
 
 - `talune-protocol` sobe para v1.8 (0.6.0).
 - `talune-protocol` sobe para v1.9 (0.7.0): `search` ganha `scope`, `types`,
