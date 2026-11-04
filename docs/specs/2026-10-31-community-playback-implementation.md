@@ -125,9 +125,6 @@ Resultado: 162 testes, 0 falhas; fmt e clippy verdes. A execução usou o
 
 ## 7. Proveniência
 
-Leitura de `labs/playback-specs/2026-10-31-uapp-tidal-bts-drm.md`,
-`labs/playback-specs/tidal-playback-pipeline.md`,
-`labs/auth-specs/tidal-auth-e-playback.md` e
-`labs/installers/Tidal/uapp-re.md`. Nenhum código, chave, ID ou fixture de
-terceiros foi copiado. Licenças GPL/BUSL/sem licença ficaram como leitura
-conceitual.
+A decisão veio de observação de comportamento e protocolo em clientes de
+referência externos. Nenhum código, chave, ID ou fixture de terceiros foi
+copiado. Licenças GPL/BUSL/sem licença ficaram como leitura conceitual.

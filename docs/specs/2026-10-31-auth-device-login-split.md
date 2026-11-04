@@ -313,10 +313,10 @@ para playback.
 
 Fatos, sem login real:
 
-- ADR 0011 e `labs/auth-specs/tidal-auth-e-playback.md` (seção 2.1 e tabela da
-  seção 3): em nenhum dos refs o client de device recebe escopo de playback; o
-  token serve catálogo e preview, e o playback v1 responde `401`/`6004` ou
-  preview de 30 s.
+- ADR 0011 e o comportamento observado em clientes de referência externos:
+  em nenhum deles o client de device recebe escopo de playback; o token serve
+  catálogo e preview, e o playback v1 responde `401`/`6004` ou preview de
+  30 s.
 - O `device_authorization` do código usa `config.client_id` (o client Android
   público, o mesmo do PKCE) e `config.scopes`. `docs/specs/auth.md` seção 2.3
   descreve um "cliente de device" com `w_sub`. Doc e código divergem.

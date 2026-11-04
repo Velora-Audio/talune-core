@@ -147,8 +147,8 @@ Cobertura nova de auth/cofre:
 
 - O client ID Android público não pertence ao Talune. Risco de ToS,
   impersonação, rotação e bloqueio; tier é do app dono do ID.
-- Nenhum valor de UAPP, desktop oficial ou outro terceiro foi copiado,
-  documentado ou embutido.
+- Nenhum valor de outro cliente de referência, desktop oficial ou outro
+  terceiro foi copiado, documentado ou embutido.
 - Nenhum segredo, token, fixture ou URL assinada foi adicionado.
 - O core não implementa DPAPI, Keychain nativo de app, Custom Tabs nem
   `ASWebAuthenticationSession`.

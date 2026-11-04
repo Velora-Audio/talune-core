@@ -44,25 +44,14 @@ Core, código e specs:
   `fixtures/responses/queue.get.json:1-12` devolve só `tracks` + `index`,
   sem seed, repetição, posição ou origem.
 
-Refs canônicos:
+Forma observada em clientes de referência externos:
 
-- `CIoudGuy__tidalfast/src/settings.rs:1788-1839`: `SessionState` com
-  `last_track`, `last_context`, `last_position_ms: u32`,
-  `last_added_queue` (manuais, sem duplicar contexto),
-  `last_queue_rows` (linhas exibidas), `last_history` (até 100),
-  `shuffle_on`, `last_repeat`, `last_shuffle_order` (ordem embaralhada após
-  a lembrada), `last_upcoming` (próximas 100) e `queue_open`.
-- `CIoudGuy__tidalfast/src/app.rs:991`: carrega sessão no boot;
-  `:1118-1123` restaura fila só com faixa lembrada; `:1273`
-  `resume_track`; `:13413-13427` salva sessão (faixa + filas);
-  teste `:16939` documenta que a fila salva só restaura com a faixa.
-- `hectmor__phonia/ROADMAP.md:95`: fila e estado persistentes seguem
-  abertos, sem escopo.
-- `hectmor__phonia/docs/CONFIGURATION.md:155-163`: `recently_played` salvo
-  em JSON atômico a cada mudança e relido no boot; arquivo ausente ou
-  ilegível vira log vazio, nunca impede o boot.
-- `hectmor__phonia/crates/phoniad/src/daemon.rs:391`: falha ao salvar
-  loga, sem derrubar o daemon.
+- Um deles persiste `SessionState` com faixa, contexto, posição em ms, fila
+  manual, linhas exibidas, histórico, shuffle, repeat, ordem embaralhada e
+  próximas faixas; carrega no boot e restaura a fila só com a faixa lembrada.
+- Outro grava o histórico em JSON atômico a cada mudança e relê no boot;
+  arquivo ausente ou ilegível vira log vazio, nunca impede o boot.
+- Falha ao salvar loga, sem derrubar o daemon.
 
 ## 3. Opções e decisão recomendada
 
@@ -104,7 +93,7 @@ Estender o `QueueState` do core (JSON em `queue_state.payload`):
 Regras:
 
 - `v` obrigatório; forma desconhecida ou futura → descarta e limpa a
-  linha, sem falhar o boot (regra phonia: dado ruim vira vazio).
+  linha, sem falhar o boot (regra adotada: dado ruim vira vazio).
 - `index` fora do intervalo → prende no último válido; fila vazia →
   `index` 0. `position_ms` negativo ou além da duração → 0.
 - `repeat` em `off|all|one`; valor estranho vira `off`.

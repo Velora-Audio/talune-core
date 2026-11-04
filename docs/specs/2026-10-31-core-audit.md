@@ -3,7 +3,7 @@
 Data: 2026-10-31. Branch: `audit/2026-10-31-core`, a partir da `main`
 10b6c66. Escopo: o que é local e de alta confiança no `talune-core`; sem
 push, merge ou delete; sem tocar `talune-windows`, `talune-apple`,
-`talune-protocol` ou `labs`.
+`talune-protocol` ou o acervo de pesquisa.
 
 Atualização 2026-10-31: a pendência de `Auth` com `default_store` foi resolvida
 na branch `feat/community-auth`; ver

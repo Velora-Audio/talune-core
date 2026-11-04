@@ -13,8 +13,7 @@ Módulos de produto:
 - `talune-android`
 - `talune-design`
 
-Fora do escopo: `labs/refs` e `labs/libs`, que são acervo de pesquisa e não
-entram no binário.
+Fora do escopo: o acervo de pesquisa do workspace, que não entra no binário.
 
 ## 2. Método
 
@@ -22,7 +21,7 @@ entram no binário.
 - `cargo tree -e normal` para separar dependência de release de dev/test.
 - Inspeção de `Cargo.toml`, `Cargo.lock`, `LICENSE`, `THIRD-PARTY.md`,
   `assets/` e arquivos de fonte.
-- Classificação pela política de `labs/AGENTS.md`.
+- Classificação pela política de `THIRD-PARTY.md`.
 
 ## 3. Resultado por módulo
 
@@ -71,7 +70,7 @@ permissiva, mas não é MIT/Apache/BSD. O aviso deve acompanhar a distribuição
 - Nenhuma fonte TTF/OTF/WOFF.
 - Nenhum asset de imagem em `talune-design`; a pasta `assets/` só tem README.
 - Nenhum Gradle/Kotlin no Android ainda.
-- Nenhum código de `labs/refs` no binário.
+- Nenhum código de cliente de referência externo no binário.
 
 ## 6. Conclusão
 

@@ -36,38 +36,17 @@ Core, código e specs:
 - App (lê sem mudar): `app/src/detail_view.rs:343-388` monta faixas do
   detalhe vindo da API; `:451-457` filtra ids numéricos para tocar.
 
-Refs canônicos:
+Forma observada em clientes de referência externos:
 
-- `CIoudGuy__tidalfast/src/api/tidal/mod.rs:1497-1499`:
-  `playlist_tracks(id, offset, limit)` pagina a playlist.
-- `CIoudGuy__tidalfast/src/api/tidal/mod.rs:1590`: total soma
-  `number_of_tracks` + `number_of_videos`.
-- `CIoudGuy__tidalfast/src/api/tidal/mod.rs:1729`: relação `tracks` da
-  playlist; `:1753` relê via `playlist_tracks`.
-- `CIoudGuy__tidalfast/src/api/tidal/mod.rs:3366-3381`:
-  `playlist_tracks_page` + forma com a entrada da playlist.
-- `CIoudGuy__tidalfast/src/api/tidal/mod.rs:3447`: itens por relação,
-  `kind` em `tracks`/`videos`.
-- `CIoudGuy__tidalfast/src/api/tidal/tests.rs:94` e
-  `src/api/tidal/tests/playlist_video.rs:105`: paginação exercitada.
-- `tomkoid__tidlers/src/client/models/playlist.rs:12-17`:
-  `PlaylistItemsResponse { limit, offset, total_number_of_items, items }`.
-- `tomkoid__tidlers/src/client/models/playlist.rs:26-46`:
-  `PlaylistItemsOrder` (`INDEX|DATE|NAME|ALBUM|ARTIST`).
-- `tomkoid__tidlers/src/client/models/playlist.rs:62-75`: `PlaylistItem`
-  com `type` + `item` (`track` ou `video`); `:137-172`:
-  `PlaylistResponse` com `uuid`, `number_of_tracks`,
-  `number_of_videos`, `square_image`, `last_item_added_at`.
-- `tomkoid__tidlers/src/client/api/collection/playlist.rs:137-196`:
-  `get_playlist_items` com `order` e ETag; invalidação por ETag.
-- `TidalSwift/.../Codables/Playlists.swift:27-43`: `Playlist` por `uuid`,
-  com `numberOfTracks`, `numberOfVideos`, `squareImage`/`image`.
-- `phayes__tidalrs/src/playlist.rs:225-247`: `playlist_tracks` em
-  `playlists/{id}/tracks` com `offset`/`limit`.
-- `phayes__tidalrs/src/playlist.rs:271-286`: `playlist_items` em
-  `playlists/{id}/items` (faixas e vídeos juntos).
-- `phayes__tidalrs/src/playlist.rs:137-161`: `PlaylistItemKind`
-  (`Track|Video|Other`) com `track_id()` só para faixa.
+- `playlists/{id}/tracks` pagina com `offset` e `limit`; a ordem `INDEX` é a
+  ordem de exibição.
+- O total soma `number_of_tracks` + `number_of_videos`.
+- Cada item tem `type` + `item` (faixa ou vídeo), com `kind` em
+  `tracks`/`videos`.
+- A playlist traz `uuid`, `number_of_tracks`, `number_of_videos`,
+  `square_image` e `last_item_added_at`.
+- Existe variante que pagina `playlists/{id}/items` com faixas e vídeos
+  juntos, com `PlaylistItemKind` (`Track|Video|Other`).
 
 ## 3. Opções e decisão recomendada
 
@@ -81,7 +60,7 @@ Refs canônicos:
 Decisão recomendada: **A, só leitura**. Sync pagina `playlists/{id}/tracks`
 (ordem `INDEX`, limite 100) para playlists favoritas e para a playlist
 aberta; guarda posição + ids; remoção por diff; vídeos entram com
-`kind=video` (contam no total, como tidalfast `:1590`) mas filtros de
+`kind=video` (contam no total) mas filtros de
 áudio os ignoram. Edição de playlist (adicionar/remover/mover) fica fora:
 só leitura nesta fatia.
 
@@ -109,7 +88,7 @@ CREATE INDEX IF NOT EXISTS idx_ptrack_playlist
 Regras:
 
 - Chave `(playlist_uuid, position)`: espelha a ordem `INDEX` da TIDAL.
-  `item_uuid` (estável, tidlers `:325`) serve ao diff, não à chave.
+  `item_uuid` (estável) serve ao diff, não à chave.
 - Sem duplicar metadado de faixa: título, capa e qualidade vêm de
   `favorites`/`downloads` por join. A tabela guarda ordem e ids.
 - `kind` em `track|video`; `video` nunca responde filtro de áudio.
@@ -119,7 +98,7 @@ Regras:
   total). Playlist desfavoritada apaga as linhas.
 - Escopo do sync: favoritas no `library sync` (hoje 11, barato) +
   on-demand ao abrir o detalhe. Sem ETag nesta fatia; `lastItemAddedAt`
-  (tidlers `:170-171`) vira invalidação futura.
+  vira invalidação futura.
 - Filtros passam a funcionar por join, mesma forma de `Filter`
   (`lib.rs:137-148`): `downloaded` exige linha em `downloads`;
   `quality`/`hires` via `COALESCE(downloads.quality,
@@ -136,7 +115,7 @@ Regras:
 - Filtros Baixados/Hi-Res em playlist deixam de ser vazios: mostram as
   faixas mapeadas e baixadas.
 - Playlist com vídeo: vídeo aparece na lista do detalhe, fora dos filtros
-  de áudio; contagem soma faixas + vídeos (forma tidalfast `:1590`).
+  de áudio; contagem soma faixas + vídeos.
 - Offline total: playlist sincronizada abre com o que há; faixa sem
   metadado local mostra id como último recurso, sem inventar título.
 
@@ -170,10 +149,10 @@ Regras:
 2. Chave por `position` ou `item_uuid`? Recomendação: `(playlist_uuid,
    position)` — ordem é o dado; `item_uuid` é apoio do diff.
 3. Sync incremental por ETag já? Recomendação: não; completo por
-   playlist é barato no volume atual; ETag (forma tidlers) entra quando
+   playlist é barato no volume atual; ETag entra quando
    o sync doer.
 4. Edição de playlist (criar/adicionar/remover)? Fora desta spec, só
-   leitura. Formas de escrita existem nos refs (phayes, tidlers,
-   TidalSwift) para spec futura.
+   leitura. Formas de escrita existem em clientes de referência externos
+   para spec futura.
 5. Depende de protocolo/FFI? Não. Usa `library.query`, `search` e
    `catalog.playlist` existentes.
