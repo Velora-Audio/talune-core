@@ -330,8 +330,7 @@ impl<C: Connector> Client<C> {
                         reason: DegradeReason::OpenTimeout,
                     },
                 );
-                self.emit_online(&mut link, &server.capabilities, sink);
-                return self.online(reader, link, commands, sink).await;
+                return Ended::Offline { was_online: false };
             }
             Err(RequestFailure::Transport) => return Ended::Offline { was_online: false },
         };
@@ -999,10 +998,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unanswered_open_degrades_instead_of_hanging() {
+    async fn an_unanswered_open_reconnects_instead_of_going_legacy() {
         let mut harness = Harness::with(|control| control.mute(session::methods::OPEN));
         let events = harness
-            .wait_for(|event| matches!(event, ClientEvent::Online { .. }))
+            .wait_for(|event| matches!(event, ClientEvent::Offline { .. }))
             .await;
         assert!(events.iter().any(|event| matches!(
             event,
@@ -1010,7 +1009,7 @@ mod tests {
                 reason: DegradeReason::OpenTimeout
             }
         )));
-        assert!(events.iter().any(|event| matches!(
+        assert!(!events.iter().any(|event| matches!(
             event,
             ClientEvent::Online {
                 mode: SessionMode::Legacy,
