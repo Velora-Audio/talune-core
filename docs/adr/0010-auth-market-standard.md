@@ -2,8 +2,7 @@
 
 ## Contexto
 
-Levantamento de 24 clientes em `labs/refs` e dos artefatos oficiais em
-`labs/installers/Tidal`:
+Levantamento de 24 clientes externos e dos artefatos oficiais:
 
 | Prática | Quantos usam |
 | --- | --- |

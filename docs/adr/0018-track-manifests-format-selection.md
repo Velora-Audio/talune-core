@@ -6,15 +6,14 @@ Data: 2026-11-02.
 
 O cliente Windows não conseguia trocar o formato entregue (AAC 96, AAC 320,
 Max): o `playbackinfopostpaywall?audioquality=` da v1 devolve pelo entitlement
-do OAuth client, não pelo parâmetro pedido. Medido pelos refs: tidalfast
-pediu `LOSSLESS` e recebeu AAC 320 para os sign-ins dele; o mare-player
-documenta que o teto de stream vem do client do token, não da assinatura.
-O `audioquality` não é um seletor confiável de codec.
+do OAuth client, não pelo parâmetro pedido. Medido em clientes de referência
+externos: um pediu `LOSSLESS` e recebeu AAC 320; outro documenta que o teto de
+stream vem do client do token, não da assinatura. O `audioquality` não é um
+seletor confiável de codec.
 
 O OAS oficial expõe `GET /trackManifests/{id}` como THIRD_PARTY, com o
 parâmetro repetido `formats` e enum `HEAACV1, AACLC, FLAC, FLAC_HIRES,
-EAC3_JOC` — o seletor real de formato, usado pelo SDK oficial Android e pelo
-tidalfast.
+EAC3_JOC` — o seletor real de formato, usado pelo SDK oficial Android.
 
 ## Decisão
 
