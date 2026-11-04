@@ -152,8 +152,8 @@ recebe `PlaybackError::Encrypted`; um MPD com `ContentProtection` recebe
 
 ## 7. Fila
 
-O core planeja a fila em `queue.rs`; o engine Windows executa em
-`talune-windows/engine/src/player.rs`.
+O core planeja a fila em `queue.rs`; o controller do root do Windows executa
+(referência arquivada em `talune-windows/engine/src/player.rs`).
 
 - Prefetch: a faixa `i+1` é aberta nos últimos 30 s da faixa `i`.
 - Se o formato da próxima faixa é igual, o `Output` não é reaberto; escreve
@@ -193,10 +193,10 @@ resample, sem DSP, sem mixagem do SO.
 
 Indicador atual: linha impressa pelo CLI no formato
 `device: <nome> · <Hz> · <ch> · <bit> · BIT-PERFECT | FORMAT CONVERTED`.
-O formato negociado pertence ao `Output` do engine (`talune-windows/engine`,
-`talune-apple/native`); o player compartilhado (`talune-player`) só consome
-`Source` pelos traits `Output`/`OutputFactory`. Sem conversão no core
-(ver [audio-engine](audio-engine.md)).
+O formato negociado pertence ao `Output` do áudio nativo
+(`talune-audio/windows` e `talune-audio/apple`); o player compartilhado
+(`talune-player`) só consome `Source` pelos traits `Output`/`OutputFactory`. Sem
+conversão no core (ver [audio-engine](audio-engine.md)).
 
 ## 10. Critérios de aceite
 

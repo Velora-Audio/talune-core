@@ -47,7 +47,7 @@
 | Dado | Onde hoje | Planejado |
 | --- | --- | --- |
 | Access token | Só memória de `Auth` no caminho refreshable | — |
-| Refresh + metadados | `SecretStore` injetado, com migração única do `tokens.json` legado | DPAPI/Credential Manager no Windows (dono: `talune-windows`); Keychain nativo Apple; Keystore/EncryptedSharedPreferences Android |
+| Refresh + metadados | `SecretStore` injetado, com migração única do `tokens.json` legado | DPAPI em `talune-audio/windows/secret`; Keychain nativo no cliente Apple; Keystore/EncryptedSharedPreferences no cliente Android |
 | Token legado sem refresh | `SecretStore`, por exceção documentada | remove com o modo legado |
 | FLAC em claro | `%LOCALAPPDATA%\Talune\<id>.flac`, sem expiração | LRU + limpeza ao fechar; builds antigas podem ter cache derivado de OLD_AES, limpar ao migrar |
 | Secret dev | `.env` local, fora do Git | backend de login no app distribuído |
@@ -55,7 +55,7 @@
 O `FileStore` fora do macOS é texto em disco com `0600`: aceitável só
 enquanto o projeto é CLI de desenvolvimento. `Auth::new(config, store)` exige
 `SecretStore`; `default_store()` é só CLI/dev. DPAPI no Windows é
-pré-requisito da fase 3 e pertence a `talune-windows`; o core expõe o
+pré-requisito da fase 3 e pertence a `talune-audio`; o core expõe o
 `SecretStore` para injeção (`store::{load,save,clear}_tokens_with`).
 
 ## 5. Fluxo legado experimental (ADR 0002)
@@ -102,8 +102,8 @@ O usuário é responsável pela própria conta e pelo uso do software.
 
 ## 9. Pendências de hardening
 
-- Implementar DPAPI/Credential Manager em `talune-windows` e injetar o store.
-- Injetar Keychain nativo em `talune-apple` e Keystore em `talune-android`.
+- DPAPI em `talune-audio/windows/secret` (feito) e injeção do store no root.
+- Injetar Keychain nativo no cliente Apple e Keystore no cliente Android.
 - Timeout no download do caminho de áudio (`prepare`).
 - Limite/limpeza do cache FLAC plaintext.
 - Secret scan no CI.

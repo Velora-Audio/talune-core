@@ -1,6 +1,9 @@
 # Spec: runtime FFI, auth e catálogo compartilhados
 
-Data: 2026-11-01. Status: proposta normativa; `talune-ffi` ainda não existe.
+Data: 2026-11-01. Status: superada em 2026-11-04 pelo ADR 0004 da raiz.
+`talune-ffi` não será criado: o cliente é Svelte 5 + Tauri 2 e o mobile usa a
+metade Rust do plugin (`media3`, `av-audio-session`), sem UniFFI. O texto fica
+como histórico da ponte planejada e não deve ser implementado.
 Base do core: `5d30998`. Protocolo: v1.6 (`fc710ef`). Decisões:
 [ADR 0015](../adr/0015-login-manager-in-core.md),
 [ADR 0016](../adr/0016-transport-per-platform.md) e ADR 0002 do protocolo

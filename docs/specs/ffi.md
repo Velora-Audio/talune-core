@@ -1,5 +1,10 @@
 # FFI
 
+Status: superada em 2026-11-04 pelo ADR 0004 da raiz. `talune-ffi` não será
+criado: o cliente é Svelte 5 + Tauri 2 e o mobile usa a metade Rust do plugin
+(`media3`, `av-audio-session`), sem UniFFI. O texto abaixo fica como histórico
+da ponte planejada e não deve ser implementado.
+
 ## 1. Papel
 
 Superfície do núcleo para apps Apple e Android. Windows e Linux não usam FFI:
@@ -14,7 +19,8 @@ talune-core
           └── Kotlin (Android e TV)
 ```
 
-O crate `talune-ffi` ainda não existe. Esta página resume o contrato; assinatura,
+O crate `talune-ffi` não existe e não será criado (ver status acima). Esta
+página resume o contrato planejado; assinatura,
 campos, erros e ciclo de vida ficam na spec normativa.
 
 ## 2. API
@@ -103,7 +109,7 @@ CI publica artefato por tag com checksum.
 
 ## 9. Estado
 
-`talune-ffi` não está no workspace. O core já tem `LoginManager` e `Catalog`;
-Apple e Android continuam bloqueados até o crate, os bindings e o serviço FFI
-existirem. Windows segue no IPC; o engine serve `auth.*` e `catalog.*` na branch
-`feat/catalog-home`, ainda não integrada à linha principal.
+Superada. `talune-ffi` não está no workspace e não entra nele. O mobile usa a
+metade Rust do plugin do cliente sobre o core; o Windows segue no named pipe,
+com o despacho de domínio em `talune-engine-dispatch` e o root no
+`talune-client`.

@@ -123,9 +123,9 @@ produção sem override, ou logar o identificador para "diagnosticar".
   access quando há refresh; token sem refresh mantém o access por exceção
   legada documentada.
 - Backends hoje: Keychain no macOS (CLI/dev) e `FileStore` (`0600`) fora dele,
-  só para CLI/dev. DPAPI/Credential Manager no Windows pertencem a
-  `talune-windows`; Keychain nativo Apple e EncryptedSharedPreferences Android
-  são injetados pelos apps. O core expõe
+  só para CLI/dev. DPAPI no Windows pertence a `talune-audio/windows/secret`;
+  Keychain nativo Apple e EncryptedSharedPreferences Android são injetados pelo
+  cliente. O core expõe
   `store::{load,save,clear}_tokens_with` e, para o engine migrar o cofre do
   CLI, `secret::file_store()`, marcado `doc(hidden)`: API de ponte/dev sem
   ACL no Windows, não para app distribuído.

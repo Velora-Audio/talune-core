@@ -63,7 +63,7 @@ Implementado em `auth/external.rs` e dividido em iniciar/concluir:
   `login_id` falha e não emite outro `LoggedIn`. A URL de callback não é
   logada nem persistida.
 
-É o caminho padrão do app Windows e do CLI quando o redirect não é loopback.
+É o caminho padrão do cliente Windows e do CLI quando o redirect não é loopback.
 Nenhum WebView embutido é usado. O protocolo v1.7 expõe esse fluxo em
 `auth.login { flow: "external" }` + `auth.complete`.
 
@@ -100,7 +100,7 @@ construção. Nenhum caminho de `Auth` grava fora do `SecretStore` injetado em
 `Auth::new`.
 
 Limite (C-01, resolvido): device fica em catálogo/TV; `external` (PKCE) é o
-login de playback no app Windows e no CLI. O protocolo v1.7 separa
+login de playback no cliente Windows e no CLI. O protocolo v1.7 separa
 `auth.login { flow: "external" }` de `auth.complete`. Device continua no wire.
 
 ### 2.4 Refresh
@@ -188,10 +188,10 @@ Regras:
 | --- | --- |
 | macOS (CLI/dev) | Keychain via `security` (serviço `Talune`) |
 | outros (CLI/dev) | arquivo `tokens.secret` com permissão `0600` |
-| Windows (app) | DPAPI/Credential Manager, dono `talune-windows` |
-| macOS/iOS (app) | Keychain nativo, injetado pelo app |
-| Android | Keystore + EncryptedSharedPreferences, injetado pelo app |
-| Linux (app) | Secret Service, injetado pelo app |
+| Windows (cliente) | DPAPI, dono `talune-audio` |
+| macOS/iOS (cliente) | Keychain nativo, injetado pelo cliente |
+| Android | Keystore + EncryptedSharedPreferences, injetado pelo cliente |
+| Linux (cliente) | Secret Service, injetado pelo cliente |
 
 `default_store()` existe só para CLI e desenvolvimento. O core não escolhe
 cofre para o app distribuído e não usa o default em `Auth` quando o chamador
@@ -300,10 +300,10 @@ documentado, logado ou usado como segredo.
 
 ## 9. Pendências
 
-- `talune-windows`: `SecretStore` com DPAPI/Credential Manager antes do MVP.
-- `talune-apple`: injetar Keychain nativo e usar `ASWebAuthenticationSession`.
-- `talune-android`: Custom Tabs, intent filter, EncryptedSharedPreferences e
+- `talune-audio`: `SecretStore` com DPAPI antes do MVP (feito em
+  `windows/secret`); o root repassa o cofre ao core.
+- Cliente Apple: injetar Keychain nativo e usar `ASWebAuthenticationSession`.
+- Cliente Android: Custom Tabs, intent filter, EncryptedSharedPreferences e
   device code só para TV/catálogo.
-- `talune-ffi`: passar `SecretStore` no init e nunca expor access token à UI.
 - Pinning de certificado no host de auth.
-- Atualizar apps para a nova assinatura `Auth::new(config, store)`.
+- O cliente injeta `Auth::new(config, store)`; nunca expor access token à UI.

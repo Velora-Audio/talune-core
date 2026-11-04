@@ -1,11 +1,17 @@
 # ADR 0016 — Contrato único, transporte por plataforma
 
-- Status: aceito
+- Status: aceito; emendado em 2026-11-04 pelo ADR 0004 da raiz
 - Data: 2026-11-01
 - Contexto: `docs/specs/architecture.md`,
   `docs/specs/2026-11-01-ffi-runtime-auth.md`,
   `docs/adr/0015-login-manager-in-core.md` e
   `talune-protocol/docs/specs/transport-ipc.md`/`transport-ffi.md`
+
+> Emenda de 2026-11-04: o ADR 0004 da raiz substitui a ponte UniFFI. O cliente
+> único é Svelte 5 + Tauri 2; no mobile o core roda no processo, atrás do plugin
+> nativo (`media3`, `av-audio-session`), sem `talune-ffi`. A decisão de contrato
+> único e transporte por plataforma continua válida, assim como a rejeição de
+> tudo-IPC e tudo-FFI. A matriz e o estado abaixo são históricos.
 
 ## Contexto
 
@@ -81,7 +87,7 @@ plataforma: áudio, permissões, background e loja de apps não são iguais.
 - `talune-ffi` é dono dos DTOs Swift/Kotlin; `talune-protocol` continua dono do
   wire.
 
-## Estado atual
+## Estado em 2026-11-01
 
 - **Windows:** transporte IPC ligado no engine e no cliente; a branch
   `feat/catalog-home` do engine serve `auth.*`, `auth.changed` e `catalog.*`,
