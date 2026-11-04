@@ -9,6 +9,13 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `crates/talune-engine-pipe`: transporte do engine com framing JSON Lines,
+  cliente do named pipe por SID, handshake com capacidades versionadas, id de
+  sessão, snapshot na conexão, `seq`, `Resync`, `Subscribe`, encerramento
+  anunciado, supervisão do sidecar e `FakeConnector`. O crate não depende de
+  `talune-api` nem de `talune-player`; o backend de pipe é Windows e o restante
+  compila nos cinco alvos. Contrato em
+  `docs/specs/2026-11-04-engine-pipe-session-protocol.md`.
 - Seleção de formato pelo `trackManifests` (OAS THIRD_PARTY) com fallback
   para `playbackinfopostpaywall`: `V1Client.track_manifests` pede os codecs
   até o tier (`HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`), converte o
