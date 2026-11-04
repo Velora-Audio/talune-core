@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/talune-api",
     "crates/talune-cli",
+    "crates/talune-engine-dispatch",
     "crates/talune-engine-pipe",
     "crates/talune-library",
     "crates/talune-playback",
