@@ -207,7 +207,7 @@ impl Connector for TestConnector {
 }
 
 struct Harness {
-    handle: ClientHandle,
+    handle: Option<ClientHandle>,
     events: UnboundedReceiver<ClientEvent>,
     task: JoinHandle<()>,
 }
@@ -225,10 +225,18 @@ impl Harness {
                 .run(commands, sink),
         );
         Self {
-            handle,
+            handle: Some(handle),
             events,
             task,
         }
+    }
+
+    fn handle(&self) -> &ClientHandle {
+        self.handle.as_ref().expect("client handle")
+    }
+
+    fn close_commands(&mut self) {
+        self.handle = None;
     }
 
     async fn collect_until(
@@ -513,7 +521,8 @@ async fn a_client_close_drains_pending_events() {
     harness
         .collect_until(|event| matches!(event, ClientEvent::Snapshot(_)))
         .await;
-    harness.handle.shutdown("client_stopping");
+    harness.handle().shutdown("client_stopping");
+    harness.close_commands();
     let seen = harness
         .collect_until(|event| matches!(event, ClientEvent::Stopped))
         .await;

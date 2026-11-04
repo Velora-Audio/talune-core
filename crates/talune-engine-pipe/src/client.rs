@@ -530,6 +530,7 @@ impl<C: Connector> Client<C> {
             }
         }
         let mut ticker = interval_at(Instant::now() + self.timing.tick, self.timing.tick);
+        let mut commands_open = true;
         loop {
             tokio::select! {
                 frame = reader.next_message() => match frame {
@@ -546,8 +547,13 @@ impl<C: Connector> Client<C> {
                     Ok(Some(Message::Hello(_))) | Ok(Some(Message::Request(_))) => {}
                     Ok(None) | Err(_) => return self.transport_ended(&link),
                 },
-                command = commands.recv() => match command {
-                    None => return Ended::Clean,
+                command = commands.recv(), if commands_open => match command {
+                    None => {
+                        commands_open = false;
+                        if !link.closing {
+                            return Ended::Clean;
+                        }
+                    }
                     Some(command) => match self.dispatch(&mut link, command, sink).await {
                         Ok(true) => return Ended::Clean,
                         Ok(false) => {}
