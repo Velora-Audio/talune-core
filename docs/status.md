@@ -16,6 +16,10 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   mínimo no próprio teste e o cliente de produção. Spec em
   [specs/2026-11-04-engine-pipe-session-protocol.md](specs/2026-11-04-engine-pipe-session-protocol.md).
 
+- Servidor de sessão do sidecar em `talune-audio/windows/sidecar`:
+  `session.open`, `subscribe`, `resync`, `close` e `shutdown`, com snapshot na
+  abertura e barreira de eventos.
+
 - Credencial de app resolvida por lista (`Credential`/`Candidates`), com
   cliente público PKCE sem `client_secret`.
 - Teto de qualidade medido (`Ceiling`) e `PlaybackError` com `subStatus` mapeado.
@@ -116,9 +120,8 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   [specs/search.md](specs/search.md) §8.
 - Rádio, mixes, autoplay e letras.
 - CLI `talune` como cliente de desenvolvimento.
-- Engine Windows `taluned-win` sobre named pipe. O servidor do pipe, o sidecar
-  WASAPI e o DPAPI vivem em `talune-audio/windows`; o binário é o root do
-  `talune-client` (planejado).
+- Servidor do named pipe, sidecar WASAPI e DPAPI em `talune-audio/windows`. O
+  binário `taluned-win` é o root do `talune-client` (planejado).
 - CoreAudio em `talune-audio/apple/apple-audio`.
 - Core portátil consome `talune-protocol` v1.12 (0.10.0) por path, com a versão
   exigida declarada no workspace; busca aceita escopo catálogo/biblioteca,
@@ -169,8 +172,6 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   pipe no Windows e core no processo, atrás do plugin Tauri, no mobile.
 - Despacho de domínio portátil decidido no ADR 0004 da raiz; o crate
   `talune-engine-dispatch` ainda não existe.
-- Contrato `talune-protocol` v1.4 (aditivo) integrado e publicado em
-  `origin/main` em 2026-10-31; tag pendente de review.
 
 - Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC em claro, decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em macOS em 2026-10-30: 16/44, 96/24 e 192/24,
@@ -202,11 +203,9 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
 
 ## Pendências
 
-- Implementar no sidecar do `talune-audio` o lado servidor do contrato de
-  sessão: `session.open` com snapshot, `session.subscribe`, `session.resync`
-  com barreira de eventos, `session.close` e `session.shutdown` com flush antes
-  de fechar. O cliente em `talune-engine-pipe` já cobre o lado dele, reconecta
-  quando `open`/`subscribe` falha e drena o pendente no close.
+- Ligar o servidor de sessão de `talune-audio` à porta `DomainHandler` e ao
+  snapshot do dispatch (ADR 0004 da raiz). O contrato de sessão em si já está
+  implementado no sidecar.
 - Migrar o root do Windows do `driver.rs`/`mod.rs` para o `ClientEvent` do
   `talune-engine-pipe`; o despacho de domínio vai para
   `crates/talune-engine-dispatch` e o root fino para o `talune-client`
