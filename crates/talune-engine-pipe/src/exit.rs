@@ -1,6 +1,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use talune_protocol::{methods, Message, Request};
 
 use crate::supervisor::{self, ProcessState};
