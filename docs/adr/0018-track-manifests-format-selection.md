@@ -37,9 +37,9 @@ EAC3_JOC` — o seletor real de formato, usado pelo SDK oficial Android.
 
 ## Alternativas rejeitadas
 
-- Trocar de OAuth client para perseguir o teto: o client atual
-  (`6BDSRdpK9hqEBTgU`, Android PKCE) já é o tier alto; o problema era o
-  seletor, não o teto.
+- Trocar de OAuth client para perseguir o teto: o client Android público já
+  adotado, com PKCE ([ADR 0011](0011-community-auth-policy.md) e `config.rs`),
+  já é o tier alto; o problema era o seletor, não o teto.
 - Só v1 com `audioquality`: medido como não confiável para escolher codec.
 
 ## Consequências
