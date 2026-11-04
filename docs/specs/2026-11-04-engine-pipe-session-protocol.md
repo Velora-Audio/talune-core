@@ -205,9 +205,17 @@ fora da assinatura.
 | `error` | `error` |
 | `catalog` | eventos de catálogo, quando existirem |
 
-O servidor só envia evento de família aceita. O cliente também filtra
-localmente, para o caso de servidor antigo que ignora a assinatura. Evento
-filtrado ainda consome o `seq`.
+O servidor só envia evento de família aceita e numera apenas o que escreve:
+evento de família não assinada é descartado antes de `seq` avançar e não cria
+lacuna. O cliente também filtra localmente, para o caso de servidor antigo que
+ignora a assinatura. Como o cliente só exige continuidade do que recebe, o
+filtro local consome o `seq` do evento que chegou e não interrompe a sequência.
+
+A medição S4 (`SPIKE-S4-IPC-CARGA.md` §6), com servidor real, assinatura só
+`playback` e 500 `position` intercalados, registrou 500/500 `playback`, 0 `Gap`
+e 0 `Resync`. O texto anterior, que mandava numerar o evento filtrado, produzia
+100 `Gap` e 100 `Resync` contra um servidor que numera tudo e escreve só o
+assinado.
 
 Erro esperado: `invalid_request` se `session_id` não conferir.
 
@@ -292,6 +300,10 @@ Resposta de sucesso:
 Depois da resposta, o servidor fecha a conexão. O cliente não reconecta por
 causa de `session.close`; ele já pediu para parar.
 
+O servidor faz flush dos eventos pendentes antes de responder `session.close`.
+O cliente continua lendo e entregando esses eventos até a resposta ou até o
+teto de carência de 5 s; depois disso encerra com `Stopped` sem `Lost`.
+
 ### 5.5 `session.shutdown`
 
 Evento do servidor. Anuncia o encerramento antes de fechar o pipe.
@@ -353,7 +365,9 @@ O cliente entrega o snapshot ao chamador em `ClientEvent::Snapshot`, com
 3. Evento com `seq > last_seq + 1` é lacuna: o cliente emite `Gap`, descarta o
    evento furado e pede `session.resync`.
 4. Evento sem `seq` é aceito em modo legado e não participa da checagem.
-5. Evento de família não assinada consome `seq` e é descartado.
+5. Evento de família não assinada não consome `seq` no servidor: ele é
+   descartado antes da numeração. O cliente o descarta localmente depois de
+   aceitar o `seq`, sem gerar lacuna.
 6. O cliente só reemite evento depois do snapshot da conexão. Evento que chegue
    antes é guardado e reavaliado contra o `seq` do snapshot.
 
@@ -375,11 +389,11 @@ O cliente entrega o snapshot ao chamador em `ClientEvent::Snapshot`, com
 | Ausência ou falha | Comportamento do cliente |
 | --- | --- |
 | Servidor sem `session.v1` | `Degraded(ServerWithoutSession)`, `Online{Legacy}`; chamador pede `status` e `queue.get` |
-| `session.open` sem resposta | após 10 s, `Degraded(OpenTimeout)`, `Online{Legacy}`; não trava |
+| `session.open` sem resposta | após o timeout, `Degraded(OpenTimeout)` e reconexão com backoff; não anuncia `Online{Legacy}` para servidor que anunciou `session.v1` |
 | `session.open` com erro | `Degraded(OpenRejected(código))`, `Online{Legacy}` |
 | Snapshot inválido ou sem `state` | `Degraded(SnapshotInvalid)`, `Online{Legacy}` |
-| `session.subscribe` sem resposta | `Degraded(SubscribeTimeout)`; sessão continua; filtro local |
-| `session.subscribe` com erro | `Degraded(SubscribeRejected(código))`; sessão continua |
+| `session.subscribe` sem resposta | até três tentativas; depois, `Degraded(SubscribeTimeout)`, `session.close` best-effort e reconexão com backoff |
+| `session.subscribe` com erro | `Degraded(SubscribeRejected(código))`, `session.close` best-effort e reconexão com backoff |
 | Servidor sem `session.resync` | na lacuna, `Gap` e `Degraded(ResyncUnsupported)`; `seq` reinicia no recebido; chamador pede estado |
 | `session.resync` falha 3 vezes | `Degraded(ResyncFailed)`; checagem de `seq` desligada até reconectar |
 | Servidor sem `session.shutdown` | fechamento vira `Lost` e reconexão |
@@ -417,13 +431,17 @@ O modo legado nunca recebe snapshot automático: o chamador pede `status` e
 O cliente cobre, em `talune-engine-pipe`:
 
 - framing partido em dois reads, frame grande, lixo no stream e limite de 8 MiB;
+- handshake, snapshot e eventos sobre um named pipe real, com servidor mínimo
+  no próprio teste;
 - snapshot na conexão;
 - lacuna em `seq` disparando `session.resync` e snapshot novo;
 - `session.shutdown` seguido de `Stopped`, distinto de queda com `Lost`;
-- servidor sem `session.v1` e `session.open` sem resposta, ambos degradando sem
-  travar;
+- servidor sem `session.v1`; `session.open` sem resposta e `session.subscribe`
+  sem resposta, ambos reabrindo a conexão sem ficar surdos;
+- close do cliente drenando os eventos pendentes antes de `Stopped`;
 - `Subscribe` filtrando família não pedida;
-- supervisão detectando processo filho que morreu.
+- supervisão substituindo o processo filho sem deixar órfão;
+- saída com teto de tempo para o `stop` e ordem `stop` antes de `kill`.
 
 O servidor deve cobrir o par: snapshot na abertura, resposta de `Resync`,
 filtro de `Subscribe`, flush de `session.shutdown`.

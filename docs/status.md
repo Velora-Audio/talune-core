@@ -9,7 +9,11 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   sessão, snapshot na conexão, `seq`, `Resync`, `Subscribe`, encerramento
   anunciado, supervisão do sidecar e `FakeConnector` sobre `duplex`. O crate não
   depende de `talune-api` nem de `talune-player`; fora do Windows o backend de
-  pipe é condicional e o crate continua compilando. Spec em
+  pipe é condicional e o crate continua compilando. O supervisor mantém no
+  máximo um processo vivo; `session.open` e `session.subscribe` sem resposta
+  reconectam em vez de ficar surdos; o close drena eventos pendentes; a saída
+  tem teto de tempo. Há teste de integração com named pipe real, servidor
+  mínimo no próprio teste e o cliente de produção. Spec em
   [specs/2026-11-04-engine-pipe-session-protocol.md](specs/2026-11-04-engine-pipe-session-protocol.md).
 
 - Credencial de app resolvida por lista (`Credential`/`Candidates`), com
@@ -198,8 +202,8 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
 - Implementar no sidecar do `talune-audio` o lado servidor do contrato de
   sessão: `session.open` com snapshot, `session.subscribe`, `session.resync`
   com barreira de eventos, `session.close` e `session.shutdown` com flush antes
-  de fechar. O cliente em `talune-engine-pipe` já cobre o lado dele e degrada
-  sem travar enquanto o servidor não responde.
+  de fechar. O cliente em `talune-engine-pipe` já cobre o lado dele, reconecta
+  quando `open`/`subscribe` falha e drena o pendente no close.
 - Migrar o app Windows do `driver.rs`/`mod.rs` para `ClientEvent` do
   `talune-engine-pipe`; o despacho de domínio continua no app nesta onda.
 

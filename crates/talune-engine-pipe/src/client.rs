@@ -12,6 +12,8 @@ use crate::connector::Connector;
 use crate::session::{self, Negotiated, SessionId, Snapshot, SubscribeOutcome, Subscription};
 use crate::wire::{write_message, FrameReader};
 
+const SUBSCRIBE_ATTEMPTS: usize = 3;
+
 pub type Sink = Box<dyn Fn(ClientEvent) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug)]
@@ -330,8 +332,7 @@ impl<C: Connector> Client<C> {
                         reason: DegradeReason::OpenTimeout,
                     },
                 );
-                self.emit_online(&mut link, &server.capabilities, sink);
-                return self.online(reader, link, commands, sink).await;
+                return Ended::Offline { was_online: false };
             }
             Err(RequestFailure::Transport) => return Ended::Offline { was_online: false },
         };
@@ -364,58 +365,93 @@ impl<C: Connector> Client<C> {
         let snapshot = opened.snapshot.clone();
         self.emit_snapshot(sink, snapshot);
         if link.negotiated.has_subscribe() {
-            let parameters = session::subscribe_params(
-                link.session.as_ref().expect("session"),
-                &self.subscription,
-            );
-            match self
-                .request(
-                    &mut reader,
-                    &mut link,
-                    session::methods::SUBSCRIBE,
-                    parameters,
-                    self.timing.request,
-                )
-                .await
-            {
-                Ok(response) if response.error.is_none() => {
-                    let session_id = link.session.as_ref().expect("session");
-                    match session::parse_subscribed(
-                        &response.result.unwrap_or(Value::Null),
-                        session_id,
-                    ) {
-                        Ok(result) => emit(sink, ClientEvent::Subscription { result }),
-                        Err(_) => emit(
+            let Some(session_id) = link.session.clone() else {
+                return Ended::Offline { was_online: false };
+            };
+            let mut attempts = 0;
+            loop {
+                let parameters = session::subscribe_params(&session_id, &self.subscription);
+                match self
+                    .request(
+                        &mut reader,
+                        &mut link,
+                        session::methods::SUBSCRIBE,
+                        parameters,
+                        self.timing.request,
+                    )
+                    .await
+                {
+                    Ok(response) if response.error.is_none() => {
+                        match session::parse_subscribed(
+                            &response.result.unwrap_or(Value::Null),
+                            &session_id,
+                        ) {
+                            Ok(result) => {
+                                emit(sink, ClientEvent::Subscription { result });
+                                break;
+                            }
+                            Err(_) => {
+                                emit(
+                                    sink,
+                                    ClientEvent::Degraded {
+                                        reason: DegradeReason::SubscribeRejected(
+                                            "invalid_response".into(),
+                                        ),
+                                    },
+                                );
+                                self.close_link(&mut link).await;
+                                return Ended::Offline { was_online: true };
+                            }
+                        }
+                    }
+                    Ok(response) => {
+                        emit(
                             sink,
                             ClientEvent::Degraded {
-                                reason: DegradeReason::SubscribeRejected("invalid_response".into()),
+                                reason: DegradeReason::SubscribeRejected(
+                                    response
+                                        .error
+                                        .map(|error| error.code)
+                                        .unwrap_or_else(|| "invalid_response".into()),
+                                ),
                             },
-                        ),
+                        );
+                        self.close_link(&mut link).await;
+                        return Ended::Offline { was_online: true };
                     }
-                }
-                Ok(response) => emit(
-                    sink,
-                    ClientEvent::Degraded {
-                        reason: DegradeReason::SubscribeRejected(
-                            response
-                                .error
-                                .map(|error| error.code)
-                                .unwrap_or_else(|| "invalid_response".into()),
-                        ),
-                    },
-                ),
-                Err(RequestFailure::Timeout) => emit(
-                    sink,
-                    ClientEvent::Degraded {
-                        reason: DegradeReason::SubscribeTimeout,
-                    },
-                ),
-                Err(RequestFailure::Transport) => {
-                    return Ended::Offline { was_online: true };
+                    Err(RequestFailure::Timeout) => {
+                        attempts += 1;
+                        if attempts >= SUBSCRIBE_ATTEMPTS {
+                            emit(
+                                sink,
+                                ClientEvent::Degraded {
+                                    reason: DegradeReason::SubscribeTimeout,
+                                },
+                            );
+                            self.close_link(&mut link).await;
+                            return Ended::Offline { was_online: true };
+                        }
+                    }
+                    Err(RequestFailure::Transport) => {
+                        return Ended::Offline { was_online: true };
+                    }
                 }
             }
         }
         self.online(reader, link, commands, sink).await
+    }
+
+    async fn close_link<W>(&self, link: &mut Link<W>)
+    where
+        W: AsyncWrite + Unpin,
+    {
+        let Some(session_id) = link.session.clone() else {
+            return;
+        };
+        let parameters = session::close_params(&session_id, "client_reconnecting");
+        let _ = link
+            .send_internal(Internal::Close, session::methods::CLOSE, parameters)
+            .await;
     }
 
     fn emit_online<W>(&self, link: &mut Link<W>, capabilities: &[String], sink: &Sink) {
@@ -494,11 +530,14 @@ impl<C: Connector> Client<C> {
             }
         }
         let mut ticker = interval_at(Instant::now() + self.timing.tick, self.timing.tick);
+        let mut commands_open = true;
         loop {
             tokio::select! {
                 frame = reader.next_message() => match frame {
                     Ok(Some(Message::Response(response))) => {
-                        self.on_response(&mut link, response, sink);
+                        if self.on_response(&mut link, response, sink) {
+                            return Ended::Clean;
+                        }
                     }
                     Ok(Some(Message::Event(event))) => {
                         if self.on_event(&mut link, event, sink).await.is_err() {
@@ -508,8 +547,13 @@ impl<C: Connector> Client<C> {
                     Ok(Some(Message::Hello(_))) | Ok(Some(Message::Request(_))) => {}
                     Ok(None) | Err(_) => return self.transport_ended(&link),
                 },
-                command = commands.recv() => match command {
-                    None => return Ended::Clean,
+                command = commands.recv(), if commands_open => match command {
+                    None => {
+                        commands_open = false;
+                        if !link.closing {
+                            return Ended::Clean;
+                        }
+                    }
                     Some(command) => match self.dispatch(&mut link, command, sink).await {
                         Ok(true) => return Ended::Clean,
                         Ok(false) => {}
@@ -526,7 +570,7 @@ impl<C: Connector> Client<C> {
     }
 
     fn transport_ended<W>(&self, link: &Link<W>) -> Ended {
-        if link.shutdown_announced {
+        if link.closing || link.shutdown_announced {
             Ended::Clean
         } else {
             Ended::Offline { was_online: true }
@@ -649,7 +693,7 @@ impl<C: Connector> Client<C> {
         );
     }
 
-    fn on_response<W>(&self, link: &mut Link<W>, response: Response, sink: &Sink)
+    fn on_response<W>(&self, link: &mut Link<W>, response: Response, sink: &Sink) -> bool
     where
         W: AsyncWrite + Unpin,
     {
@@ -661,18 +705,18 @@ impl<C: Connector> Client<C> {
                     response,
                 },
             );
-            return;
+            return false;
         }
         let Some(internal) = link.internal.remove(&response.id) else {
-            return;
+            return false;
         };
         match internal {
             Internal::Ping => link.ping = None,
-            Internal::Close => {}
+            Internal::Close => return true,
             Internal::Resync => {
                 if response.error.is_some() {
                     self.fail_resync(link, sink);
-                    return;
+                    return false;
                 }
                 let parsed = session::parse_resynced(response.result.unwrap_or(Value::Null));
                 match parsed {
@@ -688,6 +732,7 @@ impl<C: Connector> Client<C> {
                 }
             }
         }
+        false
     }
 
     async fn housekeeping<W>(&self, link: &mut Link<W>, sink: &Sink) -> io::Result<bool>
@@ -718,6 +763,9 @@ impl<C: Connector> Client<C> {
                 self.send_resync(link).await?;
             }
         }
+        if link.closing && link.close_deadline.is_some_and(|deadline| deadline <= now) {
+            return Ok(true);
+        }
         if link.shutdown_announced
             && link
                 .shutdown_deadline
@@ -747,6 +795,9 @@ impl<C: Connector> Client<C> {
     where
         W: AsyncWrite + Unpin,
     {
+        if link.closing {
+            return Ok(false);
+        }
         match command {
             ClientCommand::Request { method, params } => {
                 link.send_external(method, params).await?;
@@ -777,6 +828,9 @@ impl<C: Connector> Client<C> {
                     let parameters = session::close_params(&session_id, &reason);
                     link.send_internal(Internal::Close, session::methods::CLOSE, parameters)
                         .await?;
+                    link.closing = true;
+                    link.close_deadline = Some(Instant::now() + link.close_grace);
+                    return Ok(false);
                 }
                 Ok(true)
             }
@@ -999,10 +1053,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unanswered_open_degrades_instead_of_hanging() {
+    async fn an_unanswered_open_reconnects_instead_of_going_legacy() {
         let mut harness = Harness::with(|control| control.mute(session::methods::OPEN));
         let events = harness
-            .wait_for(|event| matches!(event, ClientEvent::Online { .. }))
+            .wait_for(|event| matches!(event, ClientEvent::Offline { .. }))
             .await;
         assert!(events.iter().any(|event| matches!(
             event,
@@ -1010,7 +1064,7 @@ mod tests {
                 reason: DegradeReason::OpenTimeout
             }
         )));
-        assert!(events.iter().any(|event| matches!(
+        assert!(!events.iter().any(|event| matches!(
             event,
             ClientEvent::Online {
                 mode: SessionMode::Legacy,
@@ -1156,6 +1210,9 @@ struct Link<W> {
     ping_due: Instant,
     shutdown_announced: bool,
     shutdown_deadline: Option<Instant>,
+    closing: bool,
+    close_deadline: Option<Instant>,
+    close_grace: Duration,
     request_timeout: Duration,
 }
 
@@ -1187,6 +1244,9 @@ impl<W> Link<W> {
             ping_due: Instant::now() + timing.ping_every,
             shutdown_announced: false,
             shutdown_deadline: None,
+            closing: false,
+            close_deadline: None,
+            close_grace: timing.shutdown_grace,
             request_timeout: timing.request,
         }
     }
