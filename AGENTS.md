@@ -11,15 +11,17 @@ abre dispositivo de áudio e não empacota aplicativo.
 Regra de corte: se a mudança precisa de janela, device, driver, permissão de
 sistema ou ciclo de vida de app, ela pertence a outro repositório.
 
-Repos irmãos:
+Repos irmãos ativos:
 
 | Repo | Conteúdo |
 | --- | --- |
 | `talune-protocol` | contrato versionado, schema e fixtures |
-| `talune-windows` | engine WASAPI e app WinUI 3 |
-| `talune-apple` | apps macOS e iOS |
-| `talune-android` | apps Android e Android TV |
+| `talune-audio` | áudio nativo: sidecar WASAPI, servidor do named pipe, DPAPI, armazenamento de segredo e CoreAudio |
 | `talune-design` | tokens, tipografia e assets |
+| `talune-client` | cliente Svelte 5 + Tauri 2: shell, UI, composition root do engine e áudio nativo de mobile |
+
+`talune-windows`, `talune-apple` e `talune-android` estão arquivados. Servem de
+referência de comportamento e não recebem feature nova.
 
 ## 2. Mapa do repositório
 
@@ -28,7 +30,10 @@ Repos irmãos:
 | `crates/talune-api` | OAuth, tokens, v1/v2, manifests, sessão desktop |
 | `crates/talune-library` | SQLite: favoritos, downloads, labels, histórico, fila |
 | `crates/talune-playback` | download, cache, decode, DASH e fila |
+| `crates/talune-player` | player compartilhado: fila, preload, gapless e recuperação |
 | `crates/talune-cli` | binário `talune`, cliente de desenvolvimento |
+| `crates/talune-engine-pipe` | transporte do engine: pipe, framing, sessão e supervisor |
+| `crates/talune-engine-dispatch` | despacho de domínio portátil (planejado; ADR 0004 da raiz) |
 | `docs/specs` | specs vivas por domínio |
 | `docs/adr` | decisões estruturais |
 | `docs/specs/tidal` | operações da API TIDAL usadas pelo produto |
@@ -57,7 +62,7 @@ GNU o build de release precisa de `dlltool` (binutils do MinGW) no `PATH`.
    ou client secret.
 2. Nenhum bypass de Widevine, PlayReady ou FairPlay.
 3. `OLD_AES` foi removido do produto. Manifesto cifrado ou protegido recusa
-   com erro tipado; sem chave, decifra, CDM ou opt-in.
+   com erro tipado; sem chave, decifração, CDM ou opt-in.
 4. Nenhum comentário novo em código, salvo protocolo complexo e pedido
    explícito. Código se explica por nomes.
 5. Spec antes de código. Mudança de comportamento atualiza a spec afetada,
@@ -72,9 +77,11 @@ GNU o build de release precisa de `dlltool` (binutils do MinGW) no `PATH`.
 
 1. `talune-protocol`: contrato e fixtures.
 2. `talune-core`: implementação e testes.
-3. Apps: regenerar bindings, consumir a nova versão e rodar conformidade.
+3. `talune-audio`: sidecar, servidor do pipe, cofre e CoreAudio.
+4. `talune-design`: tokens e assets quando a mudança toca a UI.
+5. `talune-client`: shell, UI e composition root.
 
-Nunca altere o contrato apenas dentro de um app. Nunca faça fork local de um
+Nunca altere o contrato apenas dentro do cliente. Nunca faça fork local de um
 tipo do protocolo.
 
 ## 6. Skills
@@ -91,25 +98,30 @@ debug ou release.
 4. Rodar fmt, clippy e test.
 5. Atualizar status e rota.
 
-## 8. Paridade entre clientes
+## 8. Regra no core, encenação no cliente
 
-Os clientes são pareados por form factor: `talune-windows` ↔ `talune-apple/macos`
-e `talune-android` ↔ `talune-apple/ios`.
+O produto tem um cliente só: Svelte 5 sobre Tauri 2, nos cinco alvos. A
+paridade entre clientes deixou de ser o risco. O risco é a regra escorregar do
+core para o cliente, porque não existe um segundo cliente para discordar.
 
-- Regra que vale para dois ou mais dos quatro clientes mora aqui, não no app:
-  catálogo, auth, fila, decode e playback.
-- O app só encena o estado que vem pelo contrato; texto, layout e atalho ficam
-  no app.
-- O transporte muda por plataforma (named pipe no Windows, FFI no macOS, iOS e
-  Android), mas o comportamento não.
-- Feature que muda comportamento entra na spec e nos testes deste repo antes de
-  chegar a qualquer cliente.
+- Regra que vale para mais de um alvo mora aqui, não no cliente: catálogo,
+  auth, fila, decode, playback e o despacho de domínio
+  (`talune-engine-dispatch`).
+- O cliente só encena o estado que vem pelo contrato; texto, layout, atalho,
+  composição de tela e ciclo de vida de app ficam no cliente.
+- O composition root do cliente injeta dispatch e áudio. Ele não mapeia método,
+  não valida parâmetro de domínio e não implementa catálogo, auth, fila ou
+  decode.
+- O transporte muda por plataforma — named pipe no Windows, core no processo
+  atrás do plugin Tauri no mobile — mas o comportamento não.
+- Feature que muda comportamento entra na spec e nos testes deste repo antes
+  de chegar ao cliente.
 - O que depende de áudio, device, janela, permissão de sistema ou ciclo de vida
-  fica na camada nativa de cada plataforma. WASAPI e CoreAudio podem divergir sem
-  quebrar a paridade de experiência.
-- Recurso do TIDAL — auth, catálogo, biblioteca, faixa e fila — é implementado uma
-  vez aqui e consumido pelos quatro clientes. Bug corrigido aqui corrige os
-  quatro; não reimplemente no app.
+  fica na camada nativa: `talune-audio` no desktop e plugin do cliente no
+  mobile. WASAPI e CoreAudio podem divergir sem quebrar a experiência.
+- Recurso do TIDAL — auth, catálogo, biblioteca, faixa e fila — é implementado
+  uma vez aqui e consumido pelo cliente nos cinco alvos. Bug corrigido aqui
+  corrige os cinco; não reimplemente no cliente.
 
 ## 9. Condições de parada
 
@@ -130,10 +142,12 @@ Pare e pergunte antes de:
 - **Modo legado**: depende de sessão do desktop oficial; token expira em ~4 h.
 - **Áudio**: DASH FLAC usa streaming por segmento (opt-in `StreamMode::Streaming`,
   ring PCM de 3 s); BTS legado segue sem `Range`. Default continua `Buffered`.
-- **Plataforma**: WASAPI, controller e daemon vivem em `talune-windows/engine`.
-  CoreAudio vive em `talune-apple/native`, validado em macOS em 2026-10-29/30
-  (shared; streaming DASH 16/44, 96/24 e 192/24). WASAPI shared validado com
-  `Streaming` em 2026-10-30; exclusive/DAC pendente.
+- **Plataforma**: o sidecar WASAPI, o servidor do named pipe e o DPAPI vivem em
+  `talune-audio/windows`; o CoreAudio vive em `talune-audio/apple`. O controller
+  e o composition root do Windows migram para o `talune-client`. A validação foi
+  feita no código hoje arquivado: CoreAudio em macOS em 2026-10-29/30 (shared;
+  streaming DASH 16/44, 96/24 e 192/24); WASAPI shared com `Streaming` em
+  2026-10-30; exclusive/DAC pendente.
 
 ## 11. Shell
 

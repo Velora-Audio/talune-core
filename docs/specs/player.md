@@ -6,7 +6,7 @@ de áudio (ver [ADR 0007](../adr/0007-shared-player.md)).
 ## 1. Modelo
 
 ```
-app/engine ── Player (handle) ── canal de comandos ── thread do player
+cliente/root ── Player (handle) ── canal de comandos ── thread do player
                     │                                   │
                     │                                   ├── Output (plataforma)
                     │                                   └── Resolver ── runtime Tokio
@@ -181,7 +181,8 @@ Mais 3 testes unitários. O core inteiro passa com 39 testes.
 
 ## 13. Próximo
 
-1. Engines Windows e Apple implementarem `Output` e `OutputFactory`.
-2. Remover o controller antigo das engines depois da migração.
+1. Adaptar a porta `Output` de `talune-audio` ao trait `talune-player` no root
+   do cliente.
+2. Remover o controller antigo do engine arquivado depois da migração.
 3. Volume de hardware e release explícito de device.
 4. Streaming por range e decode incremental.

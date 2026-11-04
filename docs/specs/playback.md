@@ -27,10 +27,10 @@ cache hit? devolve arquivo e encerra
 ```
 
 O primeiro som sai depois de `init` + primeiro segmento. O resolver nasce
-`StreamMode::Buffered`; a plataforma escolhe. A engine Windows usa
+`StreamMode::Buffered`; a plataforma escolhe. O engine de referência usa
 `Streaming` como padrão desde 2026-11-01 e cai para `Buffered` quando o
 manifesto não é DASH FLAC/AAC ou quando a abertura do stream falha por
-transporte ou decode. O app Apple ativa `StreamMode::Streaming` explicitamente.
+transporte ou decode. O root do cliente escolhe o modo por plataforma.
 
 Fallback de abertura (`TidalResolver::open`): erro de transporte
 (`FetchError::Network`/`Expired`/status), erro de decode, manifesto não-DASH
@@ -38,8 +38,8 @@ ou codec fora de FLAC/AAC notifica um `StreamFallback`
 (`unsupported|transport|decode`) e repete a abertura pelo caminho `Buffered`
 na mesma qualidade. Erros terminais (DRM, criptografia, credencial, tier,
 rate limit e cancelamento) não fazem fallback; `TierTooLow`/`Preview`
-continuam descendo a escada de qualidade. A engine Windows registra o
-`StreamFallback` no log.
+continuam descendo a escada de qualidade. O root registra o `StreamFallback` no
+log.
 
 Se a source falhar no meio da faixa, o player reabre uma vez pelo
 `Resolver::open_buffered` (padrão: `open`) a partir da posição ouvida. O
@@ -152,8 +152,8 @@ recebe `PlaybackError::Encrypted`; um MPD com `ContentProtection` recebe
 
 ## 7. Fila
 
-O core planeja a fila em `queue.rs`; o engine Windows executa em
-`talune-windows/engine/src/player.rs`.
+O core planeja a fila em `queue.rs`; o controller do root do Windows executa
+(referência arquivada em `talune-windows/engine/src/player.rs`).
 
 - Prefetch: a faixa `i+1` é aberta nos últimos 30 s da faixa `i`.
 - Se o formato da próxima faixa é igual, o `Output` não é reaberto; escreve
@@ -193,10 +193,10 @@ resample, sem DSP, sem mixagem do SO.
 
 Indicador atual: linha impressa pelo CLI no formato
 `device: <nome> · <Hz> · <ch> · <bit> · BIT-PERFECT | FORMAT CONVERTED`.
-O formato negociado pertence ao `Output` do engine (`talune-windows/engine`,
-`talune-apple/native`); o player compartilhado (`talune-player`) só consome
-`Source` pelos traits `Output`/`OutputFactory`. Sem conversão no core
-(ver [audio-engine](audio-engine.md)).
+O formato negociado pertence ao `Output` do áudio nativo
+(`talune-audio/windows` e `talune-audio/apple`); o player compartilhado
+(`talune-player`) só consome `Source` pelos traits `Output`/`OutputFactory`. Sem
+conversão no core (ver [audio-engine](audio-engine.md)).
 
 ## 10. Critérios de aceite
 

@@ -24,7 +24,8 @@ cargo build --release -p talune-cli
 - Nenhum segredo em código, log, fixture ou commit.
 - Nenhum código GPL/AGPL no produto.
 - Nenhum bypass de DRM.
-- UI nativa; sem runtime web ou híbrido.
+- UI Svelte 5 sobre Tauri 2, com o WebView do sistema; sem Electron, Chromium
+  embutido ou Node no runtime.
 - Mudança de comportamento exige spec e teste.
 - `skills-lock.json` precisa bater com `.agents/skills`.
 

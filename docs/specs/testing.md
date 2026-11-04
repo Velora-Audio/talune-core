@@ -146,7 +146,7 @@ máquina para comparar versões. Detalhes e limites em [decoding](decoding.md).
 - Corrigir indicador para usar o formato negociado (ver
   [audio-engine](audio-engine.md)).
 
-## 7. Teste manual de playback
+## 11. Teste manual de playback
 
 Objetivo: provar manifesto, download, decode e saída. Requer conta com
 assinatura e `TIDAL_CLIENT_ID` válido.

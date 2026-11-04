@@ -1,7 +1,8 @@
 # ADR 0003 — UI desacoplada por IPC
 
-Status: superado por [ADR 0005](0005-multi-repo.md) em 2026-10-27. O IPC
-permanece apenas no engine Windows.
+Status: superado por [ADR 0005](0005-multi-repo.md) em 2026-10-27 e, na
+parte de UI, pelo ADR 0001 da raiz em 2026-11-03. O IPC de controle permanece
+entre o cliente Svelte 5 + Tauri 2 e o root do Windows.
 
 ## Contexto
 

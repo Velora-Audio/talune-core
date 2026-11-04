@@ -1,6 +1,12 @@
 # ADR 0005 — Multi-repo e contrato versionado
 
-Status: aceito em 2026-10-27.
+Status: aceito em 2026-10-27; superado em 2026-11-04 pelo ADR 0002 da raiz.
+
+> A topologia vigente tem cinco repositórios ativos: `talune-protocol`,
+> `talune-core`, `talune-audio`, `talune-design` e `talune-client`.
+> `talune-windows`, `talune-apple` e `talune-android` estão arquivados. As
+> decisões abaixo sobre contrato versionado, tag e CI continuam válidas; a
+> divisão por app nativo é histórica.
 
 ## Contexto
 

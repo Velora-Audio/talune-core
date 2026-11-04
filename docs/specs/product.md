@@ -1,6 +1,6 @@
 # Product spec — Talune Music App
 
-Última atualização: 2026-10-25.
+Última atualização: 2026-11-04.
 
 ## 1. Problema
 
@@ -40,7 +40,7 @@ O que já roda hoje (Windows, CLI Rust):
 - fila com prefetch da próxima faixa;
 - seletor de dispositivo por friendly name.
 
-O que ainda não existe: UI, macOS/Linux, gapless polido, scrobble,
+O que ainda não existe: cliente gráfico, Linux, gapless polido, scrobble e
 persistência de fila. Detalhe em [status](../status.md).
 
 ## 4. Personas
@@ -58,9 +58,9 @@ Quer buscar, ouvir playlists, favoritar e ver letras. Não quer configurar
 ### Usuário de TV
 
 Navegação por controle remoto, letras grandes, scrobble automático, foco
-visível. (Fora do horizonte atual.)
+visível. (Alvo do 0.1.)
 
-## 5. Escopo do MVP (Windows)
+## 5. Escopo do MVP (cliente Tauri)
 
 | Item | Estado |
 | --- | --- |
@@ -74,11 +74,10 @@ visível. (Fora do horizonte atual.)
 | Fila com prefetch | implementado (CLI) |
 | Indicador bit-perfect | parcial (ver [audio-engine](audio-engine.md)) |
 | Gapless real | pendente |
-| UI nativa (ADR 0003) | não iniciada |
+| Cliente Svelte 5 + Tauri 2 (ADR 0001 da raiz) | não iniciado |
 | Last.fm | não iniciado |
 
-Não inclui no MVP: Atmos, MQA, vídeo, download offline, letras sincronizadas,
-Android/iOS/TV.
+Não inclui no MVP: Atmos, MQA, vídeo e download offline.
 
 ## 6. Modos de playback
 

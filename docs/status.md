@@ -1,6 +1,6 @@
 # Status
 
-Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; transporte do engine no core; UI não iniciada.
+Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH; áudio nativo em `talune-audio`; transporte do engine no core e despacho de domínio planejado no core; cliente Svelte 5 + Tauri 2 não iniciado.
 
 ## Feito
 
@@ -15,6 +15,10 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   tem teto de tempo. Há teste de integração com named pipe real, servidor
   mínimo no próprio teste e o cliente de produção. Spec em
   [specs/2026-11-04-engine-pipe-session-protocol.md](specs/2026-11-04-engine-pipe-session-protocol.md).
+
+- Servidor de sessão do sidecar em `talune-audio/windows/sidecar`:
+  `session.open`, `subscribe`, `resync`, `close` e `shutdown`, com snapshot na
+  abertura e barreira de eventos.
 
 - Credencial de app resolvida por lista (`Credential`/`Candidates`), com
   cliente público PKCE sem `client_secret`.
@@ -116,8 +120,9 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   [specs/search.md](specs/search.md) §8.
 - Rádio, mixes, autoplay e letras.
 - CLI `talune` como cliente de desenvolvimento.
-- Engine Windows `taluned-win` em `talune-windows/engine` sobre named pipe.
-- CoreAudio movido para `talune-apple/native`.
+- Servidor do named pipe, sidecar WASAPI e DPAPI em `talune-audio/windows`. O
+  binário `taluned-win` é o root do `talune-client` (planejado).
+- CoreAudio em `talune-audio/apple/apple-audio`.
 - Core portátil consome `talune-protocol` v1.12 (0.10.0) por path, com a versão
   exigida declarada no workspace; busca aceita escopo catálogo/biblioteca,
   tipos, ordenação e filtros. O player emite `playback.state` com
@@ -151,7 +156,7 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   também com `force: true` em qualquer modo, e o snapshot devolve
   `volume_forced`. Spec em
   `talune-protocol/docs/specs/2026-11-02-playback-source-quality.md`.
-- Catálogo v1.6 no core: `catalog.home` real via `pages/home` (v1 200, 3 seções em 2026-10-31); `artist`/`album`/`playlist`/`more`, `guest_available()`, cursor opaco e CLI `catalog-home`. Detalhes em [specs/2026-10-31-catalog-guest.md](specs/2026-10-31-catalog-guest.md). Engine/app pendentes.
+- Catálogo v1.6 no core: `catalog.home` real via `pages/home` (v1 200, 3 seções em 2026-10-31); `artist`/`album`/`playlist`/`more`, `guest_available()`, cursor opaco e CLI `catalog-home`. Detalhes em [specs/2026-10-31-catalog-guest.md](specs/2026-10-31-catalog-guest.md). Adaptadores e cliente pendentes.
 - Home personalizada para usuário: `catalog.home` consulta `pages/for_you`
   (`deviceType=BROWSER`, fallback `DESKTOP`) antes de `pages/home` e usa
   `pages/my_collection_my_mixes` quando o `for_you` falha ou vem vazio. As
@@ -163,13 +168,10 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   URL assinada. Playlist usa `uuid`/`squareImage`. Medido em 2026-11-01: 4
   seções personalizadas + 3 de `pages/home`. Spec em
   [specs/2026-11-01-home-personalized.md](specs/2026-11-01-home-personalized.md).
-- Contrato único, transporte por plataforma: Windows/Linux por IPC e
-  macOS/iOS/Android por FFI in-process ([ADR 0016](adr/0016-transport-per-platform.md)).
-- Spec normativa da ponte FFI de runtime, auth e catálogo em
-  [specs/2026-11-01-ffi-runtime-auth.md](specs/2026-11-01-ffi-runtime-auth.md);
-  `talune-ffi` ainda não existe.
-- Contrato `talune-protocol` v1.4 (aditivo) integrado e publicado em
-  `origin/main` em 2026-10-31; tag pendente de review.
+- Contrato único. O transporte do engine fica em `talune-engine-pipe`: named
+  pipe no Windows e core no processo, atrás do plugin Tauri, no mobile.
+- Despacho de domínio portátil decidido no ADR 0004 da raiz; o crate
+  `talune-engine-dispatch` ainda não existe.
 
 - Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC em claro, decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em macOS em 2026-10-30: 16/44, 96/24 e 192/24,
@@ -190,47 +192,50 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   a faixa inteira e não tem `Range`.
 - **HE-AAC**: suportado em arquivo/cache e no streaming DASH com trim; o seek
   dentro de segmento tem aquecimento de SBR (~200 ms, não bit-exato).
-- **Plataforma**: CoreAudio validado em macOS; WASAPI shared validado com
-  `StreamMode::Streaming`, exclusive ainda pendente. Sinks Android/Linux não
-  existem.
-- **FFI**: `talune-ffi` não existe; Apple e Android não têm como consumir auth
-  ou catálogo do core. Linux tem só o contrato IPC, sem engine.
+- **Plataforma**: CoreAudio validado em macOS (código em `talune-audio/apple`);
+  WASAPI shared validado com `StreamMode::Streaming`, exclusive ainda pendente.
+  Sinks Android/Linux não existem.
+- **Cliente**: `talune-client` não existe no disco. O composition root, a UI
+  Tauri e o áudio nativo de mobile estão pendentes.
+- **Despacho**: `talune-engine-dispatch` não existe; o mapeamento de método
+  ainda é referência no engine arquivado.
 - **UI**: nenhuma tela.
 
 ## Pendências
 
-- Implementar no sidecar do `talune-audio` o lado servidor do contrato de
-  sessão: `session.open` com snapshot, `session.subscribe`, `session.resync`
-  com barreira de eventos, `session.close` e `session.shutdown` com flush antes
-  de fechar. O cliente em `talune-engine-pipe` já cobre o lado dele, reconecta
-  quando `open`/`subscribe` falha e drena o pendente no close.
-- Migrar o app Windows do `driver.rs`/`mod.rs` para `ClientEvent` do
-  `talune-engine-pipe`; o despacho de domínio continua no app nesta onda.
+- Ligar o servidor de sessão de `talune-audio` à porta `DomainHandler` e ao
+  snapshot do dispatch (ADR 0004 da raiz). O contrato de sessão em si já está
+  implementado no sidecar.
+- Migrar o root do Windows do `driver.rs`/`mod.rs` para o `ClientEvent` do
+  `talune-engine-pipe`; o despacho de domínio vai para
+  `crates/talune-engine-dispatch` e o root fino para o `talune-client`
+  (ADR 0004 da raiz).
 
 - Planejado (sem implementação): sorteio por escopo no core (faixas,
   favoritos, álbuns, artistas e playlists), com escolha determinística por
   seed e origem devolvida na fila. Depende da persistência da fila. Contrato
   em `talune-protocol/docs/specs/2026-11-02-queue-shuffle-scope.md`; desenho
   em [specs/2026-11-02-queue-shuffle-scope.md](specs/2026-11-02-queue-shuffle-scope.md).
-- Implementar `talune-ffi` e bindings Swift/Kotlin conforme
-  [spec](specs/2026-11-01-ffi-runtime-auth.md); Apple e Android estão bloqueados
-  até lá.
-- Integrar a branch `feat/catalog-home` do engine Windows à linha principal;
-  ela já serve `auth.login`/`auth.status`/`auth.logout`, `auth.changed` e
-  `catalog.*`. Depois, ligar o app à home e ao login reais.
+- Criar `crates/talune-engine-dispatch` e implementar `status` e `snapshot`;
+  depois mover os adaptadores portáteis do engine arquivado, um método por vez.
+- Escrever o composition root do `talune-client` sobre o dispatch; no mobile,
+  atrás do plugin nativo (Media3, `AVAudioSession`), sem UniFFI.
+- Integrar os adaptadores de catálogo do engine arquivado ao dispatch; a home
+  deslogada e o login real passam a ser consumidos pelo cliente Tauri.
 - Fixtures de conformidade no CI.
 - Cache com expiração por idade e criptografia; versionar procedência para
   ignorar cache criado por build com `OLD_AES`.
-- Engines Windows e Apple implementarem `Output`/`OutputFactory` e usarem `talune-player`.
+- Adaptar a porta `Output` de `talune-audio` ao trait `talune-player` no root do
+  cliente.
 - Volume de hardware e release device explícito.
 - Streaming BTS por `Range` cancelado (sem URL BTS; tudo medido é DASH);
   validação WASAPI com `StreamMode::Streaming` pendente só em exclusive/DAC.
 - Implementar `credential.rs`, seleção por candidato e medição de teto.
-- Injetar `SecretStore` nativo: DPAPI/Credential Manager em `talune-windows`
-  (feito), Keychain em `talune-apple` (exemplos usam `default_store`),
-  Keystore/EncryptedSharedPreferences em `talune-android` (pendente).
-- Atualizar Android para `Auth::new(config, store)`; Windows e Apple já
-  adaptados.
+- Injetar `SecretStore` nativo: DPAPI em `talune-audio/windows/secret` (feito),
+  Keychain no cliente Apple e Keystore/EncryptedSharedPreferences no cliente
+  Android (pendente).
+- O cliente mobile injeta `Auth::new(config, store)`; o root do desktop repassa
+  o cofre de `talune-audio`.
 - Streaming de AAC: quando o decoder recusa o config SBR, o caminho deve cair
   para `Buffered` em vez de degradar o núcleo para 22,05 kHz; a decisão e as
   demais pendências do AAC estão em
@@ -241,4 +246,4 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
 - Faixa 44.1/16 sai em 44.1/16 com `BIT-PERFECT`.
 - Álbum contínuo toca sem gap audível.
 - DAC removido no meio não derruba o processo.
-- Contrato v0.1 congelado com fixtures.
+- Contrato v1.12 congelado com fixtures.

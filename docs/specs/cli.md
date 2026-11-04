@@ -184,7 +184,8 @@ Toca a rádio da faixa (`tracks/{id}/radio`). Mesmo seed de fila.
 
 ### `player <id>...`
 
-O player interativo foi movido para `taluned-win`/`talune-windows/engine`.
+O player interativo foi movido para o `taluned-win`, root do `talune-client`
+(planejado); a referência está no engine arquivado.
 O CLI do core não abre device e retorna erro claro se esse comando for usado.
 
 ### `playback <id> --quality LOSSLESS`

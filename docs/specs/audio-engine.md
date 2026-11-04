@@ -1,8 +1,8 @@
 # Audio engine spec
 
-Última atualização: 2026-10-31. Código: `crates/talune-playback/src/lib.rs`,
-`crates/talune-player` e engines em `talune-windows/engine` e
-`talune-apple/native`.
+Última atualização: 2026-11-04. Código: `crates/talune-playback/src/lib.rs`,
+`crates/talune-player` e áudio nativo em `talune-audio/windows/sidecar` e
+`talune-audio/apple/apple-audio`.
 
 ## 1. Objetivo
 
@@ -18,13 +18,13 @@ O motor é síncrono e tem três peças:
 | --- | --- | --- |
 | `prepare` | playbackinfo + download + decifrar + cache FLAC | Windows/macOS/Linux |
 | `decode` | Symphonia 0.6.1 → PCM LE empacotado (S16/S32), ver [decoding](decoding.md) | todas as plataformas |
-| `StreamSource` | DASH FLAC por segmento: fetch em série + decode em thread + ring PCM 3 s | core; `Streaming` é o padrão da engine Windows desde 2026-11-01 |
-| `Output` (Windows) | WASAPI shared/exclusive + fallback | `talune-windows/engine` |
-| `Output` (macOS) | CoreAudio com hog mode | `talune-apple/native`, shared validado |
+| `StreamSource` | DASH FLAC por segmento: fetch em série + decode em thread + ring PCM 3 s | core; `Streaming` é o padrão no engine de referência desde 2026-11-01 |
+| `Output` (Windows) | WASAPI shared/exclusive + fallback | `talune-audio/windows/sidecar` |
+| `Output` (macOS) | CoreAudio com hog mode | `talune-audio/apple/apple-audio`, shared validado |
 | `talune-player` | fila, preload, gapless, recuperação sobre traits de saída | core, sem device |
 
 O core não exporta `play_queue` nem `list_devices`; esses símbolos pertencem ao
-engine de plataforma.
+root do cliente e ao áudio nativo.
 
 ## 3. Pipeline atual
 
@@ -36,7 +36,7 @@ playbackinfo → BTS/DASH → download completo → cache FLAC/M4A
   → Output WASAPI/CoreAudio
 ```
 
-Modo `Streaming` (padrão na engine Windows):
+Modo `Streaming` (padrão no engine de referência):
 
 ```
 playbackinfo → manifest DASH FLAC
@@ -125,11 +125,14 @@ ou captura com loopback virtual.
 
 ## 9. macOS - CoreAudio (validado 2026-10-29/30)
 
-- Backend em `talune-apple/native/src/coreaudio.rs` com `coreaudio-rs` 0.14.
+- Backend em `talune-audio/apple/apple-audio/src/coreaudio.rs` com
+  `coreaudio-rs` 0.14.
 - Hog mode via `toggle_hog_mode`; sample rate físico via
   `set_device_sample_rate` e `set_device_physical_stream_format`.
 - Callback interleaved i16/i32 com fila compartilhada e `Condvar`.
-- `play_queue`/`list_devices` em `talune-apple-native`.
+- A porta de áudio de `talune-audio` (`interface/`) define `Output`,
+  `OutputFactory`, `DeviceInfo` e `PcmFormat`; o root do cliente faz a ponte com
+  `talune-player`.
 - Validado ponta a ponta em 2026-10-29: sessão do desktop, BTS FLAC em claro,
   decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em 2026-10-30 com `StreamMode::Streaming`: 16/44,
@@ -158,7 +161,8 @@ ou captura com loopback virtual.
 
 ## 12. Controller (Windows)
 
-`talune-windows-engine::player` roda o áudio numa thread própria e expõe comandos:
+O controller do root do Windows (referência no engine arquivado) roda o áudio
+numa thread própria e expõe comandos:
 
 | Comando | Comportamento |
 | --- | --- |

@@ -5,8 +5,8 @@
 ## 1. Objetivo
 
 Converter o arquivo de áudio baixado em PCM inteiro intercalado, sem resample,
-sem DSP e sem dependência de UI ou dispositivo. O engine de plataforma decide
-como escrever esse PCM.
+sem DSP e sem dependência de UI ou dispositivo. O áudio nativo decide como
+escrever esse PCM.
 
 ## 2. Entrada e saída
 
