@@ -12,6 +12,8 @@ use crate::connector::Connector;
 use crate::session::{self, Negotiated, SessionId, Snapshot, SubscribeOutcome, Subscription};
 use crate::wire::{write_message, FrameReader};
 
+const SUBSCRIBE_ATTEMPTS: usize = 3;
+
 pub type Sink = Box<dyn Fn(ClientEvent) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug)]
@@ -363,58 +365,93 @@ impl<C: Connector> Client<C> {
         let snapshot = opened.snapshot.clone();
         self.emit_snapshot(sink, snapshot);
         if link.negotiated.has_subscribe() {
-            let parameters = session::subscribe_params(
-                link.session.as_ref().expect("session"),
-                &self.subscription,
-            );
-            match self
-                .request(
-                    &mut reader,
-                    &mut link,
-                    session::methods::SUBSCRIBE,
-                    parameters,
-                    self.timing.request,
-                )
-                .await
-            {
-                Ok(response) if response.error.is_none() => {
-                    let session_id = link.session.as_ref().expect("session");
-                    match session::parse_subscribed(
-                        &response.result.unwrap_or(Value::Null),
-                        session_id,
-                    ) {
-                        Ok(result) => emit(sink, ClientEvent::Subscription { result }),
-                        Err(_) => emit(
+            let Some(session_id) = link.session.clone() else {
+                return Ended::Offline { was_online: false };
+            };
+            let mut attempts = 0;
+            loop {
+                let parameters = session::subscribe_params(&session_id, &self.subscription);
+                match self
+                    .request(
+                        &mut reader,
+                        &mut link,
+                        session::methods::SUBSCRIBE,
+                        parameters,
+                        self.timing.request,
+                    )
+                    .await
+                {
+                    Ok(response) if response.error.is_none() => {
+                        match session::parse_subscribed(
+                            &response.result.unwrap_or(Value::Null),
+                            &session_id,
+                        ) {
+                            Ok(result) => {
+                                emit(sink, ClientEvent::Subscription { result });
+                                break;
+                            }
+                            Err(_) => {
+                                emit(
+                                    sink,
+                                    ClientEvent::Degraded {
+                                        reason: DegradeReason::SubscribeRejected(
+                                            "invalid_response".into(),
+                                        ),
+                                    },
+                                );
+                                self.close_link(&mut link).await;
+                                return Ended::Offline { was_online: true };
+                            }
+                        }
+                    }
+                    Ok(response) => {
+                        emit(
                             sink,
                             ClientEvent::Degraded {
-                                reason: DegradeReason::SubscribeRejected("invalid_response".into()),
+                                reason: DegradeReason::SubscribeRejected(
+                                    response
+                                        .error
+                                        .map(|error| error.code)
+                                        .unwrap_or_else(|| "invalid_response".into()),
+                                ),
                             },
-                        ),
+                        );
+                        self.close_link(&mut link).await;
+                        return Ended::Offline { was_online: true };
                     }
-                }
-                Ok(response) => emit(
-                    sink,
-                    ClientEvent::Degraded {
-                        reason: DegradeReason::SubscribeRejected(
-                            response
-                                .error
-                                .map(|error| error.code)
-                                .unwrap_or_else(|| "invalid_response".into()),
-                        ),
-                    },
-                ),
-                Err(RequestFailure::Timeout) => emit(
-                    sink,
-                    ClientEvent::Degraded {
-                        reason: DegradeReason::SubscribeTimeout,
-                    },
-                ),
-                Err(RequestFailure::Transport) => {
-                    return Ended::Offline { was_online: true };
+                    Err(RequestFailure::Timeout) => {
+                        attempts += 1;
+                        if attempts >= SUBSCRIBE_ATTEMPTS {
+                            emit(
+                                sink,
+                                ClientEvent::Degraded {
+                                    reason: DegradeReason::SubscribeTimeout,
+                                },
+                            );
+                            self.close_link(&mut link).await;
+                            return Ended::Offline { was_online: true };
+                        }
+                    }
+                    Err(RequestFailure::Transport) => {
+                        return Ended::Offline { was_online: true };
+                    }
                 }
             }
         }
         self.online(reader, link, commands, sink).await
+    }
+
+    async fn close_link<W>(&self, link: &mut Link<W>)
+    where
+        W: AsyncWrite + Unpin,
+    {
+        let Some(session_id) = link.session.clone() else {
+            return;
+        };
+        let parameters = session::close_params(&session_id, "client_reconnecting");
+        let _ = link
+            .send_internal(Internal::Close, session::methods::CLOSE, parameters)
+            .await;
     }
 
     fn emit_online<W>(&self, link: &mut Link<W>, capabilities: &[String], sink: &Sink) {
