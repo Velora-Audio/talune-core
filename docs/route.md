@@ -1,6 +1,6 @@
 # Rota do Talune Core
 
-Atualizado em 2026-11-02. Este repositório inicia um histórico novo.
+Atualizado em 2026-11-03. Este repositório inicia um histórico novo.
 
 Leia este arquivo antes de qualquer tarefa. Se código e documento divergirem,
 o código vence: corrija o documento antes de continuar.
@@ -14,7 +14,8 @@ o código vence: corrija o documento antes de continuar.
 - Player compartilhado em `talune-player`, sobre traits de saída sem device.
 - Engine Windows, WASAPI, controller e daemon já vivem em `talune-windows`;
   CoreAudio vive em `talune-apple`.
-- Core consome `talune-protocol` por path.
+- Core consome `talune-protocol` por path, com a versão exigida declarada no
+  workspace.
 
 ## 2. Implementado
 

@@ -1,6 +1,6 @@
 # Status
 
-Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
+Data: 2026-11-03. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
 
 ## Feito
 
