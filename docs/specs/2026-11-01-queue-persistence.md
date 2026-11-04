@@ -46,9 +46,9 @@ Core, código e specs:
 
 Forma observada em clientes de referência externos:
 
-- Um deles persiste `SessionState` com faixa, contexto, posição em ms, fila
-  manual, linhas exibidas, histórico, shuffle, repeat, ordem embaralhada e
-  próximas faixas; carrega no boot e restaura a fila só com a faixa lembrada.
+- Um deles persiste o estado da sessão com faixa, contexto, posição em ms,
+  fila manual, linhas exibidas, histórico, shuffle, repeat, ordem embaralhada
+  e próximas faixas; carrega no boot e restaura a fila só com a faixa lembrada.
 - Outro grava o histórico em JSON atômico a cada mudança e relê no boot;
   arquivo ausente ou ilegível vira log vazio, nunca impede o boot.
 - Falha ao salvar loga, sem derrubar o daemon.

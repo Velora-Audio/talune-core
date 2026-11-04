@@ -46,7 +46,7 @@ Forma observada em clientes de referência externos:
 - A playlist traz `uuid`, `number_of_tracks`, `number_of_videos`,
   `square_image` e `last_item_added_at`.
 - Existe variante que pagina `playlists/{id}/items` com faixas e vídeos
-  juntos, com `PlaylistItemKind` (`Track|Video|Other`).
+  juntos, com tipo de item `Track|Video|Other`.
 
 ## 3. Opções e decisão recomendada
 

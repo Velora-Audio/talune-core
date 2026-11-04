@@ -19,9 +19,8 @@ desenho:
   preview; um client mobile oficial recebe FULL.
 - Quase todos os clientes da comunidade usam um client ID público de app da
   TIDAL. Nenhum registra client próprio na v1.
-- Um dos clientes analisados esconde o client ID em código nativo e não usa
-  `client_secret`. O que o diferencia é o entitlement do client, não uma
-  técnica de login.
+- Um dos clientes analisados não usa `client_secret`; o que o diferencia é o
+  entitlement do client, não uma técnica de login.
 - Storage varia de keyring do SO a JSON em texto claro. Os clientes maduros
   usam keyring e refresh single-flight.
 
