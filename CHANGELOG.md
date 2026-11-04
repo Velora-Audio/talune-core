@@ -7,6 +7,32 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `talune-engine-pipe`: o supervisor mantém no máximo um processo do sidecar
+  vivo. `spawn` mata e colhe o filho anterior antes de substituí-lo, e
+  `try_start` é idempotente: não sobe outro processo enquanto o atual está
+  vivo. `kill` encerra o processo rastreado. Corrige o vazamento medido no S4
+  (pico de 3 processos e `kill` deixando o sidecar vivo).
+- `talune-engine-pipe`: `session.open` sem resposta emite
+  `Degraded(OpenTimeout)` e reconecta com backoff, em vez de anunciar
+  `Online{Legacy}` para uma sessão que o servidor já criou.
+- `talune-engine-pipe`: `session.subscribe` sem resposta é reenviado até três
+  vezes; timeout persistente ou recusa emitem `Degraded`, fazem
+  `session.close` best-effort e reconectam, em vez de deixar a conexão
+  `Online{Session}` sem eventos.
+- `talune-engine-pipe`: o close do cliente drena os eventos pendentes até a
+  resposta de `session.close` ou o teto de 5 s, e então emite `Stopped` sem
+  `Lost`. Corrige a perda de 143/200, 173/200 e 185/200 eventos medida no S4.
+- `talune-engine-pipe`: `stop_and_shutdown` envia `stop` com teto de 500 ms,
+  espera até 1 s pelo encerramento do sidecar e só então mata o processo. Um
+  pipe ocupado não bloqueia mais a saída do app.
+- Documentação: a spec de sessão passa a descrever o comportamento real do
+  `seq` — evento de família filtrada não consome `seq` no servidor — conforme a
+  medição S4 (§6: 0 `Gap` e 0 `Resync` em 500 eventos com assinatura só
+  `playback`). `session.open` e `session.subscribe` sem resposta agora
+  reconectam.
+
 ### Added
 
 - `crates/talune-engine-pipe`: transporte do engine com framing JSON Lines,
