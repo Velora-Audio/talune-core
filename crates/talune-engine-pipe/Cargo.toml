@@ -1,0 +1,26 @@
+[package]
+name = "talune-engine-pipe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Transporte do engine Talune: named pipe, framing, sessão e supervisor"
+
+[dependencies]
+serde_json.workspace = true
+talune-protocol.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+talune-protocol = { workspace = true, features = ["fake"] }
+
+[features]
+fake = ["talune-protocol/fake"]
