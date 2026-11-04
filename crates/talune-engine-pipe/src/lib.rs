@@ -1,6 +1,7 @@
 pub mod client;
 pub mod connector;
 pub mod error;
+pub mod exit;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 #[cfg(windows)]
@@ -15,13 +16,12 @@ pub use client::{
 };
 pub use connector::Connector;
 pub use error::Error;
+pub use exit::stop_and_shutdown;
 #[cfg(windows)]
-pub use pipe::{
-    PIPE_PREFIX, PipeConnector, current_user_sid, pipe_name_for_sid, user_pipe_name,
-};
+pub use pipe::{current_user_sid, pipe_name_for_sid, user_pipe_name, PipeConnector, PIPE_PREFIX};
 pub use session::{
-    CLIENT_CAPABILITIES, Capability, Negotiated, Opened, SessionId, Shutdown, Snapshot,
-    SnapshotReason, SubscribeOutcome, Subscription,
+    Capability, Negotiated, Opened, SessionId, Shutdown, Snapshot, SnapshotReason,
+    SubscribeOutcome, Subscription, CLIENT_CAPABILITIES,
 };
-pub use supervisor::{ProcessState, Supervisor, kill_spawned, plan, poll_spawned, try_start};
-pub use wire::{FrameReader, write_message};
+pub use supervisor::{kill_spawned, plan, poll_spawned, try_start, ProcessState, Supervisor};
+pub use wire::{write_message, FrameReader};
