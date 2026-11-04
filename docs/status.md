@@ -1,8 +1,16 @@
 # Status
 
-Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; UI não iniciada.
+Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH; engine Windows e CoreAudio fora do core; transporte do engine no core; UI não iniciada.
 
 ## Feito
+
+- Transporte do engine em `crates/talune-engine-pipe`: framing JSON Lines,
+  cliente do named pipe por SID, handshake com capacidades versionadas, id de
+  sessão, snapshot na conexão, `seq`, `Resync`, `Subscribe`, encerramento
+  anunciado, supervisão do sidecar e `FakeConnector` sobre `duplex`. O crate não
+  depende de `talune-api` nem de `talune-player`; fora do Windows o backend de
+  pipe é condicional e o crate continua compilando. Spec em
+  [specs/2026-11-04-engine-pipe-session-protocol.md](specs/2026-11-04-engine-pipe-session-protocol.md).
 
 - Credencial de app resolvida por lista (`Credential`/`Candidates`), com
   cliente público PKCE sem `client_secret`.
@@ -180,6 +188,14 @@ Data: 2026-11-02. Fase: core portátil com player compartilhado e streaming DASH
 - **UI**: nenhuma tela.
 
 ## Pendências
+
+- Implementar no sidecar do `talune-audio` o lado servidor do contrato de
+  sessão: `session.open` com snapshot, `session.subscribe`, `session.resync`
+  com barreira de eventos, `session.close` e `session.shutdown` com flush antes
+  de fechar. O cliente em `talune-engine-pipe` já cobre o lado dele e degrada
+  sem travar enquanto o servidor não responde.
+- Migrar o app Windows do `driver.rs`/`mod.rs` para `ClientEvent` do
+  `talune-engine-pipe`; o despacho de domínio continua no app nesta onda.
 
 - Planejado (sem implementação): sorteio por escopo no core (faixas,
   favoritos, álbuns, artistas e playlists), com escolha determinística por
