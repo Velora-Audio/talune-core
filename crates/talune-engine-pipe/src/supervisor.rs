@@ -43,26 +43,35 @@ impl Supervisor {
         let binary = plan(app_exe.as_deref(), no_spawn.as_deref(), |path| {
             path.is_file()
         })?;
-        Some(self.start(&binary))
+        Some(self.ensure(&binary))
     }
 
     pub fn start(&self, binary: &Path) -> io::Result<()> {
-        let mut command = Command::new(binary);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
-        if let Some(directory) = binary.parent() {
-            command.current_dir(directory);
+        self.spawn(engine_command(binary))
+    }
+
+    fn ensure(&self, binary: &Path) -> io::Result<()> {
+        let mut slot = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(child) = slot.as_mut() {
+            match child.try_wait() {
+                Ok(None) => return Ok(()),
+                Ok(Some(_)) | Err(_) => {
+                    stop_child(child);
+                    *slot = None;
+                }
+            }
         }
-        self.spawn(command)
+        let child = engine_command(binary).spawn()?;
+        *slot = Some(child);
+        Ok(())
     }
 
     pub fn spawn(&self, mut command: Command) -> io::Result<()> {
-        let child = command.spawn()?;
         let mut slot = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(child) = slot.as_mut() {
+            stop_child(child);
+        }
+        let child = command.spawn()?;
         *slot = Some(child);
         Ok(())
     }
@@ -84,10 +93,28 @@ impl Supervisor {
     pub fn kill(&self) {
         let mut slot = self.child.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(mut child) = slot.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_child(&mut child);
         }
     }
+}
+
+fn engine_command(binary: &Path) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    if let Some(directory) = binary.parent() {
+        command.current_dir(directory);
+    }
+    command
+}
+
+fn stop_child(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 pub fn plan(
@@ -191,5 +218,73 @@ mod tests {
     #[test]
     fn reports_idle_without_a_child() {
         assert_eq!(Supervisor::new().poll(), ProcessState::Idle);
+    }
+
+    #[cfg(windows)]
+    fn sleeper(directory: &Path, marker: &str) -> Command {
+        let file = directory.join(marker);
+        let script = format!(
+            "$PID | Set-Content -NoNewline '{}'; Start-Sleep -Seconds 30",
+            file.display()
+        );
+        let mut command = Command::new("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        command
+    }
+
+    #[cfg(windows)]
+    fn wait_for_pid(path: &Path) -> u32 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse() {
+                    return pid;
+                }
+            }
+            assert!(Instant::now() < deadline, "pid file was not written");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(windows)]
+    fn process_alive(pid: u32) -> bool {
+        let output = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
+    }
+
+    #[cfg(windows)]
+    fn wait_until_dead(pid: u32) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while process_alive(pid) {
+            assert!(Instant::now() < deadline, "process {pid} is still alive");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replacing_the_child_stops_the_previous_process() {
+        let supervisor = Supervisor::new();
+        let directory =
+            std::env::temp_dir().join(format!("talune-supervisor-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temp directory");
+        supervisor
+            .spawn(sleeper(&directory, "first.pid"))
+            .expect("first spawn");
+        let first = wait_for_pid(&directory.join("first.pid"));
+        supervisor
+            .spawn(sleeper(&directory, "second.pid"))
+            .expect("second spawn");
+        let second = wait_for_pid(&directory.join("second.pid"));
+        assert_ne!(first, second);
+        wait_until_dead(first);
+        supervisor.kill();
+        wait_until_dead(second);
+        assert_eq!(supervisor.poll(), ProcessState::Idle);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }
