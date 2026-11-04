@@ -534,7 +534,9 @@ impl<C: Connector> Client<C> {
             tokio::select! {
                 frame = reader.next_message() => match frame {
                     Ok(Some(Message::Response(response))) => {
-                        self.on_response(&mut link, response, sink);
+                        if self.on_response(&mut link, response, sink) {
+                            return Ended::Clean;
+                        }
                     }
                     Ok(Some(Message::Event(event))) => {
                         if self.on_event(&mut link, event, sink).await.is_err() {
@@ -562,7 +564,7 @@ impl<C: Connector> Client<C> {
     }
 
     fn transport_ended<W>(&self, link: &Link<W>) -> Ended {
-        if link.shutdown_announced {
+        if link.closing || link.shutdown_announced {
             Ended::Clean
         } else {
             Ended::Offline { was_online: true }
@@ -685,7 +687,7 @@ impl<C: Connector> Client<C> {
         );
     }
 
-    fn on_response<W>(&self, link: &mut Link<W>, response: Response, sink: &Sink)
+    fn on_response<W>(&self, link: &mut Link<W>, response: Response, sink: &Sink) -> bool
     where
         W: AsyncWrite + Unpin,
     {
@@ -697,18 +699,18 @@ impl<C: Connector> Client<C> {
                     response,
                 },
             );
-            return;
+            return false;
         }
         let Some(internal) = link.internal.remove(&response.id) else {
-            return;
+            return false;
         };
         match internal {
             Internal::Ping => link.ping = None,
-            Internal::Close => {}
+            Internal::Close => return true,
             Internal::Resync => {
                 if response.error.is_some() {
                     self.fail_resync(link, sink);
-                    return;
+                    return false;
                 }
                 let parsed = session::parse_resynced(response.result.unwrap_or(Value::Null));
                 match parsed {
@@ -724,6 +726,7 @@ impl<C: Connector> Client<C> {
                 }
             }
         }
+        false
     }
 
     async fn housekeeping<W>(&self, link: &mut Link<W>, sink: &Sink) -> io::Result<bool>
@@ -754,6 +757,9 @@ impl<C: Connector> Client<C> {
                 self.send_resync(link).await?;
             }
         }
+        if link.closing && link.close_deadline.is_some_and(|deadline| deadline <= now) {
+            return Ok(true);
+        }
         if link.shutdown_announced
             && link
                 .shutdown_deadline
@@ -783,6 +789,9 @@ impl<C: Connector> Client<C> {
     where
         W: AsyncWrite + Unpin,
     {
+        if link.closing {
+            return Ok(false);
+        }
         match command {
             ClientCommand::Request { method, params } => {
                 link.send_external(method, params).await?;
@@ -813,6 +822,9 @@ impl<C: Connector> Client<C> {
                     let parameters = session::close_params(&session_id, &reason);
                     link.send_internal(Internal::Close, session::methods::CLOSE, parameters)
                         .await?;
+                    link.closing = true;
+                    link.close_deadline = Some(Instant::now() + link.close_grace);
+                    return Ok(false);
                 }
                 Ok(true)
             }
@@ -1192,6 +1204,9 @@ struct Link<W> {
     ping_due: Instant,
     shutdown_announced: bool,
     shutdown_deadline: Option<Instant>,
+    closing: bool,
+    close_deadline: Option<Instant>,
+    close_grace: Duration,
     request_timeout: Duration,
 }
 
@@ -1223,6 +1238,9 @@ impl<W> Link<W> {
             ping_due: Instant::now() + timing.ping_every,
             shutdown_announced: false,
             shutdown_deadline: None,
+            closing: false,
+            close_deadline: None,
+            close_grace: timing.shutdown_grace,
             request_timeout: timing.request,
         }
     }
