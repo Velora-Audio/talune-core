@@ -1,6 +1,6 @@
 # Roadmap
 
-Última atualização: 2026-10-27. Rota: [route](route.md).
+Última atualização: 2026-11-04. Rota: [route](route.md).
 
 ## Fase 0 — Protocolo (concluída)
 
@@ -19,24 +19,26 @@ dispositivo, prefetch e indicador de bit-perfect.
 Pendências de qualidade: gapless auditável, 96/24 validado, recuperação de DAC
 removido e streaming por range.
 
-## Fase 3 — Multi-repo e contrato (em andamento)
+## Fase 3 — Multi-repo, contrato e cliente Tauri (em andamento)
 
-- `talune-protocol` v0.1 com schema e fixtures.
+- `talune-protocol` com schema e fixtures; wire 1.12.
 - Core consumindo o contrato.
-- `talune-ffi` com bindings Swift e Kotlin.
-- Separação de engine e sinks: Windows e CoreAudio concluídos; FFI pendente.
-- Primeira UI Windows.
+- `talune-engine-pipe` como transporte e `talune-engine-dispatch` como despacho
+  de domínio portátil.
+- Áudio nativo separado em `talune-audio`.
+- `talune-client` com Svelte 5 e Tauri 2; composition root sobre o dispatch.
 
-Saída: app Windows usável no dia a dia, com core portátil e contrato estável.
+Saída: cliente Tauri no Windows sobre o root, com core portátil e contrato
+estável.
 
-## Fase 4 — Apple e Android
+## Fase 4 — Cliente nos cinco alvos
 
-- macOS com CoreAudio.
-- iOS com AVPlayer.
-- Android e Android TV com Media3.
-- Design tokens compartilhados.
+- macOS com CoreAudio de `talune-audio`.
+- iOS com `AVAudioSession` e `AVPlayer` no plugin do cliente.
+- Android e Android TV com Media3 no plugin do cliente.
+- Design tokens compartilhados em CSS.
 
-Saída: mesma conta, mesma biblioteca e mesma fila em todas as plataformas.
+Saída: mesma conta, mesma biblioteca e mesma fila nos cinco alvos.
 
 ## Fase 5 — Linux
 
@@ -60,4 +62,4 @@ Ver [ADR 0014](adr/0014-license-exceptions-and-exit.md).
 - Atmos no modo legado.
 - Bypass de Widevine, PlayReady ou FairPlay.
 - Download de conteúdo protegido.
-- Webview como UI principal.
+- Electron, Chromium embutido ou Node no runtime.

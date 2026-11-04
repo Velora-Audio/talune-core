@@ -1,7 +1,7 @@
 # Talune — o sistema
 
-Status: backend Windows funcional; UI ainda não existe. Última atualização:
-2026-10-28.
+Status: núcleo portátil e áudio nativo; cliente Svelte 5 + Tauri 2 não
+iniciado. Última atualização: 2026-11-04.
 
 Este documento descreve o que o Talune tem e o que ele faz hoje.
 
@@ -16,7 +16,8 @@ o app oficial no uso diário, com biblioteca, busca, fila, letras, rádio, mixes
 - Sem bypass de Widevine, PlayReady ou FairPlay.
 - Sem Atmos no caminho legado.
 - Windows, macOS, iOS, Android e TV.
-- Engine Windows por IPC; FFI nas demais plataformas.
+- Um cliente Tauri nos cinco alvos: named pipe no Windows e core no processo,
+  atrás do plugin nativo, no mobile.
 
 ## 2. Estado atual
 
@@ -38,9 +39,10 @@ o app oficial no uso diário, com biblioteca, busca, fila, letras, rádio, mixes
 | Shuffle com seed | feito |
 | Rádio, mixes, autoplay | feito |
 | Letras sincronizadas | feito |
-| Daemon `taluned-win` | Windows |
+| Daemon `taluned-win` | Windows; root do cliente, planejado |
 | UI | não existe |
-| macOS/CoreAudio | inicial, não compila |
+| Cliente Tauri | não existe |
+| macOS/CoreAudio | validado em 2026-10-29/30; exclusive pendente |
 | Linux/ALSA/PipeWire | não existe |
 | Capa animada | pesquisa; não implementada |
 
@@ -49,14 +51,19 @@ o app oficial no uso diário, com biblioteca, busca, fila, letras, rádio, mixes
 ```
 crates/talune-api       OAuth, tokens, v1/v2, BTS, DRM refusal, sessão desktop
 crates/talune-playback  download, decode, DASH, fila e cache
+crates/talune-player    player compartilhado: fila, preload, gapless, recuperação
 crates/talune-library   SQLite: favoritos, downloads, labels, histórico, fila
+crates/talune-engine-pipe  transporte do engine: pipe, framing, sessão, supervisor
 crates/talune-cli       binário talune e cliente do daemon
-talune-windows/engine   taluned-win, WASAPI e controller
-talune-apple/native     CoreAudio, em validação
+talune-audio/windows    sidecar WASAPI, servidor do named pipe e DPAPI
+talune-audio/apple      CoreAudio
+talune-client           shell Tauri, UI Svelte e composition root (planejado)
 ```
 
-O motor não depende de UI. A UI fala com `taluned-win` por named pipe no
-Windows. Apple usa UniFFI; Android usa `TalunePlaybackService`.
+O motor não depende de UI. No Windows o cliente fala com o root por named pipe;
+o root injeta o dispatch do core e o sidecar de `talune-audio`. No mobile o core
+roda no processo do cliente, atrás do plugin nativo (Media3 e
+`AVAudioSession`).
 
 ## 4. Fluxo de autenticação
 
@@ -68,8 +75,8 @@ Windows. Apple usa UniFFI; Android usa `TalunePlaybackService`.
 3. Para playback completo no legado, `sync-token` lê a sessão do desktop
    oficial no IndexedDB.
 4. O token legado é INTERNAL/PARTNER, expira em ~4 h e não tem refresh.
-5. O core renova por `TokenSource`/refresh single-flight; o engine Windows
-   ainda carrega o token uma vez.
+5. O core renova por `TokenSource`/refresh single-flight; o root do Windows
+   ainda carrega o token uma vez (pendente).
 
 ## 5. Fluxo de catálogo
 
@@ -138,15 +145,17 @@ playbackinfo
 
 ## 8. Daemon `taluned-win`
 
-Vive em `talune-windows/engine`. Transporte Windows: named pipe
-`\\.\pipe\talune`.
+O binário é o composition root do `talune-client` (planejado). O servidor do
+named pipe, o sidecar WASAPI e o DPAPI vivem em `talune-audio/windows`.
+Transporte Windows: named pipe `\\.\pipe\talune`.
 
 - JSON Lines, uma mensagem por linha.
 - Limite de 8 MiB por frame.
 - Servidor fala hello primeiro; cliente responde hello.
 - Eventos automáticos depois do handshake.
 
-Métodos implementados:
+Métodos já servidos pelo engine de referência; o dispatch do core passa a ser o
+dono do mapeamento:
 
 `status`, `search`, `suggest`, `lyrics`, `library.stats`, `play`, `pause`,
 `resume`, `stop`, `seek`, `next`, `devices.list`, `device.select`,
@@ -175,12 +184,13 @@ talune play 11343638 --quality HIGH --device "<id-ou-nome>" --exclusive
 talune daemon status
 ```
 
-O CLI envia comandos de playback para `taluned-win`; o engine precisa estar
-rodando. O player interativo agora pertence ao engine Windows, não ao core.
+O CLI envia comandos de playback para `taluned-win`; o root precisa estar
+rodando. O player interativo agora pertence ao root do Windows, não ao core.
 
 ## 10. Validação atual
 
-Medido no Windows, Realtek:
+Medido no Windows, Realtek, no código hoje arquivado; o áudio migrou para
+`talune-audio`.
 
 | Teste | Resultado |
 | --- | --- |
@@ -194,14 +204,13 @@ Medido no Windows, Realtek:
 | Daemon play/pause/resume/stop | ok |
 | Daemon device.select/exclusive.set | ok |
 
-Testes automatizados: 12 de API, 3 de biblioteca, 6 de playback e 1 de decode.
-O engine Windows tem mais 1 teste de formato. Ainda não há teste de contrato do
-daemon nem teste auditivo automatizado.
+Testes automatizados: 403 no workspace no Windows. Ainda não há teste de
+contrato do daemon nem teste auditivo automatizado.
 
 ## 11. Limites conhecidos
 
 - Sem UI.
-- macOS não compila e não foi validado.
+- macOS validado em 2026-10-29/30; exclusive/DAC pendente.
 - Linux não existe.
 - Trim de AAC ainda não cobre o streaming DASH contínuo.
 - Token legado expira e viola ToS; não distribuir.
@@ -218,12 +227,13 @@ daemon nem teste auditivo automatizado.
 
 ## 12. Critérios para o MVP
 
-- UI Windows funcional sobre IPC.
+- Cliente Tauri funcional no Windows sobre o root, depois macOS, Android, iOS e
+  Android TV.
 - Biblioteca, busca, álbum, playlist, fila, player e letras na UI.
 - Playback shared e exclusive com bit-perfect honesto.
 - Troca de dispositivo sem reiniciar.
 - Pausa liberando o DAC.
-- Daemon estável com testes de contrato.
+- Root estável com testes de contrato.
 - Nenhum token na UI.
 - Erros de dispositivo/formatos visíveis na UI.
 

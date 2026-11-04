@@ -16,10 +16,10 @@ ou ciclo de vida de aplicativo.
 | Fila | planejamento, shuffle com seed, repeat e persistência |
 | Playback | resolução de fonte, manifesto e ticket opaco |
 | Decoding | FLAC/AAC para PCM, usado apenas por adapters desktop |
-| Contrato | tipos públicos em `talune-protocol` e superfície FFI |
+| Contrato | tipos públicos em `talune-protocol` e despacho de domínio |
 
-Fora do escopo: WASAPI, CoreAudio, ALSA, Media3, AVPlayer, WinUI, SwiftUI,
-Compose, notificações, tray, media keys e empacotamento.
+Fora do escopo: WASAPI, CoreAudio, ALSA, Media3, AVPlayer, shell Tauri, UI,
+notificações, tray, media keys e empacotamento.
 
 ## Crates
 
@@ -27,12 +27,16 @@ Compose, notificações, tray, media keys e empacotamento.
 crates/talune-api        OAuth, v1/v2, manifests, sessão desktop
 crates/talune-library    SQLite: favoritos, downloads, labels, histórico, fila
 crates/talune-playback   download, cache, decode, fila e controller
+crates/talune-player     player compartilhado: fila, preload, gapless e recuperação
+crates/talune-engine-pipe     transporte do engine: pipe, framing, sessão e supervisor
+crates/talune-engine-dispatch despacho de domínio portátil (planejado; ADR 0004 da raiz)
 crates/talune-cli        binário talune, cliente de desenvolvimento
 ```
 
-O engine Windows (`taluned-win`, `win.rs`, `player.rs`) vive em
-`talune-windows/engine`. O CoreAudio vive em `talune-apple/native`. O core
-mantém apenas decode portátil, catálogo, biblioteca, fila e cache.
+O sidecar WASAPI, o servidor do named pipe e o DPAPI vivem em
+`talune-audio/windows`. O CoreAudio vive em `talune-audio/apple`. O core mantém
+apenas decode portátil, catálogo, biblioteca, fila, cache, transporte e
+despacho de domínio.
 
 ## Comandos
 
@@ -58,7 +62,9 @@ cargo build --release -p talune-cli
 - Core não grava token em arquivo: recebe um `SecretStore` da plataforma.
 - Core não devolve URL assinada para a UI. Devolve ticket opaco ao adapter.
 - Nenhum crate do workspace depende de crate de UI.
-- Nenhum cliente importa tipo interno do core; só o contrato.
+- O WebView do cliente não importa tipo interno do core; fala por comando Tauri.
+- O composition root em Rust injeta o dispatch do core; não mapeia método de
+  domínio.
 
 ## Repositórios
 
@@ -66,10 +72,12 @@ cargo build --release -p talune-cli
 | --- | --- |
 | `talune-protocol` | contrato versionado, schema e fixtures |
 | `talune-core` | este repo |
-| `talune-windows` | engine WASAPI + app WinUI 3 |
-| `talune-apple` | apps macOS e iOS |
-| `talune-android` | apps Android e Android TV |
+| `talune-audio` | áudio nativo: sidecar WASAPI, pipe, DPAPI e CoreAudio |
 | `talune-design` | tokens, tipografia e assets |
+| `talune-client` | cliente Svelte 5 + Tauri 2: shell, UI e composition root |
+
+`talune-windows`, `talune-apple` e `talune-android` estão arquivados e servem de
+referência de comportamento.
 
 A raiz `Velora Audio/` é um repo meta; só versiona configuração e skills.
 `workspace/bootstrap.ps1` clona os irmãos nos

@@ -4,19 +4,21 @@
 
 ## 1. Visão
 
-Talune é um cliente TIDAL third-party, desktop-first, com áudio bit-perfect e
-UI nativa por plataforma. O produto é dividido em repositórios independentes
-ligados por um contrato versionado.
+Talune é um cliente TIDAL third-party, com áudio bit-perfect e um cliente
+Svelte 5 + Tauri 2 para os cinco alvos. O produto é dividido em repositórios
+independentes ligados por um contrato versionado.
 
 ```
 Velora Audio/               repo meta: config e skills
   talune-protocol/          contrato, schema, fixtures
-  talune-core/              núcleo Rust portátil
+  talune-core/              núcleo Rust portátil e transporte
+  talune-audio/             áudio nativo: sidecar WASAPI, cofre e CoreAudio
   talune-design/            tokens e assets
-  talune-windows/           engine WASAPI + app WinUI 3
-  talune-apple/             apps macOS e iOS
-  talune-android/           apps Android e Android TV
+  talune-client/            shell Tauri, UI Svelte e composition root
 ```
+
+`talune-windows`, `talune-apple` e `talune-android` estão arquivados e servem
+de referência de comportamento.
 
 ## 2. Fronteira do core
 
@@ -33,12 +35,16 @@ O core entrega:
 - decoding portátil para PCM;
 - player compartilhado (`talune-player`): fila, preload, gapless e recuperação
   de device, sobre os traits `Output` e `OutputFactory`;
-- superfície FFI para Apple e Android.
+- transporte do engine (`talune-engine-pipe`): pipe, framing, sessão,
+  reconexão e supervisão do sidecar;
+- despacho de domínio (`talune-engine-dispatch`, planejado): método do wire
+  para API do core, parâmetro, erro e snapshot;
+- normalização de dados do engine, incluindo `trackResult` e `lyricsResult`.
 
 O core não entrega:
 
-- saída WASAPI, CoreAudio, ALSA ou Media3 (as plataformas implementam
-  `Output` e `OutputFactory`);
+- saída WASAPI, CoreAudio, ALSA ou Media3 (`talune-audio` e o plugin do cliente
+  implementam `Output` e `OutputFactory`);
 - janela, tray, media keys ou notificação;
 - empacotamento, assinatura ou atualização;
 - URL assinada para a UI.
@@ -47,17 +53,17 @@ O core não entrega:
 
 | Plataforma | Transporte | Quem toca |
 | --- | --- | --- |
-| Windows | named pipe + JSON Lines, engine no repo Windows | engine WASAPI (implementa `Output`) |
-| Linux | Unix socket + JSON Lines, engine separado | engine de áudio da plataforma (não existe no workspace) |
-| macOS | UniFFI, core embutido | CoreAudio no adapter Apple (implementa `Output`) |
-| iOS | UniFFI, core embutido | AVPlayer |
-| Android/TV | UniFFI, core embutido | Media3 |
+| Windows | named pipe + JSON Lines; servidor em `talune-audio`, root em `talune-client` | sidecar WASAPI (`talune-audio`) |
+| Linux | Unix socket + JSON Lines, sem engine no workspace | nenhum |
+| macOS | core no processo do cliente Tauri; CoreAudio por `talune-audio` | `talune-audio/apple` |
+| iOS | core no processo do plugin Tauri | `AVAudioSession`/`AVPlayer` no cliente |
+| Android/TV | core no processo do plugin Tauri | Media3 no cliente |
 
 O contrato é o mesmo: `talune-protocol`. O transporte muda; a semântica não.
-A decisão está na [ADR 0016](../adr/0016-transport-per-platform.md): contrato
-único, core único e transporte por plataforma. IPC serve desktop com engine
-separado; FFI serve mobile e macOS com o core no processo do app. A conformidade
-entre os dois é provada pelos mesmos fixtures, não por compartilhar tipo de wire.
+O [ADR 0016](../adr/0016-transport-per-platform.md) fixou contrato único e
+transporte por plataforma. O ADR 0004 da raiz emenda o mobile: in-process atrás
+do plugin Tauri, sem UniFFI. O despacho de domínio é portátil e não vê socket,
+pipe ou sessão.
 
 ## 4. Contrato
 
@@ -80,42 +86,45 @@ Regras de evolução:
 ## 5. Dependências
 
 ```
-talune-design ──► apps
-talune-protocol ──► core ──► apps
+talune-protocol ──► talune-core ──► talune-client
+talune-audio    ──► talune-client
+talune-design   ──► talune-client
 ```
 
-- Core depende de protocol, nunca de app.
+- Core depende de protocol, nunca de cliente.
 - Core depende de protocol por path (`../talune-protocol`).
-- App depende de protocol e de artefato do core, nunca de crate interna.
+- `talune-audio` não depende de protocol nem de core; o adapter entre a porta
+  de áudio e o contrato mora no consumidor.
+- O composition root do cliente depende de protocol, core e áudio. O WebView
+  não importa tipo interno do core.
 - Design não depende de código.
-- Nenhum app depende de outro app.
+- Nenhum cliente depende de outro cliente.
 
 ## 6. Atualização
 
-Core publica por tag:
+Core e áudio publicam por tag:
 
-- biblioteca e binários por plataforma;
-- bindings Swift e Kotlin;
-- `core.json` com versão, protocolo, capabilities e checksums.
+- crates do core e artefatos de áudio por plataforma;
+- `talune-client` pina a tag do protocolo, a do core e a do áudio.
 
-App pina tag e hash. GitHub Actions e GitHub Releases são a única
-infraestrutura. Não existe servidor próprio.
+GitHub Actions e GitHub Releases são a única infraestrutura. Não existe
+servidor próprio.
 
-Windows pode atualizar o engine sem trocar a UI porque a fronteira é processo.
-Mobile atualiza core junto com o app, por regra de loja.
+Windows pode atualizar o root sem trocar a UI porque a fronteira é processo.
+Mobile atualiza core, áudio e app juntos, por regra de loja.
 
 ## 7. Estado da migração
 
 Windows e CoreAudio já saíram do core:
 
-- engine, WASAPI, controller e named pipe em `talune-windows/engine`;
-- CoreAudio em `talune-apple/native`;
+- sidecar WASAPI, servidor do named pipe e DPAPI em `talune-audio/windows`;
+- CoreAudio em `talune-audio/apple/apple-audio`;
+- transporte do engine em `crates/talune-engine-pipe`;
 - core mantém decode, player compartilhado, cache, catálogo, biblioteca e auth.
 
-Pendente: validar CoreAudio em macOS real e implementar `talune-ffi` conforme
-`docs/specs/2026-11-01-ffi-runtime-auth.md`. O transporte Unix de Linux é IPC,
-não o caminho de macOS; macOS, iOS e Android usam FFI in-process
-([ADR 0016](../adr/0016-transport-per-platform.md)).
+Pendente: implementar `talune-engine-dispatch` e o composition root do
+`talune-client`, extrair os adaptadores portáteis do engine arquivado e validar
+`StreamMode::Streaming` no WASAPI exclusive. Linux tem só contrato IPC.
 
 ## 8. CI
 
@@ -128,4 +137,5 @@ Core e protocol:
 O CI do core faz checkout de `talune-protocol` ao lado do core, com o segredo
 `TALUNE_REPOS_TOKEN` (leitura no repo privado do protocolo).
 
-Apps entram com build na primeira fatia de código.
+O cliente entra com build na primeira fatia de código: `npm run check`,
+`vitest` e o workspace Rust do `src-tauri`.
