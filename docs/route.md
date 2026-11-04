@@ -1,6 +1,6 @@
 # Rota do Talune Core
 
-Atualizado em 2026-11-02. Este repositório inicia um histórico novo.
+Atualizado em 2026-11-03. Este repositório inicia um histórico novo.
 
 Leia este arquivo antes de qualquer tarefa. Se código e documento divergirem,
 o código vence: corrija o documento antes de continuar.
@@ -14,7 +14,8 @@ o código vence: corrija o documento antes de continuar.
 - Player compartilhado em `talune-player`, sobre traits de saída sem device.
 - Engine Windows, WASAPI, controller e daemon já vivem em `talune-windows`;
   CoreAudio vive em `talune-apple`.
-- Core consome `talune-protocol` por path.
+- Core consome `talune-protocol` por path, com a versão exigida declarada no
+  workspace.
 
 ## 2. Implementado
 
@@ -51,7 +52,7 @@ o código vence: corrija o documento antes de continuar.
 | DAC por ID, retry, polling, pausa libera | `engine/src/win.rs`, `player.rs` | feito |
 | `taluned-win` named pipe + JSON Lines | `talune-windows/engine` | feito |
 | Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; home de usuário usa `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`; engine/app pendentes ([spec](specs/2026-10-31-catalog-guest.md), [home personalizada](specs/2026-11-01-home-personalized.md)) |
-| Contrato de mensagens | `talune-protocol` | v1.11 no protocolo; core consome 0.9.0 |
+| Contrato de mensagens | `talune-protocol` | v1.12 no protocolo; core consome 0.10.0 |
 | Ponte FFI de auth/catálogo | `docs/specs/2026-11-01-ffi-runtime-auth.md` | spec escrita; `talune-ffi` não existe |
 
 ## 3. Não implementado

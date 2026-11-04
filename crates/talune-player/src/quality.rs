@@ -1,4 +1,4 @@
-use talune_protocol::payloads::AudioFormat;
+use talune_protocol::payloads::{AudioFormat, Quality};
 use talune_protocol::quality_tiers;
 
 pub fn tier(format: Option<&AudioFormat>, requested: &str) -> Option<&'static str> {
@@ -27,11 +27,11 @@ pub fn resolved_tier(
 }
 
 pub fn served_tier(served: &str) -> Option<&'static str> {
-    match served.trim().to_ascii_uppercase().as_str() {
-        "HI_RES_LOSSLESS" => Some(quality_tiers::HI_RES),
-        "LOSSLESS" => Some(quality_tiers::LOSSLESS),
-        "HIGH" | "LOW" => Some(quality_tiers::LOSSY),
-        _ => None,
+    match Quality::parse(served)? {
+        Quality::Low | Quality::High => Some(quality_tiers::LOSSY),
+        Quality::Lossless => Some(quality_tiers::LOSSLESS),
+        Quality::HiResLossless => Some(quality_tiers::HI_RES),
+        Quality::Unknown(_) => None,
     }
 }
 
@@ -134,6 +134,15 @@ mod tests {
             resolved_tier(Some("HI_RES_LOSSLESS"), Some(&cd), "HI_RES_LOSSLESS"),
             Some(quality_tiers::HI_RES)
         );
+    }
+
+    #[test]
+    fn served_tier_accepts_the_v1_12_hi_res_alias() {
+        assert_eq!(served_tier("HI_RES"), Some(quality_tiers::HI_RES));
+        assert_eq!(served_tier("hi_res_lossless"), Some(quality_tiers::HI_RES));
+        assert_eq!(served_tier("HIGH"), Some(quality_tiers::LOSSY));
+        assert_eq!(served_tier("LOSSLESS"), Some(quality_tiers::LOSSLESS));
+        assert_eq!(served_tier("FUTURE"), None);
     }
 
     #[test]
