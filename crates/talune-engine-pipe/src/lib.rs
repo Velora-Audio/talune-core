@@ -1,3 +1,4 @@
+pub mod client;
 pub mod connector;
 pub mod error;
 #[cfg(any(test, feature = "fake"))]
@@ -8,6 +9,10 @@ pub mod session;
 pub mod supervisor;
 pub mod wire;
 
+pub use client::{
+    channel, Client, ClientCommand, ClientEvent, ClientHandle, DegradeReason, RejectReason,
+    SessionMode, Sink, Timing,
+};
 pub use connector::Connector;
 pub use error::Error;
 #[cfg(windows)]
