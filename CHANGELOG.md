@@ -22,6 +22,11 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   saída quando o formato muda. Falha na recarga restaura o fluxo anterior e
   emite erro recuperável, sem parar a faixa. Contrato `quality.set` do
   protocolo v1.12. Spec em `docs/specs/2026-11-02-quality-set.md`.
+- Conformidade com o wire v1.12: `crates/talune-player/tests/payload.rs` lê os
+  fixtures `requests/quality.set.json`, `requests/quality.set.alias.json` e
+  `events/track.started.quality.json` do pacote e prova que o core aceita o
+  request, o alias `HI_RES` e o `track.started` com tier e rótulo. Spec em
+  [specs/2026-11-03-protocol-v1.12-alignment.md](docs/specs/2026-11-03-protocol-v1.12-alignment.md).
 - Origem da fila no player compartilhado: `PlayRequest` e `set_queue`
   carregam `source` (`QueueSource` do protocolo v1.11), guardado junto da
   fila e devolvido em `queue()`, `playback.state` e no snapshot `status`.
@@ -120,6 +125,13 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 - `talune-player`: `Resolver::open_buffered` (default `open`) permite ao player
   reabrir uma source que falhou no meio da faixa pelo caminho completo, uma
   vez, a partir da posição ouvida.
+- `talune-protocol` sobe para v1.12 (0.10.0): a dependência de workspace passa a
+  declarar `version = "0.10.0"` junto do path, então um protocolo 0.11 ou um
+  path divergente falha na resolução em vez de passar despercebido.
+- `talune-player`: `quality::served_tier` usa `Quality::parse` do protocolo em
+  vez de repetir os códigos aceitos, então `HI_RES` passa a valer como alias de
+  `HI_RES_LOSSLESS` também no tier servido. Sem mudança para `HIGH`, `LOW`,
+  `LOSSLESS` ou valor desconhecido.
 
 - `talune-protocol` sobe para v1.8 (0.6.0).
 - `talune-protocol` sobe para v1.9 (0.7.0): `search` ganha `scope`, `types`,

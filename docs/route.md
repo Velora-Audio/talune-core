@@ -51,7 +51,7 @@ o código vence: corrija o documento antes de continuar.
 | DAC por ID, retry, polling, pausa libera | `engine/src/win.rs`, `player.rs` | feito |
 | `taluned-win` named pipe + JSON Lines | `talune-windows/engine` | feito |
 | Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; home de usuário usa `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`; engine/app pendentes ([spec](specs/2026-10-31-catalog-guest.md), [home personalizada](specs/2026-11-01-home-personalized.md)) |
-| Contrato de mensagens | `talune-protocol` | v1.11 no protocolo; core consome 0.9.0 |
+| Contrato de mensagens | `talune-protocol` | v1.12 no protocolo; core consome 0.10.0 |
 | Ponte FFI de auth/catálogo | `docs/specs/2026-11-01-ffi-runtime-auth.md` | spec escrita; `talune-ffi` não existe |
 
 ## 3. Não implementado
