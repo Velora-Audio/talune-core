@@ -42,10 +42,13 @@ Windows: toolchain `stable-x86_64-pc-windows-gnu` + MinGW nesta máquina.
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-cargo build --release -p talune-cli
+cargo build --release
 ```
 
-Antes de finalizar, os três primeiros precisam estar verdes.
+Antes de finalizar, os quatro precisam estar verdes. O `cargo build --release`
+não é redundante: `clippy --all-targets` e `test` arrastam dev-dependencies, e a
+unificação de features pode esconder feature faltando no build real. No Windows
+GNU o build de release precisa de `dlltool` (binutils do MinGW) no `PATH`.
 
 ## 4. Invariantes
 

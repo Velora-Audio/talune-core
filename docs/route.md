@@ -117,6 +117,7 @@ $u=[Environment]::GetEnvironmentVariable('PATH','User'); $env:PATH="$u;$env:PATH
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo build --release
 cargo build --release -p talune-cli
 
 .\target\release\talune.exe status
