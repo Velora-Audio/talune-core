@@ -1646,6 +1646,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "talune-engine-dispatch"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "talune-player",
+ "talune-protocol",
+ "tokio",
+]
+
+[[package]]
 name = "talune-engine-pipe"
 version = "0.1.0"
 dependencies = [

@@ -171,7 +171,8 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
 - Contrato único. O transporte do engine fica em `talune-engine-pipe`: named
   pipe no Windows e core no processo, atrás do plugin Tauri, no mobile.
 - Despacho de domínio portátil decidido no ADR 0004 da raiz; o crate
-  `talune-engine-dispatch` ainda não existe.
+  `talune-engine-dispatch` cobre S0+S1 (`status`, `queue.get`, `snapshot`,
+  `capabilities()` vazio).
 
 - Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC em claro, decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em macOS em 2026-10-30: 16/44, 96/24 e 192/24,
@@ -197,8 +198,8 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   Sinks Android/Linux não existem.
 - **Cliente**: `talune-client` não existe no disco. O composition root, a UI
   Tauri e o áudio nativo de mobile estão pendentes.
-- **Despacho**: `talune-engine-dispatch` não existe; o mapeamento de método
-  ainda é referência no engine arquivado.
+- **Despacho**: `talune-engine-dispatch` cobre S0+S1; o mapeamento dos demais
+  métodos ainda é referência no engine arquivado.
 - **UI**: nenhuma tela.
 
 ## Pendências
@@ -216,8 +217,9 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   seed e origem devolvida na fila. Depende da persistência da fila. Contrato
   em `talune-protocol/docs/specs/2026-11-02-queue-shuffle-scope.md`; desenho
   em [specs/2026-11-02-queue-shuffle-scope.md](specs/2026-11-02-queue-shuffle-scope.md).
-- Criar `crates/talune-engine-dispatch` e implementar `status` e `snapshot`;
-  depois mover os adaptadores portáteis do engine arquivado, um método por vez.
+- Criar `crates/talune-engine-dispatch` e implementar `status` e `snapshot`
+  (feito S0+S1); depois mover os adaptadores portáteis do engine arquivado, um
+  método por vez.
 - Escrever o composition root do `talune-client` sobre o dispatch; no mobile,
   atrás do plugin nativo (Media3, `AVAudioSession`), sem UniFFI.
 - Integrar os adaptadores de catálogo do engine arquivado ao dispatch; a home

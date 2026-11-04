@@ -7,6 +7,15 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Added
+
+- `crates/talune-engine-dispatch` (S0+S1): despacho de domínio portátil com
+  `Dispatcher::new`, `dispatch` (`status`, `queue.get`), `snapshot()` e
+  `capabilities()` vazio. Porta `QueueState` sem shuffle (`reset`, `snapshot`).
+  Depende só de `talune-protocol` e `talune-player`; sem `talune-api`, sem
+  `cfg` de plataforma, sem socket nem processo. `ping` e `session.*`
+  respondem `unsupported_method`.
+
 ### Fixed
 
 - `talune-engine-pipe`: o supervisor mantém no máximo um processo do sidecar

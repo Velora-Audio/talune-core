@@ -1,0 +1,15 @@
+[package]
+name = "talune-engine-dispatch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Despacho de domínio portátil do engine Talune: método do wire para API do core"
+
+[dependencies]
+serde_json.workspace = true
+talune-player = { path = "../talune-player" }
+talune-protocol.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+tokio.workspace = true
