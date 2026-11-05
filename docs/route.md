@@ -7,7 +7,7 @@ o código vence: corrija o documento antes de continuar.
 
 ## 1. Fase atual
 
-- Core portátil compilando em Windows e Linux (CI).
+- Core portátil compilando em Windows, Linux e macOS (CI).
 - Cliente único em Svelte 5 + Tauri 2 para os cinco alvos. O `talune-client`
   ainda não existe no disco; nenhuma UI existe.
 - Transporte do engine em `talune-engine-pipe`, dentro do core, com sessão

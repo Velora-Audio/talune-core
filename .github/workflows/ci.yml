@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -43,3 +43,31 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: test
         run: cargo test
+      - name: build
+        run: cargo build --release
+
+  targets:
+    # aarch64-apple-darwin instalado via toolchain; x86_64-apple-darwin
+    # omitido de propósito: Intel Mac fora dos alvos, E0463 sem target não se
+    # repete porque o job instala o target antes do check.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: talune-core
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: talune-core
+      - uses: actions/checkout@v4
+        with:
+          repository: Velora-Audio/talune-protocol
+          path: talune-protocol
+          token: ${{ secrets.TALUNE_REPOS_TOKEN }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: talune-core
+      - name: aarch64-apple-darwin
+        run: cargo check --target aarch64-apple-darwin
