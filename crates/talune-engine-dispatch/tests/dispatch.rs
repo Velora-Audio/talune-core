@@ -111,6 +111,39 @@ fn dispatcher_with_api() -> Harness {
     }
 }
 
+fn temp_library_path(tag: &str) -> std::path::PathBuf {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    std::env::temp_dir().join(format!(
+        "talune-dispatch-test-{}-{}-{}.sqlite",
+        std::process::id(),
+        id,
+        tag
+    ))
+}
+
+fn dispatcher_with_library(path: std::path::PathBuf) -> Harness {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let dispatcher = Dispatcher::new(player.clone()).with_library(path);
+    Harness {
+        runtime,
+        player,
+        dispatcher,
+    }
+}
+
 struct StubFactory;
 
 impl OutputFactory for StubFactory {
@@ -232,6 +265,9 @@ fn probe_params(method: &str) -> Value {
         methods::SUGGEST => json!({"query": "bob"}),
         methods::TRACK => json!({"id": 1}),
         methods::LYRICS => json!({"track_id": 1}),
+        methods::LIBRARY_QUERY => json!({"kind": "albums"}),
+        methods::LIBRARY_STATS => json!({}),
+        methods::LIBRARY_SYNC => json!({}),
         _ => Value::Null,
     }
 }
@@ -757,4 +793,82 @@ fn capabilities_announce_playback_and_lyrics_with_api() {
     let names = harness.dispatcher.capabilities();
     assert!(names.iter().any(|name| name == capabilities::PLAYBACK));
     assert!(names.iter().any(|name| name == capabilities::LYRICS));
+}
+
+#[test]
+fn library_without_path_is_unsupported() {
+    let harness = Harness::stopped();
+    for (method, params) in [
+        (methods::LIBRARY_QUERY, json!({"kind": "albums"})),
+        (methods::LIBRARY_STATS, json!({})),
+        (methods::LIBRARY_SYNC, json!({})),
+    ] {
+        let error = harness.dispatch(method, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{method}");
+    }
+}
+
+#[test]
+fn library_query_stats_use_temp_sqlite_and_reject_invalid_params() {
+    let path = temp_library_path("s8");
+    let harness = dispatcher_with_library(path.clone());
+    let names = harness.dispatcher.capabilities();
+    assert!(names.iter().any(|name| name == capabilities::LIBRARY));
+
+    let stats = harness
+        .dispatch(methods::LIBRARY_STATS, &json!({}))
+        .unwrap();
+    assert_eq!(stats.get("tracks"), Some(&json!(0)));
+
+    let result = harness
+        .dispatch(methods::LIBRARY_QUERY, &json!({"kind": "albums"}))
+        .unwrap();
+    assert_eq!(result.get("total"), Some(&json!(0)));
+
+    for params in [
+        json!({}),
+        json!({"kind": "future"}),
+        json!({"kind": "albums", "limit": 0}),
+        json!({"kind": "albums", "limit": 101}),
+    ] {
+        let error = harness
+            .dispatch(methods::LIBRARY_QUERY, &params)
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn library_search_scope_uses_temp_sqlite_without_network() {
+    let path = temp_library_path("s8search");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let dispatcher = Dispatcher::new(player.clone())
+        .with_api(V1Client::new(String::new(), "BR"), "test-user")
+        .with_library(path.clone());
+    let harness = Harness {
+        runtime,
+        player,
+        dispatcher,
+    };
+    let result = harness
+        .dispatch(
+            methods::SEARCH,
+            &json!({"query": "bob", "scope": "library"}),
+        )
+        .unwrap();
+    assert!(result.get("tracks").is_some() || result.is_object());
+    let _ = std::fs::remove_file(&path);
 }

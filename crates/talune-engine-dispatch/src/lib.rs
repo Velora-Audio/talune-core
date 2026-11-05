@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
@@ -14,6 +15,7 @@ use talune_protocol::{
 pub use talune_protocol::ProtocolError;
 
 mod catalog;
+mod library;
 mod queue;
 mod search;
 use catalog::CatalogApi;
@@ -30,6 +32,7 @@ pub struct Dispatcher {
     catalog: Option<Catalog>,
     api_client: Option<V1Client>,
     api_user: Option<String>,
+    library_path: Option<PathBuf>,
 }
 
 impl Dispatcher {
@@ -40,6 +43,7 @@ impl Dispatcher {
             catalog: None,
             api_client: None,
             api_user: None,
+            library_path: None,
         }
     }
 
@@ -54,6 +58,11 @@ impl Dispatcher {
         self
     }
 
+    pub fn with_library(mut self, path: PathBuf) -> Self {
+        self.library_path = Some(path);
+        self
+    }
+
     pub fn capabilities(&self) -> Vec<String> {
         let mut names = Vec::new();
         if let Some(catalog) = self.catalog.as_ref() {
@@ -64,6 +73,9 @@ impl Dispatcher {
         if self.api_client.is_some() {
             names.push(capabilities::PLAYBACK.to_owned());
             names.push(capabilities::LYRICS.to_owned());
+        }
+        if self.library_path.is_some() {
+            names.push(capabilities::LIBRARY.to_owned());
         }
         names
     }
@@ -197,12 +209,14 @@ impl Dispatcher {
                     .as_ref()
                     .ok_or_else(|| unsupported(method))?;
                 let req = search::request(params)?;
-                if req.scope == talune_protocol::search_scopes::LIBRARY {
+                if req.scope == talune_protocol::search_scopes::LIBRARY
+                    && self.library_path.is_none()
+                {
                     return Err(unsupported(method));
                 }
                 let live = search::Live {
                     client,
-                    library_path: None,
+                    library_path: self.library_path.as_deref(),
                 };
                 let results = search::dispatch(&live, params).await?;
                 serde_json::to_value(results)
@@ -236,6 +250,38 @@ impl Dispatcher {
                     .ok_or_else(|| unsupported(method))?;
                 let id = search::lyrics_id(params)?;
                 Ok(client.lyrics(id).await.map_err(internal_retryable)?)
+            }
+            methods::LIBRARY_QUERY => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                let api = library::FileLibrary::new(path.to_path_buf());
+                let result = library::dispatch(&api, params).await?;
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "biblioteca inválida"))
+            }
+            methods::LIBRARY_STATS => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                library::stats_of(path)
+            }
+            methods::LIBRARY_SYNC => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                let user = self
+                    .api_user
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                library::sync_with(path, client, user).await
             }
             other => Err(ProtocolError::new(
                 error_codes::UNSUPPORTED_METHOD,
