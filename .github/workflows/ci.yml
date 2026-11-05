@@ -50,7 +50,9 @@ jobs:
     # aarch64-apple-darwin instalado via toolchain; x86_64-apple-darwin
     # omitido de propósito: Intel Mac fora dos alvos, E0463 sem target não se
     # repete porque o job instala o target antes do check.
-    runs-on: ubuntu-latest
+    # Roda em macos-latest: ring tem C que exige clang Apple; em ubuntu o
+    # check falha com "cc: unrecognized '-arch'" (run 42010454988).
+    runs-on: macos-latest
     defaults:
       run:
         working-directory: talune-core
