@@ -2,12 +2,91 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use talune_api::{Auth, Catalog, Config};
 use talune_engine_dispatch::Dispatcher;
 use talune_player::{
     AudioFormat, LoadFuture, Output, OutputError, OutputFactory, OutputMode, Player, Resolver,
 };
-use talune_protocol::{error_codes, methods, payloads::DeviceInfo, payloads::QueueSnapshot};
+use talune_protocol::{
+    capabilities, error_codes, methods, payloads::DeviceInfo, payloads::QueueSnapshot,
+};
 use tokio::runtime::Runtime;
+
+struct MemoryStore {
+    values: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+impl MemoryStore {
+    fn new() -> Self {
+        Self {
+            values: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+}
+
+impl talune_api::SecretStore for MemoryStore {
+    fn load(&self, account: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .values
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(account)
+            .cloned())
+    }
+
+    fn save(&self, account: &str, value: &str) -> anyhow::Result<()> {
+        self.values
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(account.to_string(), value.to_string());
+        Ok(())
+    }
+
+    fn clear(&self, account: &str) -> anyhow::Result<()> {
+        self.values
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(account);
+        Ok(())
+    }
+}
+
+fn test_config(secret: Option<String>) -> Config {
+    Config {
+        client_id: "test-client".to_string(),
+        client_secret: secret,
+        redirect_uri: "https://localhost/callback".to_string(),
+        scopes: "r_usr".to_string(),
+        country: "BR".to_string(),
+        client_unique_key: None,
+    }
+}
+
+fn dispatcher_with_catalog(secret: Option<String>) -> Harness {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let auth = Auth::new(
+        test_config(secret),
+        Arc::new(MemoryStore::new()) as Arc<dyn talune_api::SecretStore>,
+    );
+    let dispatcher = Dispatcher::new(player.clone()).with_catalog(Catalog::new(auth));
+    Harness {
+        runtime,
+        player,
+        dispatcher,
+    }
+}
 
 struct StubFactory;
 
@@ -120,6 +199,12 @@ fn probe_params(method: &str) -> Value {
         methods::PLAY => json!({"tracks": [1]}),
         methods::QUEUE_SET => json!({"tracks": [1], "index": 0}),
         methods::QUEUE_SHUFFLE => json!({"seed": 3}),
+        methods::QUALITY_SET => json!({"quality": "LOSSLESS"}),
+        methods::CATALOG_HOME => json!({}),
+        methods::CATALOG_ARTIST => json!({"id": "1"}),
+        methods::CATALOG_ALBUM => json!({"id": "2"}),
+        methods::CATALOG_PLAYLIST => json!({"id": "p-1"}),
+        methods::CATALOG_MORE => json!({"cursor": "cur-1"}),
         _ => Value::Null,
     }
 }
@@ -198,6 +283,7 @@ fn every_wire_method_is_classified() {
             methods::DEVICE_SELECT,
             methods::EXCLUSIVE_SET,
             methods::VOLUME_SET,
+            methods::QUALITY_SET,
         ]
     );
 }
@@ -514,4 +600,61 @@ fn devices_list_maps_other_without_retry() {
         .unwrap_err();
     assert_eq!(error.code, error_codes::PLAYBACK_FAILED);
     assert!(!error.retryable);
+}
+
+#[test]
+fn quality_set_accepts_known_tiers_and_rejects_unknown() {
+    let harness = Harness::stopped();
+    for quality in ["LOW", "HIGH", "LOSSLESS", "HI_RES_LOSSLESS", "HI_RES"] {
+        assert_eq!(
+            harness
+                .dispatch(methods::QUALITY_SET, &json!({"quality": quality}))
+                .unwrap(),
+            json!({}),
+            "tier {quality}"
+        );
+    }
+    for params in [
+        Value::Null,
+        json!({}),
+        json!({"quality": "MEGA_LOSSLESS"}),
+        json!({"quality": 5}),
+    ] {
+        let error = harness.dispatch(methods::QUALITY_SET, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+}
+
+#[test]
+fn catalog_without_family_is_unsupported() {
+    let harness = Harness::stopped();
+    for (method, params) in [
+        (methods::CATALOG_HOME, json!({})),
+        (methods::CATALOG_ARTIST, json!({"id": "1"})),
+        (methods::CATALOG_ALBUM, json!({"id": "2"})),
+        (methods::CATALOG_PLAYLIST, json!({"id": "p-1"})),
+        (methods::CATALOG_MORE, json!({"cursor": "cur-1"})),
+    ] {
+        let error = harness.dispatch(method, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{method}");
+    }
+}
+
+#[test]
+fn capabilities_announce_catalog_and_conditional_guest() {
+    let guest = dispatcher_with_catalog(Some("segredo".to_string()));
+    let names = guest.dispatcher.capabilities();
+    assert!(names.iter().any(|name| name == capabilities::CATALOG));
+    assert!(names
+        .iter()
+        .any(|name| name == capabilities::CATALOG_BROWSE));
+    assert!(names.iter().any(|name| name == capabilities::CATALOG_GUEST));
+
+    let public = dispatcher_with_catalog(None);
+    let names = public.dispatcher.capabilities();
+    assert!(names.iter().any(|name| name == capabilities::CATALOG));
+    assert!(names
+        .iter()
+        .any(|name| name == capabilities::CATALOG_BROWSE));
+    assert!(!names.iter().any(|name| name == capabilities::CATALOG_GUEST));
 }

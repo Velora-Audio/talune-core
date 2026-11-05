@@ -1,18 +1,21 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
+use talune_api::{parse_quality, Catalog};
 use talune_player::{OutputError, PlayRequest, Player};
 use talune_protocol::{
     error_codes, methods,
     payloads::{
-        DeviceSelectParams, ExclusiveSetParams, PlayParams, QueueSetParams, SeekParams,
-        VolumeSetParams,
+        DeviceSelectParams, ExclusiveSetParams, PlayParams, QualitySetParams, QueueSetParams,
+        SeekParams, VolumeSetParams,
     },
 };
 
 pub use talune_protocol::ProtocolError;
 
+mod catalog;
 mod queue;
+use catalog::CatalogApi;
 use queue::QueueState;
 
 pub struct Snapshot {
@@ -23,6 +26,7 @@ pub struct Snapshot {
 pub struct Dispatcher {
     player: Arc<Player>,
     queue: Mutex<QueueState>,
+    catalog: Option<Catalog>,
 }
 
 impl Dispatcher {
@@ -30,11 +34,23 @@ impl Dispatcher {
         Self {
             player,
             queue: Mutex::new(QueueState::default()),
+            catalog: None,
         }
     }
 
+    pub fn with_catalog(mut self, catalog: Catalog) -> Self {
+        self.catalog = Some(catalog);
+        self
+    }
+
     pub fn capabilities(&self) -> Vec<String> {
-        Vec::new()
+        let mut names = Vec::new();
+        if let Some(catalog) = self.catalog.as_ref() {
+            names.extend(catalog::advertised(
+                <Catalog as CatalogApi>::guest_available(catalog),
+            ));
+        }
+        names
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -142,6 +158,24 @@ impl Dispatcher {
                 serde_json::to_value(devices)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "devices inválidos"))
             }
+            methods::QUALITY_SET => {
+                let parsed: QualitySetParams = serde_json::from_value(params.clone())
+                    .map_err(|_| invalid("quality ausente"))?;
+                let quality =
+                    parse_quality(&parsed.quality).ok_or_else(|| invalid("quality inválida"))?;
+                self.player.set_quality(quality.to_string());
+                Ok(json!({}))
+            }
+            methods::CATALOG_HOME
+            | methods::CATALOG_ARTIST
+            | methods::CATALOG_ALBUM
+            | methods::CATALOG_PLAYLIST
+            | methods::CATALOG_MORE => {
+                let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
+                let page = catalog::dispatch(api, method, params).await?;
+                serde_json::to_value(page)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "catalog inválido"))
+            }
             other => Err(ProtocolError::new(
                 error_codes::UNSUPPORTED_METHOD,
                 format!("método não suportado: {other}"),
@@ -163,6 +197,13 @@ impl Dispatcher {
 
 fn invalid(message: impl Into<String>) -> ProtocolError {
     ProtocolError::new(error_codes::INVALID_REQUEST, message)
+}
+
+fn unsupported(method: &str) -> ProtocolError {
+    ProtocolError::new(
+        error_codes::UNSUPPORTED_METHOD,
+        format!("método não suportado: {method}"),
+    )
 }
 
 fn output_error(error: OutputError) -> ProtocolError {
