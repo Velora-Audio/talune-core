@@ -176,8 +176,9 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
 - Contrato único. O transporte do engine fica em `talune-engine-pipe`: named
   pipe no Windows e core no processo, atrás do plugin Tauri, no mobile.
 - Despacho de domínio portátil decidido no ADR 0004 da raiz; o crate
-  `talune-engine-dispatch` cobre S0+S1 (`status`, `queue.get`, `snapshot`,
-  `capabilities()` vazio).
+  `talune-engine-dispatch` cobre S0–S9 (`status`, `queue.get`, transporte,
+  shuffle, devices, catálogo, busca, biblioteca, auth), `snapshot()` e
+  exaustividade (`unsupported_method` só fora do escopo).
 
 - Playback ponta a ponta em macOS validado em 2026-10-29: sessão do desktop, BTS FLAC em claro, decode e saída CoreAudio (shared, 44.1 kHz/16).
 - Streaming DASH validado em macOS em 2026-10-30: 16/44, 96/24 e 192/24,
@@ -201,30 +202,32 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
 - **Plataforma**: CoreAudio validado em macOS (código em `talune-audio/apple`);
   WASAPI shared validado com `StreamMode::Streaming`, exclusive ainda pendente.
   Sinks Android/Linux não existem.
-- **Cliente**: `talune-client` não existe no disco. O composition root, a UI
-  Tauri e o áudio nativo de mobile estão pendentes.
-- **Despacho**: `talune-engine-dispatch` cobre S0+S1; o mapeamento dos demais
-  métodos ainda é referência no engine arquivado.
+- **Cliente**: `talune-client` existe no disco com shell Tauri, composition
+  root `engine/taluned-win` (com Player real) e comandos sobre o pipe. A UI
+  Svelte segue com 7 rotas placeholder.
+- **Despacho**: `talune-engine-dispatch` cobre S0–S9 com teste exaustivo;
+  `queue.unshuffle` tem arm. Ressalva: `set_queue` mesmo com fila vazia —
+  decisão do dono pendente.
 - **UI**: nenhuma tela.
 
 ## Pendências
 
-- Ligar o servidor de sessão de `talune-audio` à porta `DomainHandler` e ao
-  snapshot do dispatch (ADR 0004 da raiz). O contrato de sessão em si já está
-  implementado no sidecar.
+- Porta `DomainHandler` ligada: o root do `talune-client` implementa o handler
+  sobre o dispatch (feito); `NullHandler` mantém o comportamento antigo quando
+  o root não pluga handler.
 - Migrar o root do Windows do `driver.rs`/`mod.rs` para o `ClientEvent` do
-  `talune-engine-pipe`; o despacho de domínio vai para
-  `crates/talune-engine-dispatch` e o root fino para o `talune-client`
-  (ADR 0004 da raiz).
+  `talune-engine-pipe` segue pendente (Q3 do plano de dispatch); o despacho de
+  domínio vive em `crates/talune-engine-dispatch` e o root fino no
+  `talune-client` (ADR 0004 da raiz) — ambos existem.
 
 - Planejado (sem implementação): sorteio por escopo no core (faixas,
   favoritos, álbuns, artistas e playlists), com escolha determinística por
   seed e origem devolvida na fila. Depende da persistência da fila. Contrato
   em `talune-protocol/docs/specs/2026-11-02-queue-shuffle-scope.md`; desenho
   em [specs/2026-11-02-queue-shuffle-scope.md](specs/2026-11-02-queue-shuffle-scope.md).
-- Criar `crates/talune-engine-dispatch` e implementar `status` e `snapshot`
-  (feito S0+S1); depois mover os adaptadores portáteis do engine arquivado, um
-  método por vez.
+- `crates/talune-engine-dispatch` cobre S0–S9 com teste de exaustividade;
+  `queue.unshuffle` tem arm. Ressalva: `set_queue` mesmo com fila vazia —
+  decisão do dono pendente.
 - Escrever o composition root do `talune-client` sobre o dispatch; no mobile,
   atrás do plugin nativo (Media3, `AVAudioSession`), sem UniFFI.
 - Integrar os adaptadores de catálogo do engine arquivado ao dispatch; a home

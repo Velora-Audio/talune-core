@@ -21,6 +21,17 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `crates/talune-engine-dispatch` (S2–S9): `pause`, `resume`, `stop`, `seek`,
+  `next`, `previous`, `volume.set`, `exclusive.set`, `device.select`, `play`,
+  `queue.set`, `queue.shuffle`, `queue.unshuffle`, `devices.list`, catálogo
+  (`home`, `artist`, `album`, `playlist`, `more`), `quality.set`, `search`,
+  `suggest`, `track`, `lyrics`, `library.query`, `library.stats`,
+  `library.sync`, `auth.status`, `auth.login`, `auth.complete`,
+  `auth.logout`. Exaustividade: 33 métodos, zero `unsupported_method` fora do
+  escopo (`ping`, `queue.unshuffle` — incluído — excluídos `cache.*`,
+  `settings.*`, `session.*`). `shuffle_tracks` migrado para
+  `talune-player::shuffle` (reexportado pelo playback); grafo do dispatch sem
+  `talune-playback`.
 - `crates/talune-engine-dispatch` (S0+S1): despacho de domínio portátil com
   `Dispatcher::new`, `dispatch` (`status`, `queue.get`), `snapshot()` e
   `capabilities()` vazio. Porta `QueueState` sem shuffle (`reset`, `snapshot`).
