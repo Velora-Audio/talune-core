@@ -1,6 +1,6 @@
 # Auth spec
 
-Última atualização: 2026-10-31. Código: `crates/talune-api/src/auth.rs`,
+Última atualização: 2026-11-04. Código: `crates/talune-api/src/auth.rs`,
 `config.rs`, `store.rs`, `secret.rs`, `desktop_session.rs`. Decisão de política:
 [ADR 0011](../adr/0011-community-auth-policy.md).
 
@@ -73,9 +73,11 @@ O device flow é dividido em iniciar e concluir (spec
 `2026-10-31-auth-device-login-split.md`, ADR 0015):
 
 - `Auth::start_device_login` faz `POST device_authorization` com `client_id` e
-  `scope` da `Config` (Basic quando há `client_secret`), valida a resposta e
-  devolve `DeviceLogin` com o `LoginChallenge` (`login_id` opaco, `flow:
-  device`, `user_code`, `verification_uri`, `verification_uri_complete`,
+  `scope` da `Config` (Basic quando há `client_secret`), valida a resposta
+  (`verification_uri` e `verification_uri_complete` precisam ser URL absoluta
+  `https` com host; caso contrário `Internal` sem polling) e devolve
+  `DeviceLogin` com o `LoginChallenge` (`login_id` opaco, `flow: device`,
+  `user_code`, `verification_uri`, `verification_uri_complete`,
   `expires_in`, `interval`). Não imprime, não abre navegador, não faz polling.
 - `DeviceLogin::complete` faz o polling no token endpoint com
   `grant_type=urn:ietf:params:oauth:grant-type:device_code`, cancelável por
@@ -109,6 +111,15 @@ login de playback no cliente Windows e no CLI. O protocolo v1.7 separa
 `client_id`/Basic e `client_unique_key` quando configurado. Preserva o refresh
 antigo quando a resposta não traz um novo. Só existe para tokens do fluxo PKCE;
 o token legado do desktop não tem refresh.
+
+Sessões irrecuperáveis derrubam a sessão (`lose_session`: limpa o cofre, zera
+a sessão em memória e dispara o gancho de perda, virando `LoggedOut` no
+`LoginManager`):
+
+- refresh sem refresh token;
+- sessão de outro `client_id` (diferente da `Config`), que falha fechado: sem
+  POST nem uso do token, mesmo se não expirado;
+- `valid_tokens` com token expirado e sem refresh.
 
 O refresh é single-flight por instância de `Auth`: chamadas concorrentes de
 clones compartilham um `tokio::sync::Mutex`, e a segunda chamada reutiliza a
@@ -175,7 +186,10 @@ Regras:
   exceção explícita e isolada, removida quando o modo legado sair.
 - `valid_tokens()`: sessão em memória válida → usa; senão lê o cofre, renova se
   houver refresh, devolve erro claro se expirou sem refresh; sem tokens →
-  erro. Nunca cai em client credentials.
+  erro. Tokens com `client_id` diferente da `Config` falham fechado: sem
+  chamada de rede e com a sessão derrubada (`lose_session`). Token expirado
+  sem refresh derruba a sessão em vez de zumbi no gerenciador. Nunca cai em
+  client credentials.
 - `logout` revoga no servidor quando há access, limpa o cofre e descarta a
   sessão em memória.
 - Refresh token e access token nunca vão para logs.
@@ -244,6 +258,7 @@ documentado, logado ou usado como segredo.
 | `login expirou` | callback não chegou em 300 s | rodar de novo |
 | `state inválido` | mismatch de state | abortar |
 | `token expirado; faça login novamente` | token sem refresh | `login` ou `sync-token` |
+| `sessão de outro client; faça login` | cofre guarda token de `client_id` diferente | refazer login com o client da `Config` |
 | `cofre de tokens corrompido` | JSON inválido e sem legado | refazer login |
 | `IndexedDB ... não encontrado` | desktop não instalado/logado | logar no desktop oficial |
 
@@ -294,6 +309,15 @@ documentado, logado ou usado como segredo.
 - `TokenSource` renovando token rejeitado que ainda não expirou;
 - logout com revogação e limpeza;
 - token expirado sem refresh;
+- sessão sem refresh derrubada ao expirar, com o cofre limpo e o gancho de
+  perda disparado;
+- refresh sem refresh token derruba a sessão;
+- sessão de outro client falha fechado, com rede zero, tanto não expirada
+  quanto expirada, no `valid_tokens` e no `refresh`;
+- `LoginManager` cai para `LoggedOut` quando a sessão fica irrecuperável
+  sem refresh;
+- desafio de device com `verification_uri`/`verification_uri_complete` fora de
+  `https` absoluto falha em `start`, sem polling e sem gravar;
 - migração de `tokens.json`, cofre corrompido com e sem legado;
 - remoção do legado em save/clear;
 - loopback válido e inválido.

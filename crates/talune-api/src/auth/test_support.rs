@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-pub(super) const DEVICE_BODY: &str = r#"{"deviceCode":"fixture-device-code","userCode":"ABCDE","verificationUri":"link.example/ABCDE","verificationUriComplete":"https://link.example/ABCDE","expiresIn":300,"interval":0}"#;
+pub(super) const DEVICE_BODY: &str = r#"{"deviceCode":"fixture-device-code","userCode":"ABCDE","verificationUri":"https://link.example/ABCDE","verificationUriComplete":"https://link.example/ABCDE?flow=device","expiresIn":300,"interval":0}"#;
 pub(super) const TOKEN_BODY: &str = r#"{"access_token":"fixture-access","refresh_token":"fixture-refresh","expires_in":14400,"token_type":"Bearer","scope":"r_usr"}"#;
 pub(super) const PENDING_BODY: &str = r#"{"status":400,"error":"authorization_pending"}"#;
 pub(super) const SLOW_DOWN_BODY: &str = r#"{"status":400,"error":"slow_down"}"#;

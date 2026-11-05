@@ -42,7 +42,11 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   `logout()` é idempotente, cancela o pendente e limpa o cofre injetado;
   eventos `Pending`/`LoggedIn`/`LoggedOut`/`Failed` saem uma vez por transição;
   `Auth` opera sem sessão e refresh rejeitado (`invalid_grant`) derruba a sessão
-  via gancho síncrono; `Auth::login_device` segue como invólucro para o CLI
+  via gancho síncrono; sessão irrecuperável sem refresh token e sessão de outro
+  `client_id` também derrubam a sessão (falha fechada, sem rede);
+  `Auth::start_device_login` valida `verification_uri`/
+  `verification_uri_complete` como https absoluto; `Auth::login_device` segue
+  como invólucro para o CLI
   (`talune login --device` preserva saída e abertura de navegador).
 - Login externo PKCE em duas etapas (protocolo v1.7):
   `Auth::start_external_login` gera verifier, challenge S256, state e URL sem

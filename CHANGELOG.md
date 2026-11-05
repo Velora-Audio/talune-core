@@ -7,6 +7,18 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `talune-api`: sessão irrecuperável sem refresh token derruba a sessão
+  (`lose_session`) ao expirar ou ao renovar, em vez de deixar o
+  `LoginManager` em `LoggedIn` com playback sempre falhando.
+- `talune-api`: token de `client_id` diferente da `Config` falha fechado em
+  `valid_tokens` e `refresh`: sem chamada de rede e com a sessão derrubada,
+  em vez de enviar refresh token de outro client com o grant deste.
+- `talune-api`: `start_device_login` valida `verification_uri` e
+  `verification_uri_complete` como URL absoluta `https` com host e recusa com
+  `Internal`, em vez de devolver URI sem esquema ao chamador.
+
 ### Added
 
 - `crates/talune-engine-dispatch` (S0+S1): despacho de domínio portátil com

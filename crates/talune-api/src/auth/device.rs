@@ -7,10 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
+use url::Url;
 
 const DEFAULT_EXPIRES_IN: u64 = 300;
 const DEFAULT_INTERVAL: u64 = 5;
 const ERROR_LABEL_LIMIT: usize = 64;
+const CHALLENGE_URI_ERROR: &str = "URL de verificação do desafio não é https válida";
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Polling {
@@ -175,6 +177,10 @@ impl Auth {
         let device: DeviceAuthorization = serde_json::from_str(&body).map_err(|_| {
             LoginError::Internal("resposta de device authorization ilegível".to_string())
         })?;
+        ensure_challenge_url(&device.verification_uri)?;
+        if let Some(complete) = &device.verification_uri_complete {
+            ensure_challenge_url(complete)?;
+        }
 
         let expires_in = device.expires_in.unwrap_or(DEFAULT_EXPIRES_IN);
         let challenge = LoginChallenge {
@@ -285,6 +291,15 @@ fn oauth_error(body: &str) -> Option<&'static str> {
 
 fn is_transient(status: StatusCode) -> bool {
     status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
+}
+
+fn ensure_challenge_url(value: &str) -> Result<(), LoginError> {
+    let uri =
+        Url::parse(value).map_err(|_| LoginError::Internal(CHALLENGE_URI_ERROR.to_string()))?;
+    if uri.scheme() != "https" || uri.host_str().is_none() || uri.host_str() == Some("") {
+        return Err(LoginError::Internal(CHALLENGE_URI_ERROR.to_string()));
+    }
+    Ok(())
 }
 
 fn network_error(error: reqwest::Error) -> LoginError {

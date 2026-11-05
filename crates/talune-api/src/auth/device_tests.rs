@@ -21,10 +21,10 @@ async fn start_returns_challenge_without_polling() {
     let challenge = login.challenge();
     assert_eq!(challenge.flow, LoginFlow::Device);
     assert_eq!(challenge.user_code.as_deref(), Some("ABCDE"));
-    assert_eq!(challenge.verification_uri, "link.example/ABCDE");
+    assert_eq!(challenge.verification_uri, "https://link.example/ABCDE");
     assert_eq!(
         challenge.verification_uri_complete.as_deref(),
-        Some("https://link.example/ABCDE")
+        Some("https://link.example/ABCDE?flow=device")
     );
     assert_eq!(challenge.expires_in, 300);
     assert_eq!(challenge.interval, 0);
@@ -33,6 +33,44 @@ async fn start_returns_challenge_without_polling() {
     assert_eq!(fixture.server.count("/token"), 0);
     assert_eq!(fixture.store.saves.load(Ordering::SeqCst), 0);
     assert!(!format!("{login:?}").contains("fixture-device-code"));
+}
+
+#[tokio::test]
+async fn start_rejects_a_verification_uri_without_a_scheme() {
+    let body = DEVICE_BODY.replace(
+        "\"verificationUri\":\"https://link.example/ABCDE\"",
+        "\"verificationUri\":\"link.example/ABCDE\"",
+    );
+    let fixture = fixture(&body, &[(200, TOKEN_BODY)]).await;
+
+    let error = fixture
+        .auth
+        .start_device_login()
+        .await
+        .expect_err("sem https");
+
+    assert_eq!(error.reason(), "internal");
+    assert_eq!(fixture.server.count("/token"), 0);
+    assert_eq!(fixture.store.saves.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn start_rejects_a_verification_uri_that_is_not_https() {
+    let body = DEVICE_BODY.replace(
+        "\"verificationUriComplete\":\"https://link.example/ABCDE?flow=device\"",
+        "\"verificationUriComplete\":\"http://link.example/ABCDE?flow=device\"",
+    );
+    let fixture = fixture(&body, &[(200, TOKEN_BODY)]).await;
+
+    let error = fixture
+        .auth
+        .start_device_login()
+        .await
+        .expect_err("não é https");
+
+    assert_eq!(error.reason(), "internal");
+    assert_eq!(fixture.server.count("/token"), 0);
+    assert_eq!(fixture.store.saves.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

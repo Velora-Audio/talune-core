@@ -451,6 +451,14 @@ impl Auth {
                 return Ok(current);
             }
         }
+        if tokens.refresh_token.is_none() {
+            self.lose_session();
+            return Err(anyhow!("sem refresh token; faça login"));
+        }
+        if tokens.client_id != self.config.client_id {
+            self.lose_session();
+            return Err(anyhow!("sessão de outro client; faça login"));
+        }
         let refresh_token = tokens
             .refresh_token
             .as_ref()
@@ -538,11 +546,18 @@ impl Auth {
 
         match self.load_stored()? {
             Some(tokens) if !tokens.is_expired() => {
+                if tokens.client_id != self.config.client_id {
+                    self.lose_session();
+                    return Err(anyhow!("sessão de outro client; faça login"));
+                }
                 self.set_session(Some(tokens.clone()));
                 Ok(tokens)
             }
             Some(tokens) if tokens.refresh_token.is_some() => self.refresh_locked(&tokens).await,
-            Some(_) => Err(anyhow!("token expirado; faça login novamente")),
+            Some(_) => {
+                self.lose_session();
+                Err(anyhow!("token expirado; faça login novamente"))
+            }
             None => match self.snapshot() {
                 Some(tokens) if tokens.refresh_token.is_some() => {
                     self.refresh_locked(&tokens).await
@@ -677,6 +692,121 @@ mod tests {
             scope: None,
             client_id: "client".to_string(),
         }
+    }
+
+    fn track_lost(auth: &Auth) -> Arc<AtomicUsize> {
+        let lost = Arc::new(AtomicUsize::new(0));
+        let counter = lost.clone();
+        auth.on_session_lost(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        lost
+    }
+
+    #[tokio::test]
+    async fn session_without_refresh_is_dropped_when_it_expires() {
+        let (base, hits, _server) = server(TOKEN_BODY).await;
+        let store = Arc::new(MemoryStore::new());
+        let path = TempPath::new("zombie");
+        let auth = auth(&store, &base, &path);
+        let lost = track_lost(&auth);
+        let mut tokens = old_tokens();
+        tokens.refresh_token = None;
+        tokens.expires_at = now_secs() - 60;
+        auth.accept_tokens(tokens).expect("session");
+
+        let error = auth.valid_tokens().await.expect_err("expirado sem refresh");
+
+        assert!(error.to_string().contains("expirado"), "{error}");
+        assert_eq!(lost.load(Ordering::SeqCst), 1);
+        assert_eq!(store.clears.load(Ordering::SeqCst), 1);
+        assert!(store.raw(crate::store::ACCOUNT).is_none());
+        assert!(!path.path().exists());
+        assert!(TokenSource::access_token(&auth).is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn refresh_without_a_refresh_token_drops_the_session() {
+        let (base, hits, _server) = server(TOKEN_BODY).await;
+        let store = Arc::new(MemoryStore::new());
+        let path = TempPath::new("drop-on-refresh");
+        let auth = auth(&store, &base, &path);
+        let lost = track_lost(&auth);
+        let mut tokens = old_tokens();
+        tokens.refresh_token = None;
+        auth.accept_tokens(tokens.clone()).expect("session");
+
+        let error = auth.refresh(&tokens).await.expect_err("sem refresh");
+
+        assert!(error.to_string().contains("refresh token"), "{error}");
+        assert_eq!(lost.load(Ordering::SeqCst), 1);
+        assert!(store.raw(crate::store::ACCOUNT).is_none());
+        assert!(TokenSource::access_token(&auth).is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_session_of_another_client_fails_closed_without_the_network() {
+        let (base, hits, _server) = server(TOKEN_BODY).await;
+        let store = Arc::new(MemoryStore::new());
+        let path = TempPath::new("other-client");
+        let auth = auth(&store, &base, &path);
+        let lost = track_lost(&auth);
+        let mut tokens = old_tokens();
+        tokens.client_id = "other".to_string();
+        store.put(
+            crate::store::ACCOUNT,
+            &serde_json::to_string(&tokens).expect("json"),
+        );
+
+        let error = auth.valid_tokens().await.expect_err("outro client");
+
+        assert!(error.to_string().contains("client"), "{error}");
+        assert_eq!(lost.load(Ordering::SeqCst), 1);
+        assert!(store.raw(crate::store::ACCOUNT).is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn an_expired_session_of_another_client_fails_closed_and_is_dropped() {
+        let (base, hits, _server) = server(TOKEN_BODY).await;
+        let store = Arc::new(MemoryStore::new());
+        let path = TempPath::new("other-client-expired");
+        let auth = auth(&store, &base, &path);
+        let lost = track_lost(&auth);
+        let mut tokens = old_tokens();
+        tokens.client_id = "other".to_string();
+        tokens.expires_at = now_secs() - 60;
+        store.put(
+            crate::store::ACCOUNT,
+            &serde_json::to_string(&tokens).expect("json"),
+        );
+
+        let error = auth.valid_tokens().await.expect_err("outro client");
+
+        assert!(error.to_string().contains("client"), "{error}");
+        assert_eq!(lost.load(Ordering::SeqCst), 1);
+        assert!(store.raw(crate::store::ACCOUNT).is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn refresh_refuses_a_session_of_another_client_without_the_network() {
+        let (base, hits, _server) = server(TOKEN_BODY).await;
+        let store = Arc::new(MemoryStore::new());
+        let path = TempPath::new("other-client-refresh");
+        let auth = auth(&store, &base, &path);
+        let lost = track_lost(&auth);
+        let mut tokens = old_tokens();
+        tokens.client_id = "other".to_string();
+        auth.accept_tokens(tokens.clone()).expect("session");
+
+        let error = auth.refresh(&tokens).await.expect_err("outro client");
+
+        assert!(error.to_string().contains("client"), "{error}");
+        assert_eq!(lost.load(Ordering::SeqCst), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 
     async fn server(body: &str) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
