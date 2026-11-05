@@ -200,6 +200,19 @@ impl Dispatcher {
                 serde_json::to_value(&result)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "shuffle inválido"))
             }
+            methods::QUEUE_UNSHUFFLE => {
+                let view = self.player.queue();
+                let mut result = self
+                    .queue
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .unshuffle();
+                result.source = view.source.clone();
+                self.player
+                    .set_queue(result.tracks.clone(), result.index, view.source.clone());
+                serde_json::to_value(&result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "unshuffle inválido"))
+            }
             methods::DEVICES_LIST => {
                 let devices = self.player.devices().map_err(output_error)?;
                 serde_json::to_value(devices)

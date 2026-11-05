@@ -39,7 +39,6 @@ impl QueueState {
         }
     }
 
-    #[allow(dead_code)]
     pub fn unshuffle(&mut self) -> QueueUnshuffleResult {
         self.seed = None;
         self.order = self.original.clone();

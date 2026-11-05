@@ -9,6 +9,7 @@ use talune_player::{
 };
 use talune_protocol::{
     capabilities, error_codes, methods, payloads::DeviceInfo, payloads::QueueSnapshot,
+    payloads::QueueUnshuffleResult,
 };
 use tokio::runtime::Runtime;
 
@@ -283,6 +284,7 @@ fn probe_params(method: &str) -> Value {
         methods::PLAY => json!({"tracks": [1]}),
         methods::QUEUE_SET => json!({"tracks": [1], "index": 0}),
         methods::QUEUE_SHUFFLE => json!({"seed": 3}),
+        methods::QUEUE_UNSHUFFLE => json!({}),
         methods::QUALITY_SET => json!({"quality": "LOSSLESS"}),
         methods::CATALOG_HOME => json!({}),
         methods::CATALOG_ARTIST => json!({"id": "1"}),
@@ -374,6 +376,7 @@ fn every_wire_method_is_classified() {
             methods::QUEUE_GET,
             methods::QUEUE_SET,
             methods::QUEUE_SHUFFLE,
+            methods::QUEUE_UNSHUFFLE,
             methods::DEVICES_LIST,
             methods::DEVICE_SELECT,
             methods::EXCLUSIVE_SET,
@@ -654,6 +657,117 @@ fn queue_shuffle_rejects_an_invalid_seed() {
             .dispatch(methods::QUEUE_SHUFFLE, &params)
             .unwrap_err();
         assert_eq!(error.code, error_codes::INVALID_REQUEST);
+    }
+}
+
+#[test]
+fn queue_unshuffle_restores_the_original_order_at_index_zero() {
+    let harness = Harness::stopped();
+    let original = json!([1, 2, 3, 4, 5, 6]);
+    harness
+        .dispatch(
+            methods::QUEUE_SET,
+            &json!({"tracks": [1, 2, 3, 4, 5, 6], "index": 0}),
+        )
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&original)
+    });
+    let shuffled = harness
+        .dispatch(methods::QUEUE_SHUFFLE, &json!({"seed": 42}))
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == shuffled.get("tracks")
+    });
+    let result: QueueUnshuffleResult = serde_json::from_value(
+        harness
+            .dispatch(methods::QUEUE_UNSHUFFLE, &json!({}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result.tracks, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(result.index, 0);
+    assert_eq!(result.seed, None);
+    assert!(!result.shuffled);
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&original)
+    });
+    let queue = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+    assert_eq!(queue.get("seed"), None);
+    assert_eq!(queue.get("shuffled"), Some(&json!(false)));
+}
+
+#[test]
+fn queue_unshuffle_preserves_source_without_params() {
+    let harness = Harness::stopped();
+    harness
+        .dispatch(
+            methods::QUEUE_SET,
+            &json!({
+                "tracks": [11, 22, 33],
+                "index": 0,
+                "source": {"kind": "album", "title": "t"},
+            }),
+        )
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&json!([11, 22, 33]))
+    });
+    let shuffled = harness
+        .dispatch(methods::QUEUE_SHUFFLE, &json!({"seed": 7, "pivot": 22}))
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == shuffled.get("tracks")
+    });
+    let result: QueueUnshuffleResult = serde_json::from_value(
+        harness
+            .dispatch(methods::QUEUE_UNSHUFFLE, &Value::Null)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result.tracks, vec![11, 22, 33]);
+    assert_eq!(result.index, 0);
+    assert!(result.source.is_some());
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&json!([11, 22, 33]))
+    });
+}
+
+#[test]
+fn queue_unshuffle_empty_stays_empty() {
+    let harness = Harness::stopped();
+    for params in [Value::Null, json!({})] {
+        let result: QueueUnshuffleResult =
+            serde_json::from_value(harness.dispatch(methods::QUEUE_UNSHUFFLE, &params).unwrap())
+                .unwrap();
+        assert!(result.tracks.is_empty());
+        assert_eq!(result.index, 0);
+        assert_eq!(result.seed, None);
+        assert!(!result.shuffled);
     }
 }
 
@@ -1000,6 +1114,7 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
         (methods::QUEUE_GET, Value::Null),
         (methods::QUEUE_SET, json!({"tracks": [1], "index": 0})),
         (methods::QUEUE_SHUFFLE, json!({"seed": 3})),
+        (methods::QUEUE_UNSHUFFLE, json!({})),
         (methods::DEVICES_LIST, Value::Null),
         (methods::DEVICE_SELECT, json!({})),
         (methods::EXCLUSIVE_SET, json!({"enabled": false})),
@@ -1028,7 +1143,7 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
         ),
         (methods::AUTH_LOGOUT, json!({})),
     ];
-    assert_eq!(supported.len(), 32);
+    assert_eq!(supported.len(), 33);
     for (method, params) in supported {
         match harness.dispatch(method, &params) {
             Ok(_) => {}
