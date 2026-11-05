@@ -1651,6 +1651,7 @@ name = "talune-engine-dispatch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "rand 0.8.8",
  "serde_json",
  "talune-player",
  "talune-protocol",

@@ -22,7 +22,35 @@ impl OutputFactory for StubFactory {
     }
 
     fn devices(&self) -> Result<Vec<DeviceInfo>, OutputError> {
-        Ok(Vec::new())
+        Ok(vec![
+            DeviceInfo {
+                id: "saida-1".to_string(),
+                name: "Saída 1".to_string(),
+                is_default: true,
+            },
+            DeviceInfo {
+                id: "saida-2".to_string(),
+                name: "Saída 2".to_string(),
+                is_default: false,
+            },
+        ])
+    }
+}
+
+struct FailingFactory(OutputError);
+
+impl OutputFactory for FailingFactory {
+    fn open(
+        &mut self,
+        _format: AudioFormat,
+        _device: Option<&str>,
+        _mode: OutputMode,
+    ) -> Result<Box<dyn Output>, OutputError> {
+        Err(self.0.clone())
+    }
+
+    fn devices(&self) -> Result<Vec<DeviceInfo>, OutputError> {
+        Err(self.0.clone())
     }
 }
 
@@ -42,18 +70,17 @@ struct Harness {
 
 impl Harness {
     fn stopped() -> Self {
+        Self::with_factory(Box::new(StubFactory))
+    }
+
+    fn with_factory(factory: Box<dyn OutputFactory>) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
         let player = Arc::new(
-            Player::new(
-                Box::new(StubFactory),
-                Arc::new(StubResolver),
-                runtime.handle().clone(),
-            )
-            .unwrap(),
+            Player::new(factory, Arc::new(StubResolver), runtime.handle().clone()).unwrap(),
         );
         let dispatcher = Dispatcher::new(player.clone());
         Self {
@@ -92,6 +119,7 @@ fn probe_params(method: &str) -> Value {
         methods::DEVICE_SELECT => json!({}),
         methods::PLAY => json!({"tracks": [1]}),
         methods::QUEUE_SET => json!({"tracks": [1], "index": 0}),
+        methods::QUEUE_SHUFFLE => json!({"seed": 3}),
         _ => Value::Null,
     }
 }
@@ -165,6 +193,8 @@ fn every_wire_method_is_classified() {
             methods::PREVIOUS,
             methods::QUEUE_GET,
             methods::QUEUE_SET,
+            methods::QUEUE_SHUFFLE,
+            methods::DEVICES_LIST,
             methods::DEVICE_SELECT,
             methods::EXCLUSIVE_SET,
             methods::VOLUME_SET,
@@ -374,4 +404,114 @@ fn queue_set_roundtrips_through_queue_get() {
         serde_json::from_value(harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap())
             .unwrap();
     assert_eq!(snapshot.index, 1);
+}
+
+#[test]
+fn queue_shuffle_keeps_the_same_order_for_the_same_seed() {
+    let harness = Harness::stopped();
+    let original = json!([1, 2, 3, 4, 5, 6]);
+    harness
+        .dispatch(
+            methods::QUEUE_SET,
+            &json!({"tracks": [1, 2, 3, 4, 5, 6], "index": 0}),
+        )
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&original)
+    });
+    let first = harness
+        .dispatch(methods::QUEUE_SHUFFLE, &json!({"seed": 42}))
+        .unwrap();
+    assert_eq!(first.get("seed"), Some(&json!(42)));
+    assert_eq!(first.get("shuffled"), Some(&json!(true)));
+    assert_eq!(first.get("index"), Some(&json!(0)));
+    assert_eq!(
+        first
+            .get("tracks")
+            .and_then(|tracks| tracks.as_array())
+            .and_then(|tracks| tracks.first()),
+        Some(&json!(1))
+    );
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == first.get("tracks")
+    });
+    let queue = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+    assert_eq!(queue.get("seed"), Some(&json!(42)));
+    assert_eq!(queue.get("shuffled"), Some(&json!(true)));
+    harness
+        .dispatch(
+            methods::QUEUE_SET,
+            &json!({"tracks": [1, 2, 3, 4, 5, 6], "index": 0}),
+        )
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&original)
+    });
+    let second = harness
+        .dispatch(methods::QUEUE_SHUFFLE, &json!({"seed": 42}))
+        .unwrap();
+    assert_eq!(first, second);
+}
+
+#[test]
+fn queue_shuffle_rejects_an_invalid_seed() {
+    let harness = Harness::stopped();
+    for params in [json!({"seed": -1}), json!({"seed": "42"})] {
+        let error = harness
+            .dispatch(methods::QUEUE_SHUFFLE, &params)
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST);
+    }
+}
+
+#[test]
+fn devices_list_returns_the_factory_devices() {
+    let harness = Harness::stopped();
+    let devices: Vec<DeviceInfo> = serde_json::from_value(
+        harness
+            .dispatch(methods::DEVICES_LIST, &Value::Null)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].id, "saida-1");
+    assert!(devices[0].is_default);
+    assert_eq!(devices[1].id, "saida-2");
+    assert!(!devices[1].is_default);
+}
+
+#[test]
+fn devices_list_maps_busy_to_a_retryable_error() {
+    let harness = Harness::with_factory(Box::new(FailingFactory(OutputError::Busy(
+        "ocupado".to_string(),
+    ))));
+    let error = harness
+        .dispatch(methods::DEVICES_LIST, &Value::Null)
+        .unwrap_err();
+    assert_eq!(error.code, error_codes::DEVICE_BUSY);
+    assert!(error.retryable);
+}
+
+#[test]
+fn devices_list_maps_other_without_retry() {
+    let harness = Harness::with_factory(Box::new(FailingFactory(OutputError::Other(
+        "falha".to_string(),
+    ))));
+    let error = harness
+        .dispatch(methods::DEVICES_LIST, &Value::Null)
+        .unwrap_err();
+    assert_eq!(error.code, error_codes::PLAYBACK_FAILED);
+    assert!(!error.retryable);
 }

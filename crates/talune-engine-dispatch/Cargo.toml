@@ -6,6 +6,7 @@ license.workspace = true
 description = "Despacho de domínio portátil do engine Talune: método do wire para API do core"
 
 [dependencies]
+rand.workspace = true
 serde_json.workspace = true
 talune-player = { path = "../talune-player" }
 talune-protocol.workspace = true
