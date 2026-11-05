@@ -10,7 +10,8 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
   anunciado, supervisão do sidecar e `FakeConnector` sobre `duplex`. O crate não
   depende de `talune-api` nem de `talune-player`; fora do Windows o backend de
   pipe é condicional e o crate continua compilando. O supervisor mantém no
-  máximo um processo vivo; `session.open` e `session.subscribe` sem resposta
+  máximo um processo vivo (`spawn` falho preserva o filho em uso);
+  `session.open` e `session.subscribe` sem resposta
   reconectam em vez de ficar surdos; o close drena eventos pendentes; a saída
   tem teto de tempo. Há teste de integração com named pipe real, servidor
   mínimo no próprio teste e o cliente de produção. Spec em
