@@ -144,6 +144,34 @@ fn dispatcher_with_library(path: std::path::PathBuf) -> Harness {
     }
 }
 
+fn dispatcher_with_login() -> Harness {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let auth = Auth::new(
+        test_config(None),
+        Arc::new(MemoryStore::new()) as Arc<dyn talune_api::SecretStore>,
+    );
+    let dispatcher = Dispatcher::new(player.clone())
+        .with_login(talune_api::LoginManager::new(auth))
+        .with_country("BR");
+    Harness {
+        runtime,
+        player,
+        dispatcher,
+    }
+}
+
 struct StubFactory;
 
 impl OutputFactory for StubFactory {
@@ -268,6 +296,10 @@ fn probe_params(method: &str) -> Value {
         methods::LIBRARY_QUERY => json!({"kind": "albums"}),
         methods::LIBRARY_STATS => json!({}),
         methods::LIBRARY_SYNC => json!({}),
+        methods::AUTH_STATUS => json!({}),
+        methods::AUTH_LOGIN => json!({}),
+        methods::AUTH_COMPLETE => json!({"login_id": "x", "callback_url": "https://localhost/cb"}),
+        methods::AUTH_LOGOUT => json!({}),
         _ => Value::Null,
     }
 }
@@ -870,5 +902,142 @@ fn library_search_scope_uses_temp_sqlite_without_network() {
         )
         .unwrap();
     assert!(result.get("tracks").is_some() || result.is_object());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn auth_without_family_is_unsupported() {
+    let harness = Harness::stopped();
+    for (method, params) in [
+        (methods::AUTH_STATUS, json!({})),
+        (methods::AUTH_LOGIN, json!({})),
+        (
+            methods::AUTH_COMPLETE,
+            json!({"login_id": "x", "callback_url": "https://localhost/cb"}),
+        ),
+        (methods::AUTH_LOGOUT, json!({})),
+    ] {
+        let error = harness.dispatch(method, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{method}");
+    }
+}
+
+#[test]
+fn auth_status_reports_logged_out_without_network() {
+    let harness = dispatcher_with_login();
+    let state: talune_protocol::payloads::AuthState =
+        serde_json::from_value(harness.dispatch(methods::AUTH_STATUS, &json!({})).unwrap())
+            .unwrap();
+    assert!(!state.logged_in);
+}
+
+#[test]
+fn auth_rejects_invalid_params_and_flow_before_the_core() {
+    let harness = dispatcher_with_login();
+    let error = harness
+        .dispatch(methods::AUTH_LOGIN, &json!({"flow": "carrier_pigeon"}))
+        .unwrap_err();
+    assert_eq!(error.code, error_codes::UNSUPPORTED_CAPABILITY);
+    for params in [
+        json!({"login_id": "login-1"}),
+        json!({"login_id": "", "callback_url": "https://localhost/cb"}),
+    ] {
+        let error = harness
+            .dispatch(methods::AUTH_COMPLETE, &params)
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+}
+
+#[test]
+fn capabilities_announce_auth_trio_with_login() {
+    let harness = dispatcher_with_login();
+    let names = harness.dispatcher.capabilities();
+    assert!(names.iter().any(|name| name == capabilities::AUTH));
+    assert!(names.iter().any(|name| name == capabilities::AUTH_DEVICE));
+    assert!(names.iter().any(|name| name == capabilities::AUTH_EXTERNAL));
+}
+
+#[test]
+fn full_dispatcher_supports_s6_s9_without_unsupported() {
+    let path = temp_library_path("full");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let auth = Auth::new(
+        test_config(Some("segredo".to_string())),
+        Arc::new(MemoryStore::new()) as Arc<dyn talune_api::SecretStore>,
+    );
+    let dispatcher = Dispatcher::new(player.clone())
+        .with_catalog(Catalog::new(auth.clone()))
+        .with_api(V1Client::new(String::new(), "BR"), "test-user")
+        .with_library(path.clone())
+        .with_login(talune_api::LoginManager::new(auth));
+    let harness = Harness {
+        runtime,
+        player,
+        dispatcher,
+    };
+    let supported: Vec<(&str, Value)> = vec![
+        (methods::STATUS, Value::Null),
+        (methods::PLAY, json!({"tracks": [1]})),
+        (methods::PAUSE, Value::Null),
+        (methods::RESUME, Value::Null),
+        (methods::STOP, Value::Null),
+        (methods::SEEK, json!({"seconds": 0.0})),
+        (methods::NEXT, Value::Null),
+        (methods::PREVIOUS, Value::Null),
+        (methods::QUEUE_GET, Value::Null),
+        (methods::QUEUE_SET, json!({"tracks": [1], "index": 0})),
+        (methods::QUEUE_SHUFFLE, json!({"seed": 3})),
+        (methods::DEVICES_LIST, Value::Null),
+        (methods::DEVICE_SELECT, json!({})),
+        (methods::EXCLUSIVE_SET, json!({"enabled": false})),
+        (methods::VOLUME_SET, json!({"volume": 0.5})),
+        (methods::QUALITY_SET, json!({"quality": "LOSSLESS"})),
+        (methods::CATALOG_HOME, json!({"limit": 101})),
+        (methods::CATALOG_ARTIST, json!({"id": " "})),
+        (methods::CATALOG_ALBUM, json!({"id": "1", "limit": 0})),
+        (
+            methods::CATALOG_PLAYLIST,
+            json!({"id": "p-1", "limit": 101}),
+        ),
+        (methods::CATALOG_MORE, json!({"cursor": ""})),
+        (methods::SEARCH, json!({"query": ""})),
+        (methods::SUGGEST, json!({"query": ""})),
+        (methods::TRACK, json!({})),
+        (methods::LYRICS, json!({})),
+        (methods::LIBRARY_QUERY, json!({"kind": "albums"})),
+        (methods::LIBRARY_STATS, json!({})),
+        (methods::LIBRARY_SYNC, json!({})),
+        (methods::AUTH_STATUS, json!({})),
+        (methods::AUTH_LOGIN, json!({"flow": "carrier_pigeon"})),
+        (
+            methods::AUTH_COMPLETE,
+            json!({"login_id": "", "callback_url": "https://localhost/cb"}),
+        ),
+        (methods::AUTH_LOGOUT, json!({})),
+    ];
+    assert_eq!(supported.len(), 32);
+    for (method, params) in supported {
+        match harness.dispatch(method, &params) {
+            Ok(_) => {}
+            Err(error) => assert_ne!(
+                error.code,
+                error_codes::UNSUPPORTED_METHOD,
+                "método {method} não pode devolver unsupported_method"
+            ),
+        }
+    }
     let _ = std::fs::remove_file(&path);
 }

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use talune_api::{parse_quality, Catalog, V1Client};
+use talune_api::{parse_quality, Catalog, LoginManager, V1Client};
 use talune_player::{OutputError, PlayRequest, Player};
 use talune_protocol::{
     capabilities, error_codes, methods,
@@ -14,6 +14,7 @@ use talune_protocol::{
 
 pub use talune_protocol::ProtocolError;
 
+mod auth;
 mod catalog;
 mod library;
 mod queue;
@@ -33,6 +34,8 @@ pub struct Dispatcher {
     api_client: Option<V1Client>,
     api_user: Option<String>,
     library_path: Option<PathBuf>,
+    login: Option<LoginManager>,
+    country: String,
 }
 
 impl Dispatcher {
@@ -44,6 +47,8 @@ impl Dispatcher {
             api_client: None,
             api_user: None,
             library_path: None,
+            login: None,
+            country: "BR".to_string(),
         }
     }
 
@@ -63,6 +68,16 @@ impl Dispatcher {
         self
     }
 
+    pub fn with_login(mut self, login: LoginManager) -> Self {
+        self.login = Some(login);
+        self
+    }
+
+    pub fn with_country(mut self, country: impl Into<String>) -> Self {
+        self.country = country.into();
+        self
+    }
+
     pub fn capabilities(&self) -> Vec<String> {
         let mut names = Vec::new();
         if let Some(catalog) = self.catalog.as_ref() {
@@ -76,6 +91,11 @@ impl Dispatcher {
         }
         if self.library_path.is_some() {
             names.push(capabilities::LIBRARY.to_owned());
+        }
+        if self.login.is_some() {
+            names.push(capabilities::AUTH.to_owned());
+            names.push(capabilities::AUTH_DEVICE.to_owned());
+            names.push(capabilities::AUTH_EXTERNAL.to_owned());
         }
         names
     }
@@ -282,6 +302,13 @@ impl Dispatcher {
                     .as_deref()
                     .ok_or_else(|| unsupported(method))?;
                 library::sync_with(path, client, user).await
+            }
+            methods::AUTH_STATUS
+            | methods::AUTH_LOGIN
+            | methods::AUTH_COMPLETE
+            | methods::AUTH_LOGOUT => {
+                let api = self.login.as_ref().ok_or_else(|| unsupported(method))?;
+                auth::dispatch(api, method, params, &self.country).await
             }
             other => Err(ProtocolError::new(
                 error_codes::UNSUPPORTED_METHOD,
