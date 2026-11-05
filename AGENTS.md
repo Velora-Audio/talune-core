@@ -100,6 +100,12 @@ debug ou release.
 
 ## 8. Regra no core, encenação no cliente
 
+A regra dura de camada está no ADR 0005 da raiz
+(`docs/adr/0005-hard-layer-rule-client-vs-rust.md`), com as regras R1 a R8. Aqui
+valem em especial: fila, `previous` e `next`, repeat, shuffle, volume efetivo,
+decisão de qualidade e normalização de metadados moram neste repo (R1, R2, R6);
+na dúvida, a regra vem para o Rust (R7).
+
 O produto tem um cliente só: Svelte 5 sobre Tauri 2, nos cinco alvos. A
 paridade entre clientes deixou de ser o risco. O risco é a regra escorregar do
 core para o cliente, porque não existe um segundo cliente para discordar.
