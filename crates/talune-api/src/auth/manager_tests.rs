@@ -498,6 +498,24 @@ async fn events_only_on_state_change() {
 }
 
 #[tokio::test]
+async fn an_unrecoverable_session_without_refresh_drops_to_logged_out() {
+    let fixture = fixture(DEVICE_BODY, &[]).await;
+    let mut expired = session(-10);
+    expired.refresh_token = None;
+    seed_vault(&fixture, &expired);
+    let manager = LoginManager::new(fixture.auth.clone());
+    let mut events = manager.subscribe();
+    assert_eq!(manager.state(), LoginState::LoggedIn);
+
+    let error = fixture.auth.valid_tokens().await.expect_err("sem refresh");
+
+    assert!(error.to_string().contains("expirado"), "{error}");
+    assert_eq!(drain(&mut events), vec![LoginEvent::LoggedOut]);
+    assert_eq!(manager.state(), LoginState::LoggedOut);
+    assert!(fixture.store.raw("tokens").is_none());
+}
+
+#[tokio::test]
 async fn invalid_refresh_emits_logged_out() {
     let fixture = fixture(DEVICE_BODY, &[(400, INVALID_GRANT_BODY)]).await;
     seed_vault(&fixture, &session(-10));
