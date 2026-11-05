@@ -26,3 +26,6 @@ talune-protocol.workspace = true
 tokio.workspace = true
 url.workspace = true
 webbrowser.workspace = true
+
+[dev-dependencies]
+base64.workspace = true

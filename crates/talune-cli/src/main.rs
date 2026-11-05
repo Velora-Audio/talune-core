@@ -213,6 +213,8 @@ fn daemon_pipe_path(pipe: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine;
+
     #[test]
     fn pipe_path_resolves_arg_env_then_default() {
         std::env::remove_var("TALUNE_PIPE");
@@ -224,6 +226,53 @@ mod tests {
             r"\\.\pipe\arg"
         );
         std::env::remove_var("TALUNE_PIPE");
+    }
+
+    #[test]
+    fn first_probe_url_uses_dash_parser_by_mime() {
+        let xml = r#"<MPD><Period><AdaptationSet><Representation codecs="flac"><SegmentTemplate initialization="init.mp4" media="$Number$.m4s" timescale="1"><SegmentTimeline><S d="4"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(xml.as_bytes());
+        let info = test_info("application/dash+xml; charset=utf-8", encoded);
+        assert_eq!(super::first_probe_url(&info).unwrap(), "init.mp4");
+    }
+
+    #[test]
+    fn first_probe_url_uses_bts_parser_by_mime() {
+        let manifest = serde_json::json!({
+            "mimeType": "audio/flac",
+            "codecs": "flac",
+            "urls": ["https://example.invalid/track.flac"]
+        });
+        let encoded = base64::engine::general_purpose::STANDARD
+            .encode(serde_json::to_vec(&manifest).unwrap());
+        let info = test_info("application/vnd.tidal.bts", encoded);
+        assert_eq!(
+            super::first_probe_url(&info).unwrap(),
+            "https://example.invalid/track.flac"
+        );
+    }
+
+    #[test]
+    fn first_probe_url_rejects_manifest_without_url() {
+        let manifest = serde_json::json!({"mimeType": "audio/flac", "urls": []});
+        let encoded = base64::engine::general_purpose::STANDARD
+            .encode(serde_json::to_vec(&manifest).unwrap());
+        let info = test_info("application/vnd.tidal.bts", encoded);
+        assert!(super::first_probe_url(&info).is_err());
+    }
+
+    fn test_info(mime: &str, encoded: String) -> talune_api::PlaybackInfo {
+        talune_api::PlaybackInfo {
+            track_id: Some(1),
+            audio_quality: Some("LOSSLESS".into()),
+            audio_mode: None,
+            manifest_mime_type: Some(mime.into()),
+            manifest: Some(encoded),
+            license_url: None,
+            drm_data: None,
+            streaming_session_id: None,
+            asset_presentation: None,
+        }
     }
 }
 
@@ -745,9 +794,8 @@ async fn main() -> Result<()> {
             let client = V1Client::new(tokens.access_token, config.country.clone());
             let info = client.playback_info(id, &quality).await?;
             print_playback(&info)?;
-            let bts = info.bts()?;
-            let first = bts.urls.first().context("manifest sem URL")?;
-            probe(first).await?;
+            let first = first_probe_url(&info)?;
+            probe(&first).await?;
         }
         Command::V2Search { query } => {
             let tokens = auth.valid_tokens().await?;
@@ -1282,6 +1330,16 @@ fn print_playback(info: &talune_api::PlaybackInfo) -> Result<()> {
         Err(error) => println!("manifest não é BTS: {error}"),
     }
     Ok(())
+}
+
+fn first_probe_url(info: &talune_api::PlaybackInfo) -> Result<String> {
+    if info.is_dash() {
+        let xml = String::from_utf8(info.manifest_bytes()?).context("MPD não é UTF-8")?;
+        let dash = talune_playback::dash::DashManifest::parse(&xml)?;
+        return Ok(dash.init_url.clone());
+    }
+    let bts = info.bts()?;
+    Ok(bts.urls.first().context("manifest sem URL")?.clone())
 }
 
 fn print_v2_search(json: &serde_json::Value) {
