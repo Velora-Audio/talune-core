@@ -21,7 +21,8 @@ Testes existentes (rodam via `cargo test`):
 CI (`.github/workflows/ci.yml`): `cargo fmt --all --check`,
 `cargo clippy --all-targets -- -D warnings`, `cargo test`,
 `cargo build --release`, matriz ubuntu + windows + macos, mais
-`cargo check --target aarch64-apple-darwin` (target instalado no job;
+`cargo check --target aarch64-apple-darwin` (job `targets` em macos,
+target instalado no job;
 `x86_64-apple-darwin` omitido, fora dos alvos).
 
 ## 2. Unitários obrigatórios (cobrir)
@@ -81,7 +82,7 @@ entrarem.
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo test` (ubuntu + windows + macos)
 - `cargo build --release` (ubuntu + windows + macos)
-- `cargo check --target aarch64-apple-darwin` (job `targets`, ubuntu; sem
+- `cargo check --target aarch64-apple-darwin` (job `targets` em macos; sem
   `x86_64-apple-darwin`, fora dos alvos)
 - pendências: secret scan, build GNU release, fixtures check
 

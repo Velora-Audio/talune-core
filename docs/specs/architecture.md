@@ -134,8 +134,9 @@ Core e protocol:
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo test`
 - `cargo build --release`
-- `cargo check --target aarch64-apple-darwin` (job `targets`; target
-  instalado via toolchain; `x86_64-apple-darwin` omitido, fora dos alvos)
+- `cargo check --target aarch64-apple-darwin` (job `targets` em
+  `macos-latest`; target instalado via toolchain; `x86_64-apple-darwin`
+  omitido, fora dos alvos)
 
 Matriz do job `test`: `ubuntu-latest`, `windows-latest`, `macos-latest`.
 
