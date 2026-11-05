@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use talune_api::{Auth, Catalog, Config};
+use talune_api::{Auth, Catalog, Config, V1Client};
 use talune_engine_dispatch::Dispatcher;
 use talune_player::{
     AudioFormat, LoadFuture, Output, OutputError, OutputFactory, OutputMode, Player, Resolver,
@@ -81,6 +81,29 @@ fn dispatcher_with_catalog(secret: Option<String>) -> Harness {
         Arc::new(MemoryStore::new()) as Arc<dyn talune_api::SecretStore>,
     );
     let dispatcher = Dispatcher::new(player.clone()).with_catalog(Catalog::new(auth));
+    Harness {
+        runtime,
+        player,
+        dispatcher,
+    }
+}
+
+fn dispatcher_with_api() -> Harness {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let dispatcher =
+        Dispatcher::new(player.clone()).with_api(V1Client::new(String::new(), "BR"), "test-user");
     Harness {
         runtime,
         player,
@@ -205,6 +228,10 @@ fn probe_params(method: &str) -> Value {
         methods::CATALOG_ALBUM => json!({"id": "2"}),
         methods::CATALOG_PLAYLIST => json!({"id": "p-1"}),
         methods::CATALOG_MORE => json!({"cursor": "cur-1"}),
+        methods::SEARCH => json!({"query": "bob"}),
+        methods::SUGGEST => json!({"query": "bob"}),
+        methods::TRACK => json!({"id": 1}),
+        methods::LYRICS => json!({"track_id": 1}),
         _ => Value::Null,
     }
 }
@@ -657,4 +684,77 @@ fn capabilities_announce_catalog_and_conditional_guest() {
         .iter()
         .any(|name| name == capabilities::CATALOG_BROWSE));
     assert!(!names.iter().any(|name| name == capabilities::CATALOG_GUEST));
+}
+
+#[test]
+fn search_suggest_track_lyrics_without_family_are_unsupported() {
+    let harness = Harness::stopped();
+    for (method, params) in [
+        (methods::SEARCH, json!({"query": "bob"})),
+        (methods::SUGGEST, json!({"query": "bob"})),
+        (methods::TRACK, json!({"id": 1})),
+        (methods::LYRICS, json!({"track_id": 1})),
+    ] {
+        let error = harness.dispatch(method, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{method}");
+    }
+}
+
+#[test]
+fn search_expects_client_minor_nine_without_payload_adaptation() {
+    assert!(
+        client_minor_supported() >= 9,
+        "dispatch exige cliente minor >= 9 sem adaptacao de payload"
+    );
+}
+
+fn client_minor_supported() -> u16 {
+    std::env::var("TALUNE_PROTOCOL_MINOR")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(talune_protocol::PROTOCOL_MINOR)
+}
+
+#[test]
+fn search_rejects_invalid_params_before_the_api() {
+    let harness = dispatcher_with_api();
+    for params in [
+        json!({}),
+        json!({"query": ""}),
+        json!({"query": "bob", "limit": 0}),
+        json!({"query": "bob", "scope": "future"}),
+        json!({"query": "bob", "sort": "downloads"}),
+    ] {
+        let error = harness.dispatch(methods::SEARCH, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+}
+
+#[test]
+fn suggest_track_lyrics_reject_invalid_params_before_the_api() {
+    let harness = dispatcher_with_api();
+    for params in [
+        json!({}),
+        json!({"query": ""}),
+        json!({"query": "bob", "limit": 0}),
+    ] {
+        let error = harness.dispatch(methods::SUGGEST, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    for params in [json!({}), json!({"id": "1"})] {
+        let error = harness.dispatch(methods::TRACK, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    for params in [json!({}), json!({"track_id": "1"})] {
+        let error = harness.dispatch(methods::LYRICS, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+}
+
+#[test]
+fn capabilities_announce_playback_and_lyrics_with_api() {
+    let harness = dispatcher_with_api();
+    let names = harness.dispatcher.capabilities();
+    assert!(names.iter().any(|name| name == capabilities::PLAYBACK));
+    assert!(names.iter().any(|name| name == capabilities::LYRICS));
 }
