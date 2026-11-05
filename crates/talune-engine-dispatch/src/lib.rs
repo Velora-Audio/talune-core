@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use talune_player::{PlayRequest, Player};
+use talune_player::{OutputError, PlayRequest, Player};
 use talune_protocol::{
     error_codes, methods,
     payloads::{
@@ -123,6 +123,25 @@ impl Dispatcher {
                     .set_queue(parsed.tracks, parsed.index, parsed.source);
                 Ok(json!({}))
             }
+            methods::QUEUE_SHUFFLE => {
+                let view = self.player.queue();
+                let mut result = queue::shuffle(
+                    &mut self.queue.lock().unwrap_or_else(|error| error.into_inner()),
+                    &view.tracks,
+                    view.index,
+                    params,
+                )?;
+                result.source = view.source.clone();
+                self.player
+                    .set_queue(result.tracks.clone(), result.index, view.source.clone());
+                serde_json::to_value(&result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "shuffle inválido"))
+            }
+            methods::DEVICES_LIST => {
+                let devices = self.player.devices().map_err(output_error)?;
+                serde_json::to_value(devices)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "devices inválidos"))
+            }
             other => Err(ProtocolError::new(
                 error_codes::UNSUPPORTED_METHOD,
                 format!("método não suportado: {other}"),
@@ -144,6 +163,16 @@ impl Dispatcher {
 
 fn invalid(message: impl Into<String>) -> ProtocolError {
     ProtocolError::new(error_codes::INVALID_REQUEST, message)
+}
+
+fn output_error(error: OutputError) -> ProtocolError {
+    let retryable = matches!(error, OutputError::Busy(_) | OutputError::Disconnected(_));
+    let protocol = ProtocolError::new(error.code(), error.message());
+    if retryable {
+        protocol.retryable()
+    } else {
+        protocol
+    }
 }
 
 fn object_or_empty(params: &Value) -> Value {

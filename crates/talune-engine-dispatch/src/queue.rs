@@ -1,7 +1,11 @@
-use talune_protocol::payloads::{QueueSnapshot, QueueSource};
+use serde_json::Value;
+use talune_player::shuffle_tracks;
+use talune_protocol::payloads::{
+    QueueShuffleParams, QueueShuffleResult, QueueSnapshot, QueueSource, QueueUnshuffleResult,
+};
+use talune_protocol::{error_codes, ProtocolError};
 
 #[derive(Debug, Default)]
-#[allow(dead_code)]
 pub struct QueueState {
     original: Vec<i64>,
     order: Vec<i64>,
@@ -9,11 +13,43 @@ pub struct QueueState {
 }
 
 impl QueueState {
-    #[allow(dead_code)]
     pub fn reset(&mut self, tracks: &[i64]) {
         self.original = tracks.to_vec();
         self.order = tracks.to_vec();
         self.seed = None;
+    }
+
+    pub fn shuffle(
+        &mut self,
+        current: &[i64],
+        seed: u32,
+        pivot: Option<i64>,
+    ) -> QueueShuffleResult {
+        if self.seed.is_none() || current != self.order.as_slice() {
+            self.reset(current);
+        }
+        self.order = shuffle_tracks(&self.original, seed, pivot);
+        self.seed = Some(seed);
+        QueueShuffleResult {
+            tracks: self.order.clone(),
+            index: 0,
+            seed,
+            shuffled: true,
+            source: None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn unshuffle(&mut self) -> QueueUnshuffleResult {
+        self.seed = None;
+        self.order = self.original.clone();
+        QueueUnshuffleResult {
+            tracks: self.order.clone(),
+            index: 0,
+            seed: None,
+            shuffled: false,
+            source: None,
+        }
     }
 
     pub fn snapshot(
@@ -29,5 +65,158 @@ impl QueueState {
             shuffled: Some(self.seed.is_some()),
             source,
         }
+    }
+}
+
+pub fn shuffle(
+    state: &mut QueueState,
+    current: &[i64],
+    index: usize,
+    params: &Value,
+) -> Result<QueueShuffleResult, ProtocolError> {
+    let params = parse_params(params)?;
+    let seed = params.seed.unwrap_or_else(rand::random::<u32>);
+    let pivot = params.pivot.or_else(|| current.get(index).copied());
+    Ok(state.shuffle(current, seed, pivot))
+}
+
+fn parse_params(params: &Value) -> Result<QueueShuffleParams, ProtocolError> {
+    if params.is_null() {
+        return Ok(QueueShuffleParams::default());
+    }
+    serde_json::from_value(params.clone()).map_err(|_| {
+        ProtocolError::new(error_codes::INVALID_REQUEST, "params de shuffle inválidos")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shuffle, QueueState};
+    use serde_json::json;
+    use talune_protocol::error_codes;
+
+    fn tracks() -> Vec<i64> {
+        (1..=6).collect()
+    }
+
+    #[test]
+    fn same_seed_keeps_the_same_order() {
+        let mut first = QueueState::default();
+        let mut second = QueueState::default();
+        first.reset(&tracks());
+        second.reset(&tracks());
+        let left = shuffle(&mut first, &tracks(), 0, &json!({"seed": 42})).unwrap();
+        let right = shuffle(&mut second, &tracks(), 0, &json!({"seed": 42})).unwrap();
+        assert_eq!(left.tracks, right.tracks);
+        assert_eq!(left.seed, 42);
+    }
+
+    #[test]
+    fn shuffle_is_idempotent_from_the_original_queue() {
+        let mut state = QueueState::default();
+        state.reset(&tracks());
+        let first = shuffle(&mut state, &tracks(), 0, &json!({"seed": 7, "pivot": 3})).unwrap();
+        let second = shuffle(
+            &mut state,
+            &first.tracks,
+            0,
+            &json!({"seed": 7, "pivot": 3}),
+        )
+        .unwrap();
+        assert_eq!(first.tracks, second.tracks);
+    }
+
+    #[test]
+    fn pivot_comes_first_and_unknown_pivot_uses_the_first_track() {
+        let mut state = QueueState::default();
+        state.reset(&tracks());
+        let result = shuffle(&mut state, &tracks(), 0, &json!({"seed": 1, "pivot": 5})).unwrap();
+        assert_eq!(result.tracks.first(), Some(&5));
+        assert_eq!(result.index, 0);
+
+        let mut unknown = QueueState::default();
+        unknown.reset(&tracks());
+        let result = shuffle(&mut unknown, &tracks(), 0, &json!({"seed": 1, "pivot": 99})).unwrap();
+        assert_eq!(result.tracks.first(), Some(&1));
+    }
+
+    #[test]
+    fn pivot_defaults_to_the_current_track() {
+        let mut state = QueueState::default();
+        state.reset(&tracks());
+        let result = shuffle(&mut state, &tracks(), 3, &json!({"seed": 2})).unwrap();
+        assert_eq!(result.tracks.first(), Some(&4));
+    }
+
+    #[test]
+    fn missing_seed_is_generated_and_reproducible() {
+        let mut state = QueueState::default();
+        state.reset(&tracks());
+        let generated = shuffle(&mut state, &tracks(), 0, &json!({})).unwrap();
+
+        let mut replay = QueueState::default();
+        replay.reset(&tracks());
+        let result = shuffle(&mut replay, &tracks(), 0, &json!({"seed": generated.seed})).unwrap();
+        assert_eq!(result.tracks, generated.tracks);
+        assert_eq!(result.seed, generated.seed);
+    }
+
+    #[test]
+    fn invalid_seed_is_rejected() {
+        let mut state = QueueState::default();
+        state.reset(&tracks());
+        for params in [json!({"seed": -1}), json!({"seed": 4294967296_u64})] {
+            let error = shuffle(&mut state, &tracks(), 0, &params).unwrap_err();
+            assert_eq!(error.code, error_codes::INVALID_REQUEST);
+        }
+    }
+
+    #[test]
+    fn unshuffle_restores_the_original_order() {
+        let mut state = QueueState::default();
+        state.reset(&tracks());
+        shuffle(&mut state, &tracks(), 2, &json!({"seed": 9})).unwrap();
+        let result = state.unshuffle();
+        assert_eq!(result.tracks, tracks());
+        assert_eq!(result.index, 0);
+        assert_eq!(result.seed, None);
+        assert!(!result.shuffled);
+        assert_eq!(state.snapshot(tracks(), 0, None).seed, None);
+    }
+
+    #[test]
+    fn empty_queue_returns_an_empty_shuffle() {
+        let mut state = QueueState::default();
+        let result = shuffle(&mut state, &[], 0, &json!({"seed": 4})).unwrap();
+        assert!(result.tracks.is_empty());
+        assert_eq!(result.index, 0);
+        assert_eq!(result.seed, 4);
+        assert!(result.shuffled);
+
+        let result = state.unshuffle();
+        assert!(result.tracks.is_empty());
+        assert_eq!(result.seed, None);
+    }
+
+    #[test]
+    fn snapshot_reports_seed_and_shuffled() {
+        let mut state = QueueState::default();
+        state.reset(&tracks());
+        let snapshot = state.snapshot(tracks(), 0, None);
+        assert_eq!(snapshot.seed, None);
+        assert_eq!(snapshot.shuffled, Some(false));
+        assert_eq!(snapshot.source, None);
+
+        shuffle(&mut state, &tracks(), 0, &json!({"seed": 5})).unwrap();
+        let source = talune_protocol::payloads::QueueSource {
+            kind: "album".to_string(),
+            title: "Desire".to_string(),
+            item_type: Some("album".to_string()),
+            item_id: Some("7".to_string()),
+        };
+        let snapshot = state.snapshot(tracks(), 0, Some(source));
+        assert_eq!(snapshot.seed, Some(5));
+        assert_eq!(snapshot.shuffled, Some(true));
+        assert!(snapshot.source.is_some());
     }
 }
