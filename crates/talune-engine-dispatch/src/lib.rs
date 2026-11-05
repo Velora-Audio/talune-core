@@ -3,12 +3,12 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use talune_api::{parse_quality, Catalog, LoginManager, V1Client};
-use talune_player::{OutputError, PlayRequest, Player};
+use talune_player::{OutputError, PlayRequest, Player, Repeat};
 use talune_protocol::{
     capabilities, error_codes, methods,
     payloads::{
         DeviceSelectParams, ExclusiveSetParams, PlayParams, QualitySetParams, QueueSetParams,
-        SeekParams, VolumeSetParams,
+        RepeatSetParams, SeekParams, VolumeSetParams,
     },
 };
 
@@ -143,6 +143,13 @@ impl Dispatcher {
                     .set_volume(parsed.volume, parsed.force.unwrap_or(false));
                 Ok(json!({}))
             }
+            methods::REPEAT_SET => {
+                let parsed: RepeatSetParams =
+                    serde_json::from_value(params.clone()).map_err(|_| invalid("mode ausente"))?;
+                let repeat = Repeat::parse(&parsed.mode).ok_or_else(|| invalid("mode inválido"))?;
+                self.player.set_repeat(repeat);
+                Ok(json!({}))
+            }
             methods::EXCLUSIVE_SET => {
                 let parsed: ExclusiveSetParams = serde_json::from_value(params.clone())
                     .map_err(|_| invalid("enabled ausente"))?;
@@ -274,7 +281,11 @@ impl Dispatcher {
                     .as_ref()
                     .ok_or_else(|| unsupported(method))?;
                 let id = search::track_id(params)?;
-                Ok(client.track(id).await.map_err(internal_retryable)?)
+                let raw = client.track(id).await.map_err(internal_retryable)?;
+                let detail = talune_api::catalog::track_detail(&raw)
+                    .ok_or_else(|| invalid("faixa inválida"))?;
+                serde_json::to_value(detail)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "faixa inválida"))
             }
             methods::LYRICS => {
                 let client = self

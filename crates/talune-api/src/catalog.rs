@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 use std::sync::Arc;
 use talune_protocol::payloads::{
     CatalogDetailParams, CatalogHomeParams, CatalogItem, CatalogMoreParams, CatalogPage,
-    CatalogSection, ImageTemplate, Quality,
+    CatalogSection, ImageTemplate, Quality, TrackDetail,
 };
 use talune_protocol::{audiences, item_types, section_layouts};
 
@@ -1175,6 +1175,45 @@ fn availability(value: &Value) -> Option<bool> {
         }
     }
     None
+}
+
+pub fn track_detail(value: &Value) -> Option<TrackDetail> {
+    let id = value.get("id").and_then(Value::as_i64)?;
+    let image_id = track_image_id(value);
+    Some(TrackDetail {
+        id,
+        title: text(value, "title"),
+        artist: artist_names(value),
+        album: value.get("album").and_then(|album| text(album, "title")),
+        image_id,
+        duration_ms: number(value, "duration").map(|seconds| seconds * 1000),
+        images: image_template(ALBUM_IMAGE_SIZES),
+    })
+}
+
+fn track_image_id(value: &Value) -> Option<String> {
+    for field in ["image_id", "imageId", "cover"] {
+        if let Some(id) = value
+            .get(field)
+            .and_then(Value::as_str)
+            .and_then(opaque_track_image_id)
+        {
+            return Some(id);
+        }
+    }
+    value
+        .get("album")
+        .and_then(|album| album.get("cover"))
+        .and_then(Value::as_str)
+        .and_then(opaque_track_image_id)
+}
+
+fn opaque_track_image_id(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    if value.is_empty() || value.contains("://") {
+        return None;
+    }
+    Some(value.to_string())
 }
 
 fn item_from_v1(kind: &str, value: &Value) -> Option<CatalogItem> {
@@ -2432,5 +2471,50 @@ mod tests {
         assert_eq!(item.description.as_deref(), Some("Olá mundo Segunda linha"));
         assert_eq!(clean_description("<p>a</p>").as_str(), "a");
         assert!(clean_description(&"x".repeat(5000)).len() <= 2000);
+    }
+
+    #[test]
+    fn track_detail_drops_unknown_keys_and_url_image_ids() {
+        let value: Value = serde_json::from_str(
+            r#"{
+              "id": 1,
+              "title": "Faixa",
+              "artist": {"name": "Artista"},
+              "album": {"title": "Álbum", "cover": "https://images.example/aa"},
+              "duration": 215,
+              "streamUrl": "https://cdn.example/track",
+              "licenseUrl": "https://cdn.example/license"
+            }"#,
+        )
+        .expect("json");
+        let detail = track_detail(&value).expect("detail");
+        assert_eq!(detail.id, 1);
+        assert_eq!(detail.title.as_deref(), Some("Faixa"));
+        assert_eq!(detail.artist.as_deref(), Some("Artista"));
+        assert_eq!(detail.album.as_deref(), Some("Álbum"));
+        assert_eq!(detail.image_id, None);
+        assert_eq!(detail.duration_ms, Some(215_000));
+        let encoded = serde_json::to_value(&detail).expect("json");
+        assert!(encoded.get("streamUrl").is_none());
+        assert!(encoded.get("licenseUrl").is_none());
+        let images = detail.images.expect("molde");
+        assert!(images.url.contains("{id}"));
+        assert!(images.url.contains("{size}"));
+        assert!(!images.url.contains('?'));
+    }
+
+    #[test]
+    fn track_detail_keeps_opaque_image_id() {
+        let value: Value =
+            serde_json::from_str(r#"{"id": 2, "title": "Faixa", "image_id": "aa-bb-cc"}"#)
+                .expect("json");
+        let detail = track_detail(&value).expect("detail");
+        assert_eq!(detail.image_id.as_deref(), Some("aa-bb-cc"));
+    }
+
+    #[test]
+    fn track_detail_rejects_a_string_id() {
+        let value: Value = serde_json::from_str(r#"{"id": "1", "title": "Faixa"}"#).expect("json");
+        assert!(track_detail(&value).is_none());
     }
 }

@@ -1,6 +1,6 @@
 use crate::audio::AudioFormat;
 use std::fmt;
-use talune_protocol::payloads::DeviceInfo;
+use talune_protocol::payloads::{DeviceInfo, NegotiatedFormat};
 use talune_protocol::{error_codes, output_modes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +75,9 @@ pub trait Output {
     fn format(&self) -> AudioFormat;
     fn mode(&self) -> OutputMode;
     fn bit_perfect(&self) -> bool;
+    fn negotiated_format(&self) -> Option<NegotiatedFormat> {
+        None
+    }
     fn device_id(&self) -> Option<String>;
     fn device_name(&self) -> Option<String>;
     fn fallback(&self) -> Option<Fallback>;

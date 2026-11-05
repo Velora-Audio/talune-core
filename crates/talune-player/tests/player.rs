@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use talune_player::{
     AudioFormat, Decoded, DecodedSource, Fallback, LoadFuture, OpenFuture, Output, OutputError,
     OutputFactory, OutputMode, PlayRequest, Player, PlayerEvent, Pull, Repeat, Resolver, Source,
-    SourceError,
+    SourceError, TrackMeta, TrackMetadata,
 };
-use talune_protocol::payloads::{DeviceInfo, OutputFallback};
+use talune_protocol::payloads::{DeviceInfo, NegotiatedFormat, OutputFallback};
 use talune_protocol::{error_codes, output_modes, playback_states, Message};
 use tokio::runtime::Runtime;
 use tokio::sync::broadcast::Receiver;
@@ -24,6 +24,7 @@ struct FakeState {
     disconnect_at: Option<u64>,
     flushes: usize,
     frozen: Arc<AtomicBool>,
+    negotiated: Option<NegotiatedFormat>,
 }
 
 struct FakeOutput {
@@ -66,6 +67,10 @@ impl Output for FakeOutput {
 
     fn fallback(&self) -> Option<Fallback> {
         None
+    }
+
+    fn negotiated_format(&self) -> Option<NegotiatedFormat> {
+        self.state.lock().unwrap().negotiated.clone()
     }
 
     fn write(&mut self, pcm: &[u8]) -> Result<usize, OutputError> {
@@ -2008,4 +2013,349 @@ fn shared_output_applies_the_requested_volume() {
     let snapshot = harness.player.snapshot();
     assert_eq!(snapshot.volume_forced, Some(false));
     assert!((snapshot.volume - 0.5).abs() < f32::EPSILON);
+}
+
+struct FixedMeta;
+
+impl TrackMetadata for FixedMeta {
+    fn lookup(&self, track_id: i64) -> Option<TrackMeta> {
+        if track_id != 1 {
+            return None;
+        }
+        Some(TrackMeta {
+            title: Some("Faixa".to_string()),
+            artist: Some("Artista".to_string()),
+            album: Some("Álbum".to_string()),
+            image_id: Some("https://images.example/aa".to_string()),
+            duration_ms: Some(1_000),
+        })
+    }
+}
+
+fn wait_snapshot(
+    player: &Player,
+    timeout: Duration,
+    ready: impl Fn(&talune_protocol::payloads::StatusSnapshot) -> bool,
+) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let snapshot = player.snapshot();
+        if ready(&snapshot) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "snapshot não convergiu: {snapshot:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn repeat_change_emits_playback_state_and_updates_snapshot() {
+    let mut harness = harness(vec![], false);
+    harness.player.set_repeat(Repeat::All);
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::State(state) if state.repeat.as_deref() == Some("All")),
+    );
+    assert_eq!(harness.player.snapshot().repeat, "All");
+    harness.player.set_repeat(Repeat::All);
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::State(state) if state.repeat.as_deref() == Some("All")),
+    );
+}
+
+#[test]
+fn previous_above_3s_restarts_the_same_track_without_ending_it() {
+    let source = SourceResolver::new(tone(1, RATE as usize * 20, RATE));
+    let seeks = source.seeks.clone();
+    let mut harness = harness_resolver(Arc::new(source), false);
+    harness.player.play(request(vec![1, 2], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.seek(4.0);
+    wait_snapshot(&harness.player, Duration::from_secs(2), |snapshot| {
+        snapshot.position_ms > 3_000
+    });
+    let _ = drain_events(&mut harness.events, Duration::from_millis(20));
+    harness.player.previous();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let seen = seeks.lock().unwrap().clone();
+        let restarted = seen
+            .windows(2)
+            .any(|pair| pair[0] >= 4 * u64::from(RATE) && pair[1] == 0);
+        if restarted {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "seek de restart ausente: {seen:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let events = drain_events(&mut harness.events, Duration::from_millis(80));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, PlayerEvent::TrackEnded(_))),
+        "{events:?}"
+    );
+    assert_eq!(harness.player.snapshot().index, 0);
+}
+
+#[test]
+fn previous_at_3s_goes_back_one_track() {
+    let mut harness = harness(
+        vec![
+            (1, tone(1, RATE as usize * 10, RATE), 0),
+            (2, tone(2, RATE as usize * 10, RATE), 0),
+        ],
+        false,
+    );
+    harness.player.play(request(vec![1, 2], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.next();
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 2),
+    );
+    harness.player.pause();
+    wait_snapshot(&harness.player, Duration::from_secs(2), |snapshot| {
+        snapshot.status == playback_states::PAUSED
+    });
+    harness.player.seek(3.0);
+    wait_snapshot(&harness.player, Duration::from_secs(2), |snapshot| {
+        snapshot.position_ms == 3_000 && snapshot.index == 1
+    });
+    let _ = drain_events(&mut harness.events, Duration::from_millis(20));
+    harness.player.previous();
+    let events = collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    let ended = events.iter().find_map(|event| match event {
+        PlayerEvent::TrackEnded(ended) => Some(ended),
+        _ => None,
+    });
+    let ended = ended.expect("track.ended");
+    assert!(!ended.completed);
+    assert_eq!(harness.player.snapshot().index, 0);
+}
+
+#[test]
+fn previous_on_the_first_track_seeks_zero() {
+    let source = SourceResolver::new(tone(1, RATE as usize * 10, RATE));
+    let seeks = source.seeks.clone();
+    let mut harness = harness_resolver(Arc::new(source), false);
+    harness.player.play(request(vec![1], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.pause();
+    wait_snapshot(&harness.player, Duration::from_secs(2), |snapshot| {
+        snapshot.status == playback_states::PAUSED
+    });
+    harness.player.seek(1.0);
+    wait_snapshot(&harness.player, Duration::from_secs(2), |snapshot| {
+        snapshot.position_ms == 1_000
+    });
+    harness.player.previous();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let seen = seeks.lock().unwrap().clone();
+        if seen.last() == Some(&0) && seen.iter().any(|frame| *frame == u64::from(RATE)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "seek 0 ausente: {seen:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(harness.player.snapshot().index, 0);
+}
+
+#[test]
+fn manual_next_with_repeat_one_advances() {
+    let mut harness = harness(
+        vec![
+            (1, tone(1, RATE as usize * 10, RATE), 0),
+            (2, tone(2, RATE as usize * 10, RATE), 0),
+        ],
+        false,
+    );
+    harness.player.set_repeat(Repeat::One);
+    harness.player.play(request(vec![1, 2], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.next();
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 2),
+    );
+    assert_eq!(harness.player.snapshot().index, 1);
+}
+
+#[test]
+fn unknown_duration_publishes_zero() {
+    let mut source = SourceResolver::new(tone(1, RATE as usize * 8, RATE));
+    source.unknown_total = true;
+    let mut harness = harness_resolver(Arc::new(source), false);
+    harness.player.play(request(vec![1], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    wait_snapshot(&harness.player, Duration::from_secs(2), |snapshot| {
+        snapshot.position_ms > 0 && snapshot.duration_ms == 0
+    });
+}
+
+#[test]
+fn natural_queue_end_keeps_the_final_position() {
+    let mut harness = harness(vec![(1, tone(1, 400, RATE), 0)], false);
+    harness.player.play(request(vec![1], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), stopped);
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.status, playback_states::STOPPED);
+    assert_eq!(snapshot.duration_ms, 50);
+    assert!(snapshot.position_ms > 0, "{snapshot:?}");
+}
+
+#[test]
+fn position_is_silent_while_buffering_and_emitted_when_it_clears() {
+    let buffering = Arc::new(AtomicBool::new(false));
+    let resolver = Arc::new(StallingResolver {
+        decoded: tone(1, RATE as usize * 10, RATE),
+        buffering: buffering.clone(),
+    });
+    let mut harness = harness_resolver(resolver, false);
+    harness.player.play(request(vec![1], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::State(state) if state.status == playback_states::PLAYING),
+    );
+    let _ = drain_events(&mut harness.events, Duration::from_millis(20));
+    buffering.store(true, Ordering::SeqCst);
+    wait_buffering(&harness.player, Some(true), Duration::from_secs(2));
+    let _ = drain_events(&mut harness.events, Duration::from_millis(20));
+    let held = drain_events(&mut harness.events, Duration::from_millis(1_200));
+    assert!(
+        !held
+            .iter()
+            .any(|event| matches!(event, PlayerEvent::Position(_))),
+        "{held:?}"
+    );
+    buffering.store(false, Ordering::SeqCst);
+    let cleared = collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(event, PlayerEvent::Position(_))
+    });
+    assert!(cleared.iter().any(|event| {
+        matches!(event, PlayerEvent::State(state) if state.buffering == Some(false))
+    }));
+}
+
+#[test]
+fn missing_negotiated_format_hides_output_and_clears_bit_perfect() {
+    let mut harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    harness.player.play(request(vec![1], true));
+    collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(
+            event,
+            PlayerEvent::TrackStarted(started)
+                if started.track_id == 1
+                    && !started.bit_perfect
+                    && started.output.is_none()
+                    && started.converted.is_none()
+        )
+    });
+    let snapshot = harness.player.snapshot();
+    assert!(!snapshot.bit_perfect);
+    assert!(snapshot.output.is_none());
+    assert!(snapshot.converted.is_none());
+}
+
+#[test]
+fn negotiated_format_sets_bit_perfect_only_when_exclusive_and_equal() {
+    let mut harness = harness(vec![(1, tone(1, RATE as usize * 8, RATE), 0)], false);
+    harness.state.lock().unwrap().negotiated = Some(NegotiatedFormat {
+        sample_rate: RATE,
+        channels: 1,
+        bits: 16,
+        valid_bits: 16,
+    });
+    harness.player.play(request(vec![1], true));
+    collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(
+            event,
+            PlayerEvent::TrackStarted(started)
+                if started.bit_perfect && started.converted == Some(false)
+        )
+    });
+    wait_snapshot(&harness.player, Duration::from_secs(2), |snapshot| {
+        snapshot.bit_perfect && snapshot.converted == Some(false)
+    });
+    let snapshot = harness.player.snapshot();
+    assert_eq!(
+        snapshot.output.as_ref().map(|format| format.sample_rate),
+        Some(RATE)
+    );
+}
+
+#[test]
+fn shared_output_is_never_bit_perfect_even_when_formats_match() {
+    let mut harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    harness.state.lock().unwrap().negotiated = Some(NegotiatedFormat {
+        sample_rate: RATE,
+        channels: 1,
+        bits: 16,
+        valid_bits: 16,
+    });
+    harness.player.play(request(vec![1], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(
+            event,
+            PlayerEvent::TrackStarted(started)
+                if !started.bit_perfect && started.converted == Some(false)
+        )
+    });
+}
+
+#[test]
+fn track_started_omits_url_image_id_and_keeps_optional_meta() {
+    let mut harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    harness.player.set_track_metadata(Arc::new(FixedMeta));
+    harness.player.play(request(vec![1], false));
+    let events = collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    let PlayerEvent::TrackStarted(started) = events.last().expect("evento") else {
+        panic!("track.started ausente");
+    };
+    assert_eq!(started.title.as_deref(), Some("Faixa"));
+    assert_eq!(started.artist.as_deref(), Some("Artista"));
+    assert_eq!(started.album.as_deref(), Some("Álbum"));
+    assert_eq!(started.image_id, None);
+    assert_eq!(started.duration_ms, Some(1_000));
 }
