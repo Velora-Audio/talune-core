@@ -1,18 +1,25 @@
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
+use talune_api::{parse_quality, Catalog, LoginManager, V1Client};
 use talune_player::{OutputError, PlayRequest, Player};
 use talune_protocol::{
-    error_codes, methods,
+    capabilities, error_codes, methods,
     payloads::{
-        DeviceSelectParams, ExclusiveSetParams, PlayParams, QueueSetParams, SeekParams,
-        VolumeSetParams,
+        DeviceSelectParams, ExclusiveSetParams, PlayParams, QualitySetParams, QueueSetParams,
+        SeekParams, VolumeSetParams,
     },
 };
 
 pub use talune_protocol::ProtocolError;
 
+mod auth;
+mod catalog;
+mod library;
 mod queue;
+mod search;
+use catalog::CatalogApi;
 use queue::QueueState;
 
 pub struct Snapshot {
@@ -23,6 +30,12 @@ pub struct Snapshot {
 pub struct Dispatcher {
     player: Arc<Player>,
     queue: Mutex<QueueState>,
+    catalog: Option<Catalog>,
+    api_client: Option<V1Client>,
+    api_user: Option<String>,
+    library_path: Option<PathBuf>,
+    login: Option<LoginManager>,
+    country: String,
 }
 
 impl Dispatcher {
@@ -30,11 +43,61 @@ impl Dispatcher {
         Self {
             player,
             queue: Mutex::new(QueueState::default()),
+            catalog: None,
+            api_client: None,
+            api_user: None,
+            library_path: None,
+            login: None,
+            country: "BR".to_string(),
         }
     }
 
+    pub fn with_catalog(mut self, catalog: Catalog) -> Self {
+        self.catalog = Some(catalog);
+        self
+    }
+
+    pub fn with_api(mut self, client: V1Client, user: impl Into<String>) -> Self {
+        self.api_client = Some(client);
+        self.api_user = Some(user.into());
+        self
+    }
+
+    pub fn with_library(mut self, path: PathBuf) -> Self {
+        self.library_path = Some(path);
+        self
+    }
+
+    pub fn with_login(mut self, login: LoginManager) -> Self {
+        self.login = Some(login);
+        self
+    }
+
+    pub fn with_country(mut self, country: impl Into<String>) -> Self {
+        self.country = country.into();
+        self
+    }
+
     pub fn capabilities(&self) -> Vec<String> {
-        Vec::new()
+        let mut names = Vec::new();
+        if let Some(catalog) = self.catalog.as_ref() {
+            names.extend(catalog::advertised(
+                <Catalog as CatalogApi>::guest_available(catalog),
+            ));
+        }
+        if self.api_client.is_some() {
+            names.push(capabilities::PLAYBACK.to_owned());
+            names.push(capabilities::LYRICS.to_owned());
+        }
+        if self.library_path.is_some() {
+            names.push(capabilities::LIBRARY.to_owned());
+        }
+        if self.login.is_some() {
+            names.push(capabilities::AUTH.to_owned());
+            names.push(capabilities::AUTH_DEVICE.to_owned());
+            names.push(capabilities::AUTH_EXTERNAL.to_owned());
+        }
+        names
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -142,6 +205,111 @@ impl Dispatcher {
                 serde_json::to_value(devices)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "devices inválidos"))
             }
+            methods::QUALITY_SET => {
+                let parsed: QualitySetParams = serde_json::from_value(params.clone())
+                    .map_err(|_| invalid("quality ausente"))?;
+                let quality =
+                    parse_quality(&parsed.quality).ok_or_else(|| invalid("quality inválida"))?;
+                self.player.set_quality(quality.to_string());
+                Ok(json!({}))
+            }
+            methods::CATALOG_HOME
+            | methods::CATALOG_ARTIST
+            | methods::CATALOG_ALBUM
+            | methods::CATALOG_PLAYLIST
+            | methods::CATALOG_MORE => {
+                let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
+                let page = catalog::dispatch(api, method, params).await?;
+                serde_json::to_value(page)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "catalog inválido"))
+            }
+            methods::SEARCH => {
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                let req = search::request(params)?;
+                if req.scope == talune_protocol::search_scopes::LIBRARY
+                    && self.library_path.is_none()
+                {
+                    return Err(unsupported(method));
+                }
+                let live = search::Live {
+                    client,
+                    library_path: self.library_path.as_deref(),
+                };
+                let results = search::dispatch(&live, params).await?;
+                serde_json::to_value(results)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "busca inválida"))
+            }
+            methods::SUGGEST => {
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                let (query, limit) = search::suggest_params(params)?;
+                let suggestions = client
+                    .autocomplete(&query, limit)
+                    .await
+                    .map_err(internal_retryable)?;
+                serde_json::to_value(suggestions)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "sugestão inválida"))
+            }
+            methods::TRACK => {
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                let id = search::track_id(params)?;
+                Ok(client.track(id).await.map_err(internal_retryable)?)
+            }
+            methods::LYRICS => {
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                let id = search::lyrics_id(params)?;
+                Ok(client.lyrics(id).await.map_err(internal_retryable)?)
+            }
+            methods::LIBRARY_QUERY => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                let api = library::FileLibrary::new(path.to_path_buf());
+                let result = library::dispatch(&api, params).await?;
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "biblioteca inválida"))
+            }
+            methods::LIBRARY_STATS => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                library::stats_of(path)
+            }
+            methods::LIBRARY_SYNC => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                let user = self
+                    .api_user
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                library::sync_with(path, client, user).await
+            }
+            methods::AUTH_STATUS
+            | methods::AUTH_LOGIN
+            | methods::AUTH_COMPLETE
+            | methods::AUTH_LOGOUT => {
+                let api = self.login.as_ref().ok_or_else(|| unsupported(method))?;
+                auth::dispatch(api, method, params, &self.country).await
+            }
             other => Err(ProtocolError::new(
                 error_codes::UNSUPPORTED_METHOD,
                 format!("método não suportado: {other}"),
@@ -163,6 +331,17 @@ impl Dispatcher {
 
 fn invalid(message: impl Into<String>) -> ProtocolError {
     ProtocolError::new(error_codes::INVALID_REQUEST, message)
+}
+
+fn unsupported(method: &str) -> ProtocolError {
+    ProtocolError::new(
+        error_codes::UNSUPPORTED_METHOD,
+        format!("método não suportado: {method}"),
+    )
+}
+
+fn internal_retryable(error: impl std::fmt::Display) -> ProtocolError {
+    ProtocolError::new(error_codes::INTERNAL, error.to_string()).retryable()
 }
 
 fn output_error(error: OutputError) -> ProtocolError {
