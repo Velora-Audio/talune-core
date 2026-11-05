@@ -1,8 +1,14 @@
 use std::sync::{Arc, Mutex};
 
-use serde_json::Value;
-use talune_player::Player;
-use talune_protocol::{error_codes, methods};
+use serde_json::{json, Value};
+use talune_player::{PlayRequest, Player};
+use talune_protocol::{
+    error_codes, methods,
+    payloads::{
+        DeviceSelectParams, ExclusiveSetParams, PlayParams, QueueSetParams, SeekParams,
+        VolumeSetParams,
+    },
+};
 
 pub use talune_protocol::ProtocolError;
 
@@ -38,10 +44,85 @@ impl Dispatcher {
         }
     }
 
-    pub async fn dispatch(&self, method: &str, _params: &Value) -> Result<Value, ProtocolError> {
+    pub async fn dispatch(&self, method: &str, params: &Value) -> Result<Value, ProtocolError> {
         match method {
             methods::STATUS => Ok(self.status_value()),
             methods::QUEUE_GET => Ok(self.queue_value()),
+            methods::PAUSE => {
+                self.player.pause();
+                Ok(json!({}))
+            }
+            methods::RESUME => {
+                self.player.resume();
+                Ok(json!({}))
+            }
+            methods::STOP => {
+                self.player.stop();
+                Ok(json!({}))
+            }
+            methods::SEEK => {
+                let seconds = seek_seconds(params)?;
+                self.player.seek(seconds);
+                Ok(json!({}))
+            }
+            methods::NEXT => {
+                self.player.next();
+                Ok(json!({}))
+            }
+            methods::PREVIOUS => {
+                self.player.previous();
+                Ok(json!({}))
+            }
+            methods::VOLUME_SET => {
+                let parsed: VolumeSetParams = serde_json::from_value(params.clone())
+                    .map_err(|_| invalid("volume ausente"))?;
+                self.player
+                    .set_volume(parsed.volume, parsed.force.unwrap_or(false));
+                Ok(json!({}))
+            }
+            methods::EXCLUSIVE_SET => {
+                let parsed: ExclusiveSetParams = serde_json::from_value(params.clone())
+                    .map_err(|_| invalid("enabled ausente"))?;
+                self.player.set_exclusive(parsed.enabled);
+                Ok(json!({}))
+            }
+            methods::DEVICE_SELECT => {
+                let parsed: DeviceSelectParams = serde_json::from_value(object_or_empty(params))
+                    .map_err(|_| invalid("params inválidos"))?;
+                self.player.set_device(parsed.device);
+                Ok(json!({}))
+            }
+            methods::PLAY => {
+                let parsed = play_params(params)?;
+                if parsed.tracks.is_empty() {
+                    return Err(ProtocolError::new(error_codes::QUEUE_EMPTY, "tracks vazio"));
+                }
+                self.queue
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .reset(&parsed.tracks);
+                self.player.play(PlayRequest {
+                    tracks: parsed.tracks,
+                    quality: parsed.quality.unwrap_or_else(|| "LOSSLESS".to_string()),
+                    device: parsed.device,
+                    autoplay: parsed.autoplay.unwrap_or(false),
+                    exclusive: parsed.exclusive.unwrap_or(false),
+                    start_seconds: sanitize_start_seconds(parsed.start_seconds),
+                    max_seconds: parsed.max_seconds,
+                    source: parsed.source,
+                });
+                Ok(json!({}))
+            }
+            methods::QUEUE_SET => {
+                let parsed = queue_set_params(params)?;
+                self.queue
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .reset(&parsed.tracks);
+                self.player
+                    .set_queue(parsed.tracks, parsed.index, parsed.source);
+                Ok(json!({}))
+            }
             other => Err(ProtocolError::new(
                 error_codes::UNSUPPORTED_METHOD,
                 format!("método não suportado: {other}"),
@@ -59,4 +140,52 @@ impl Dispatcher {
         serde_json::to_value(state.snapshot(view.tracks, view.index, view.source))
             .unwrap_or(Value::Null)
     }
+}
+
+fn invalid(message: impl Into<String>) -> ProtocolError {
+    ProtocolError::new(error_codes::INVALID_REQUEST, message)
+}
+
+fn object_or_empty(params: &Value) -> Value {
+    match params {
+        Value::Object(_) => params.clone(),
+        _ => Value::Object(Default::default()),
+    }
+}
+
+fn tracks_param(params: &Value) -> Vec<i64> {
+    params
+        .get("tracks")
+        .and_then(Value::as_array)
+        .map(|tracks| tracks.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default()
+}
+
+fn play_params(params: &Value) -> Result<PlayParams, ProtocolError> {
+    let mut map = params.as_object().cloned().unwrap_or_default();
+    map.insert("tracks".to_string(), Value::from(tracks_param(params)));
+    serde_json::from_value(Value::Object(map)).map_err(|_| invalid("params inválidos"))
+}
+
+fn queue_set_params(params: &Value) -> Result<QueueSetParams, ProtocolError> {
+    let mut map = params.as_object().cloned().unwrap_or_default();
+    map.insert("tracks".to_string(), Value::from(tracks_param(params)));
+    map.entry("index".to_string()).or_insert(Value::from(0));
+    serde_json::from_value(Value::Object(map)).map_err(|_| invalid("params inválidos"))
+}
+
+fn sanitize_start_seconds(start: Option<f64>) -> f64 {
+    match start {
+        Some(value) if value.is_finite() && value > 0.0 => value,
+        _ => 0.0,
+    }
+}
+
+fn seek_seconds(params: &Value) -> Result<f64, ProtocolError> {
+    let parsed: SeekParams =
+        serde_json::from_value(params.clone()).map_err(|_| invalid("seconds ausente"))?;
+    if !parsed.seconds.is_finite() {
+        return Err(invalid("seconds inválido"));
+    }
+    Ok(parsed.seconds.max(0.0))
 }
