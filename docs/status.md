@@ -1,6 +1,6 @@
 # Status
 
-Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH; áudio nativo em `talune-audio`; transporte do engine no core e despacho de domínio planejado no core; cliente Svelte 5 + Tauri 2 não iniciado.
+Data: 2026-11-05. Fase: core portátil na wire 1.13 para a barra do player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 não iniciado.
 
 ## Feito
 
@@ -128,10 +128,13 @@ Data: 2026-11-04. Fase: core portátil com player compartilhado e streaming DASH
 - Servidor do named pipe, sidecar WASAPI e DPAPI em `talune-audio/windows`. O
   binário `taluned-win` é o root do `talune-client` (planejado).
 - CoreAudio em `talune-audio/apple/apple-audio`.
-- Core portátil consome `talune-protocol` v1.12 (0.10.0) por path, com a versão
-  exigida declarada no workspace; busca aceita escopo catálogo/biblioteca,
-  tipos, ordenação e filtros. O player emite `playback.state` com
-  `position_ms` e `duration_ms` e implementa `previous`.
+- Core portátil consome `talune-protocol` v1.13 (0.11.0) por path, artefato
+  `0.1.1`. `repeat.set` valida `Off`/`All`/`One` e ecoa. `previous` reinicia
+  a faixa acima de 3000 ms. `next` manual com `One` avança; o fim natural
+  com `One` repete. Duração desconhecida publica 0. Fim de fila guarda a
+  posição final. `position` cala com `buffering == true`. `track` devolve
+  `TrackDetail`. `Output::negotiated_format()` default `None` força
+  `bit_perfect` falso e omite `output`/`converted`.
   Spec em `talune-protocol/docs/specs/2026-11-01-search-scope-filters.md`.
 - Alinhamento ao wire v1.12: `quality.set` (aditivo) coberto por fixtures do
   pacote em `talune-player/tests/payload.rs`, alias `HI_RES` aceito em

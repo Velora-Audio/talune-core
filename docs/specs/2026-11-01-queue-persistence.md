@@ -82,7 +82,7 @@ Estender o `QueueState` do core (JSON em `queue_state.payload`):
   "seed": 7,
   "shuffled": true,
   "original": [456, 123],
-  "repeat": "off",
+  "repeat": "Off",
   "scope": "playlist:abc",
   "quality": "LOSSLESS",
   "origin": "playlist",
@@ -96,7 +96,7 @@ Regras:
   linha, sem falhar o boot (regra adotada: dado ruim vira vazio).
 - `index` fora do intervalo → prende no último válido; fila vazia →
   `index` 0. `position_ms` negativo ou além da duração → 0.
-- `repeat` em `off|all|one`; valor estranho vira `off`.
+- `repeat` em `Off|All|One`; valor estranho vira `Off`. A persistência em disco continua fora desta fatia.
 - `original` só quando `shuffled`; `seed`/`shuffled` seguem a semântica
   atual do `queue.shuffle`.
 - `scope`/`origin`/`quality` informativos (de onde veio, não ordem de
