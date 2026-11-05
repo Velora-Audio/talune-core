@@ -133,6 +133,11 @@ Core e protocol:
 - `cargo fmt --all --check`
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo test`
+- `cargo build --release`
+- `cargo check --target aarch64-apple-darwin` (job `targets`; target
+  instalado via toolchain; `x86_64-apple-darwin` omitido, fora dos alvos)
+
+Matriz do job `test`: `ubuntu-latest`, `windows-latest`, `macos-latest`.
 
 O CI do core faz checkout de `talune-protocol` ao lado do core, com o segredo
 `TALUNE_REPOS_TOKEN` (leitura no repo privado do protocolo).

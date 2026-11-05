@@ -19,8 +19,10 @@ Testes existentes (rodam via `cargo test`):
 | `decodes_flac_fixture` | `crates/talune-playback/tests/decode.rs` | FLAC 16/44.1, hash PCM |
 
 CI (`.github/workflows/ci.yml`): `cargo fmt --all --check`,
-`cargo clippy --all-targets -- -D warnings`, `cargo test`, matriz
-ubuntu + windows.
+`cargo clippy --all-targets -- -D warnings`, `cargo test`,
+`cargo build --release`, matriz ubuntu + windows + macos, mais
+`cargo check --target aarch64-apple-darwin` (target instalado no job;
+`x86_64-apple-darwin` omitido, fora dos alvos).
 
 ## 2. Unitários obrigatórios (cobrir)
 
@@ -77,7 +79,10 @@ entrarem.
 
 - `cargo fmt --all --check`
 - `cargo clippy --all-targets -- -D warnings`
-- `cargo test` (ubuntu + windows)
+- `cargo test` (ubuntu + windows + macos)
+- `cargo build --release` (ubuntu + windows + macos)
+- `cargo check --target aarch64-apple-darwin` (job `targets`, ubuntu; sem
+  `x86_64-apple-darwin`, fora dos alvos)
 - pendências: secret scan, build GNU release, fixtures check
 
 ## 7. Definição de pronto
