@@ -437,10 +437,14 @@ O cliente cobre, em `talune-engine-pipe`:
 - lacuna em `seq` disparando `session.resync` e snapshot novo;
 - `session.shutdown` seguido de `Stopped`, distinto de queda com `Lost`;
 - servidor sem `session.v1`; `session.open` sem resposta e `session.subscribe`
-  sem resposta, ambos reabrindo a conexão sem ficar surdos;
-- close do cliente drenando os eventos pendentes antes de `Stopped`;
+  sem resposta ou com erro, todos reabrindo a conexão com `session.close`
+  best-effort e sem ficar surdos;
+- close do cliente drenando os eventos pendentes antes de `Stopped`, inclusive
+  rajada de 200 eventos em rodada repetida;
 - `Subscribe` filtrando família não pedida;
-- supervisão substituindo o processo filho sem deixar órfão;
+- supervisão substituindo o processo filho sem deixar órfão, com `spawn`
+  falho preservando o filho vivo e 10 trocas seguidas deixando só o último
+  vivo;
 - saída com teto de tempo para o `stop` e ordem `stop` antes de `kill`.
 
 O servidor deve cobrir o par: snapshot na abertura, resposta de `Resync`,

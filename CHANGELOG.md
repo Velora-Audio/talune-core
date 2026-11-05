@@ -30,8 +30,11 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Fixed
 
+- `talune-engine-pipe`: `Supervisor::spawn` sobe o processo novo antes de
+  encerrar o anterior. Falha no `spawn` mantém o filho saudável rastreado,
+  em vez de matar o sidecar em uso e guardar um processo morto.
 - `talune-engine-pipe`: o supervisor mantém no máximo um processo do sidecar
-  vivo. `spawn` mata e colhe o filho anterior antes de substituí-lo, e
+  vivo. `spawn` substitui o filho anterior pelo novo e colhe o antigo, e
   `try_start` é idempotente: não sobe outro processo enquanto o atual está
   vivo. `kill` encerra o processo rastreado. Corrige o vazamento medido no S4
   (pico de 3 processos e `kill` deixando o sidecar vivo).

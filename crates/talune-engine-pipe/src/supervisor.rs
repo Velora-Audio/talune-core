@@ -67,12 +67,11 @@ impl Supervisor {
     }
 
     pub fn spawn(&self, mut command: Command) -> io::Result<()> {
-        let mut slot = self.child.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(child) = slot.as_mut() {
-            stop_child(child);
-        }
         let child = command.spawn()?;
-        *slot = Some(child);
+        let mut slot = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(mut previous) = slot.replace(child) {
+            stop_child(&mut previous);
+        }
         Ok(())
     }
 
@@ -286,6 +285,65 @@ mod tests {
         wait_until_dead(first);
         supervisor.kill();
         wait_until_dead(second);
+        assert_eq!(supervisor.poll(), ProcessState::Idle);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_failed_spawn_keeps_the_previous_child() {
+        let supervisor = Supervisor::new();
+        #[cfg(windows)]
+        let directory =
+            std::env::temp_dir().join(format!("talune-supervisor-keep-{}", std::process::id()));
+        #[cfg(windows)]
+        std::fs::create_dir_all(&directory).expect("temp directory");
+        #[cfg(windows)]
+        let first = sleeper(&directory, "keep.pid");
+        #[cfg(not(windows))]
+        let first = {
+            let mut command = Command::new("sleep");
+            command.arg("30");
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            command
+        };
+        supervisor.spawn(first).expect("spawn");
+        assert_eq!(supervisor.poll(), ProcessState::Running);
+        let missing = if cfg!(windows) {
+            Command::new("talune-missing-binary-xyz.exe")
+        } else {
+            Command::new("/talune-missing-binary-xyz")
+        };
+        assert!(supervisor.spawn(missing).is_err());
+        assert_eq!(supervisor.poll(), ProcessState::Running);
+        supervisor.kill();
+        assert_eq!(supervisor.poll(), ProcessState::Idle);
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn repeated_spawns_leave_only_the_latest_child_alive() {
+        let supervisor = Supervisor::new();
+        let directory =
+            std::env::temp_dir().join(format!("talune-supervisor-loop-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temp directory");
+        let mut previous: Option<u32> = None;
+        for index in 0..10 {
+            let marker = format!("round-{index}.pid");
+            supervisor
+                .spawn(sleeper(&directory, &marker))
+                .expect("spawn");
+            let current = wait_for_pid(&directory.join(&marker));
+            if let Some(dead) = previous {
+                wait_until_dead(dead);
+            }
+            previous = Some(current);
+        }
+        supervisor.kill();
+        if let Some(last) = previous {
+            wait_until_dead(last);
+        }
         assert_eq!(supervisor.poll(), ProcessState::Idle);
         let _ = std::fs::remove_dir_all(&directory);
     }
