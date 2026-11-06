@@ -160,6 +160,7 @@ fn state_of(status: &LoginStatus, country: &str) -> AuthState {
         expires_at: None,
         country: status.logged_in.then(|| country.to_owned()),
         pending: status.pending.is_some().then_some(true),
+        profile: None,
     }
 }
 
