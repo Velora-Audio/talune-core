@@ -279,6 +279,7 @@ fn probe_params(method: &str) -> Value {
     match method {
         methods::SEEK => json!({"seconds": 0.0}),
         methods::VOLUME_SET => json!({"volume": 0.5}),
+        methods::REPEAT_SET => json!({"mode": "Off"}),
         methods::EXCLUSIVE_SET => json!({"enabled": false}),
         methods::DEVICE_SELECT => json!({}),
         methods::PLAY => json!({"tracks": [1]}),
@@ -381,6 +382,7 @@ fn every_wire_method_is_classified() {
             methods::DEVICE_SELECT,
             methods::EXCLUSIVE_SET,
             methods::VOLUME_SET,
+            methods::REPEAT_SET,
             methods::QUALITY_SET,
         ]
     );
@@ -476,6 +478,42 @@ fn volume_set_updates_snapshot() {
         .dispatch(methods::VOLUME_SET, &json!({"force": true}))
         .unwrap_err();
     assert_eq!(missing.code, error_codes::INVALID_REQUEST);
+}
+
+#[test]
+fn repeat_set_updates_snapshot_and_rejects_an_unknown_mode() {
+    let harness = Harness::stopped();
+    assert_eq!(
+        harness
+            .dispatch(methods::REPEAT_SET, &json!({"mode": "All"}))
+            .unwrap(),
+        json!({})
+    );
+    harness.poll(|| harness.player.snapshot().repeat == "All");
+    assert_eq!(
+        harness
+            .dispatch(methods::REPEAT_SET, &json!({"mode": "All"}))
+            .unwrap(),
+        json!({})
+    );
+    assert_eq!(harness.player.snapshot().repeat, "All");
+    for params in [
+        json!({}),
+        json!({"mode": "off"}),
+        json!({"mode": 1}),
+        json!({"repeat": "One"}),
+    ] {
+        let error = harness.dispatch(methods::REPEAT_SET, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+        assert_eq!(harness.player.snapshot().repeat, "All");
+    }
+    assert_eq!(
+        harness
+            .dispatch(methods::REPEAT_SET, &json!({"mode": "Off"}))
+            .unwrap(),
+        json!({})
+    );
+    harness.poll(|| harness.player.snapshot().repeat == "Off");
 }
 
 #[test]
@@ -1119,6 +1157,7 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
         (methods::DEVICE_SELECT, json!({})),
         (methods::EXCLUSIVE_SET, json!({"enabled": false})),
         (methods::VOLUME_SET, json!({"volume": 0.5})),
+        (methods::REPEAT_SET, json!({"mode": "Off"})),
         (methods::QUALITY_SET, json!({"quality": "LOSSLESS"})),
         (methods::CATALOG_HOME, json!({"limit": 101})),
         (methods::CATALOG_ARTIST, json!({"id": " "})),
@@ -1143,7 +1182,7 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
         ),
         (methods::AUTH_LOGOUT, json!({})),
     ];
-    assert_eq!(supported.len(), 33);
+    assert_eq!(supported.len(), 34);
     for (method, params) in supported {
         match harness.dispatch(method, &params) {
             Ok(_) => {}

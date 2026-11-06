@@ -1,6 +1,6 @@
 # Rota do Talune Core
 
-Atualizado em 2026-11-04. Este repositório inicia um histórico novo.
+Atualizado em 2026-11-05. Este repositório inicia um histórico novo.
 
 Leia este arquivo antes de qualquer tarefa. Se código e documento divergirem,
 o código vence: corrija o documento antes de continuar.
@@ -58,7 +58,7 @@ o código vence: corrija o documento antes de continuar.
 | `taluned-win` named pipe + JSON Lines | `talune-client` (root, planejado) e `talune-audio` (servidor) | servidor feito em `talune-audio`; root pendente |
 | Transporte do engine (cliente) | `crates/talune-engine-pipe` | feito; framing, cliente do named pipe, handshake, sessão, snapshot, `seq`, `Resync`, `Subscribe`, encerramento anunciado, supervisão e fake server ([spec](specs/2026-11-04-engine-pipe-session-protocol.md)); lado servidor no `talune-audio` |
 | Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; home de usuário usa `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`; adaptadores e cliente pendentes ([spec](specs/2026-10-31-catalog-guest.md), [home personalizada](specs/2026-11-01-home-personalized.md)) |
-| Contrato de mensagens | `talune-protocol` | v1.12 no protocolo; core consome 0.10.0 |
+| Contrato de mensagens | `talune-protocol` | v1.13 no protocolo; core consome 0.11.0 |
 
 ## 3. Não implementado
 
@@ -75,6 +75,13 @@ Não afirmar que existe:
 - Letras por palavra ou sílaba.
 - Atmos, DRM, Widevine, PlayReady ou FairPlay.
 - Playlist local própria.
+- `queue.shuffle` com `scope`: a spec unificada pede resolver o item, montar
+  a fila e devolver `source`. O código ignora `scope` e embaralha a fila
+  atual. Parado: a biblioteca não guarda ordem original de álbum nem faixas
+  de playlist, e a spec não decide catálogo contra favoritos locais, o
+  algoritmo do índice do artista, o `title` de `source` da biblioteca, nem
+  quando responder `unauthorized` ("sessão necessária") ou `not_found`.
+  Sem persistência de seed/pivô/escopo, que já era pendência.
 - Detalhe de mix no catálogo: o core resolve o item (`playlist` com
   `subtype=mix`) por `pages/mix?mixId=...` com fallback `playlists/{id}`
   ([home personalizada](specs/2026-11-01-home-personalized.md) §8); capa da

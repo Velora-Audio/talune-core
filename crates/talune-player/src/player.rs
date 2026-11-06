@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use talune_protocol::payloads::{
-    DeviceInfo, DeviceLost, DeviceRecovered, ErrorEvent, FinishedTrack, OutputFallback,
-    PlaybackState, Position, QueueChanged, QueueSource, StatusSnapshot, TrackEnded, TrackStarted,
+    DeviceInfo, DeviceLost, DeviceRecovered, ErrorEvent, FallbackInfo, FinishedTrack,
+    NegotiatedFormat, OutputFallback, PlaybackState, Position, QueueChanged, QueueSource,
+    StatusSnapshot, TrackEnded, TrackStarted,
 };
 use talune_protocol::{error_codes, playback_states, repeat_modes};
 use tokio::runtime::Handle;
@@ -29,6 +30,7 @@ const WRITE_CHUNK_FRAMES: usize = 4096;
 const PRELOAD_REMAINING_SECONDS: f64 = 30.0;
 const BUFFERING_DELAY: Duration = Duration::from_millis(250);
 const EVENT_CAPACITY: usize = 256;
+const PREVIOUS_RESTART_MS: u64 = 3000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Repeat {
@@ -46,6 +48,28 @@ impl Repeat {
             Repeat::One => repeat_modes::ONE,
         }
     }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            repeat_modes::OFF => Some(Self::Off),
+            repeat_modes::ALL => Some(Self::All),
+            repeat_modes::ONE => Some(Self::One),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrackMeta {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub image_id: Option<String>,
+    pub duration_ms: Option<u64>,
+}
+
+pub trait TrackMetadata: Send + Sync {
+    fn lookup(&self, track_id: i64) -> Option<TrackMeta>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -109,6 +133,7 @@ enum Command {
     },
     SetDevice(Option<String>),
     SetExclusive(bool),
+    SetTrackMetadata(Arc<dyn TrackMetadata>),
     Shutdown,
 }
 
@@ -218,6 +243,10 @@ impl Player {
         self.send(Command::SetRepeat(repeat));
     }
 
+    pub fn set_track_metadata(&self, metadata: Arc<dyn TrackMetadata>) {
+        self.send(Command::SetTrackMetadata(metadata));
+    }
+
     pub fn set_shuffle(&self, seed: u32) {
         self.send(Command::SetShuffle(seed));
     }
@@ -311,6 +340,9 @@ fn empty_snapshot() -> StatusSnapshot {
         quality_tier: None,
         quality_label: None,
         volume_forced: None,
+        output: None,
+        converted: None,
+        fallback: None,
     }
 }
 
@@ -426,6 +458,11 @@ struct Engine {
     device_name: Option<String>,
     mode: Option<OutputMode>,
     fallback_reason: Option<String>,
+    fallback: Option<FallbackInfo>,
+    negotiated: Option<NegotiatedFormat>,
+    converted: Option<bool>,
+    retained: Option<Position>,
+    metadata: Option<Arc<dyn TrackMetadata>>,
     buffering: Option<bool>,
     buffering_since: Option<Instant>,
     buffering_dirty: bool,
@@ -487,6 +524,11 @@ impl Engine {
             device_name: None,
             mode: None,
             fallback_reason: None,
+            fallback: None,
+            negotiated: None,
+            converted: None,
+            retained: None,
+            metadata: None,
             buffering: None,
             buffering_since: None,
             buffering_dirty: false,
@@ -569,12 +611,16 @@ impl Engine {
             Command::SetRepeat(repeat) => {
                 self.repeat = repeat;
                 self.reset_next();
+                self.emit_state();
+                self.publish();
             }
             Command::SetShuffle(seed) => self.shuffle_tail(seed),
             Command::SetQuality(quality) => self.set_quality(quality),
             Command::SetVolume { volume, force } => {
                 self.volume_forced = force;
                 self.volume = if self.volume_locked() { 1.0 } else { volume };
+                self.emit_state();
+                self.publish();
             }
             Command::SetDevice(device) => {
                 self.device = device;
@@ -586,6 +632,9 @@ impl Engine {
                     self.volume = 1.0;
                 }
                 self.reopen_heard();
+            }
+            Command::SetTrackMetadata(metadata) => {
+                self.metadata = Some(metadata);
             }
             Command::Shutdown => {}
         }
@@ -623,6 +672,7 @@ impl Engine {
         let Some(track_id) = self.queue.get(index).copied() else {
             return;
         };
+        self.retained = None;
         self.reset_buffering();
         self.buffered_fallback = false;
         let ready = match std::mem::replace(&mut self.next, NextSlot::Idle) {
@@ -865,10 +915,23 @@ impl Engine {
     }
 
     fn following(&self, index: usize) -> Option<usize> {
+        self.following_with(self.repeat, index)
+    }
+
+    fn manual_following(&self, index: usize) -> Option<usize> {
+        let repeat = if self.repeat == Repeat::One {
+            Repeat::Off
+        } else {
+            self.repeat
+        };
+        self.following_with(repeat, index)
+    }
+
+    fn following_with(&self, repeat: Repeat, index: usize) -> Option<usize> {
         if self.queue.is_empty() {
             return None;
         }
-        match self.repeat {
+        match repeat {
             Repeat::One => Some(index),
             _ if index + 1 < self.queue.len() => Some(index + 1),
             Repeat::All => Some(0),
@@ -1212,6 +1275,7 @@ impl Engine {
                     .heard_frame()
                     .unwrap_or(front.total_frames.unwrap_or(0) as usize);
                 self.finish(&front, frames, true);
+                self.retain_heard();
                 if let Some(output) = self.output.as_mut() {
                     output.drain();
                 }
@@ -1380,6 +1444,7 @@ impl Engine {
                 self.finish(&front, frame, false);
             }
         }
+        self.retain_heard();
         self.clear_playback();
         self.set_status(Status::Stopped);
     }
@@ -1402,14 +1467,45 @@ impl Engine {
     }
 
     fn previous(&mut self) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let index = self
+            .segments
+            .front()
+            .map(|front| front.index)
+            .unwrap_or(self.index)
+            .min(self.queue.len() - 1);
+        let position_ms = self.position().position_ms;
+        if index == 0 || position_ms > PREVIOUS_RESTART_MS {
+            self.restart_same();
+            return;
+        }
+        self.end_current(false);
+        self.start_track(index - 1, 0.0);
+        self.emit_queue();
+    }
+
+    fn restart_same(&mut self) {
+        if self.segments.front().is_some() {
+            self.seek(0.0);
+            return;
+        }
+        let index = self.index.min(self.queue.len() - 1);
+        self.start_track(index, 0.0);
+    }
+
+    fn end_current(&mut self, completed: bool) {
         let Some(front) = self.segments.front().cloned() else {
             return;
         };
-        if front.index > 0 {
-            self.start_track(front.index - 1, 0.0);
-            self.emit_queue();
-        } else {
-            self.seek(0.0);
+        let frame = self.heard_frame().unwrap_or(0);
+        self.finish(&front, frame, completed);
+    }
+
+    fn retain_heard(&mut self) {
+        if self.segments.front().is_some() {
+            self.retained = Some(self.position());
         }
     }
 
@@ -1419,7 +1515,7 @@ impl Engine {
         };
         self.reset_buffering();
         let frame = self.heard_frame().unwrap_or(0);
-        match self.following(front.index) {
+        match self.manual_following(front.index) {
             Some(target) => {
                 self.finish(&front, frame, false);
                 self.start_track(target, 0.0);
@@ -1604,8 +1700,14 @@ impl Engine {
                 .map(|fallback| (fallback.code, fallback.message))
         });
         self.fallback_reason = None;
+        self.fallback = None;
         if let Some((code, message)) = fallback {
             self.fallback_reason = Some(message.clone());
+            self.fallback = Some(FallbackInfo {
+                requested_mode: requested.as_str().to_string(),
+                mode: output.mode().as_str().to_string(),
+                code: code.to_string(),
+            });
             self.emit(PlayerEvent::OutputFallback(OutputFallback {
                 requested_mode: requested.as_str().to_string(),
                 mode: output.mode().as_str().to_string(),
@@ -1613,10 +1715,20 @@ impl Engine {
                 message,
             }));
         }
-        self.bit_perfect = output.bit_perfect();
+        let mode = output.mode();
+        let negotiated = output.negotiated_format();
+        self.bit_perfect = mode == OutputMode::Exclusive
+            && negotiated
+                .as_ref()
+                .is_some_and(|heard| same_format(heard, &format));
+        self.negotiated = negotiated;
+        self.converted = self
+            .negotiated
+            .as_ref()
+            .map(|heard| !same_format(heard, &format));
         self.device_id = output.device_id();
         self.device_name = output.device_name();
-        self.mode = Some(output.mode());
+        self.mode = Some(mode);
         Ok(output)
     }
 
@@ -1783,6 +1895,9 @@ impl Engine {
             }
             self.status = status;
             self.emit_state();
+            if status == Status::Playing && self.buffering != Some(true) {
+                self.emit_position_now();
+            }
         }
     }
 
@@ -1813,6 +1928,9 @@ impl Engine {
             if self.buffering == Some(true) {
                 self.buffering = Some(false);
                 self.emit_state();
+                if self.status == Status::Playing {
+                    self.emit_position_now();
+                }
             }
             return;
         }
@@ -1834,6 +1952,7 @@ impl Engine {
             buffering: self.buffering,
             position_ms: Some(position.position_ms),
             duration_ms: Some(position.duration_ms),
+            repeat: Some(self.repeat.as_str().to_string()),
             source: self.source.clone(),
         }));
     }
@@ -1842,11 +1961,16 @@ impl Engine {
         let Some(front) = self.segments.front() else {
             return;
         };
+        let meta = self
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.lookup(front.track_id));
+        let open = self.output.is_some();
         self.emit(PlayerEvent::TrackStarted(TrackStarted {
             track_id: front.track_id,
             index: front.index,
             format: front.format,
-            bit_perfect: self.bit_perfect,
+            bit_perfect: open && self.bit_perfect,
             device: self.device_name.clone(),
             device_id: self.device_id.clone(),
             mode: self.mode.map(|mode| mode.as_str().to_string()),
@@ -1857,6 +1981,14 @@ impl Engine {
             )
             .map(str::to_owned),
             quality_label: label(&front.format),
+            title: present(meta.as_ref().and_then(|meta| meta.title.clone())),
+            artist: present(meta.as_ref().and_then(|meta| meta.artist.clone())),
+            album: present(meta.as_ref().and_then(|meta| meta.album.clone())),
+            image_id: opaque_image_id(meta.as_ref().and_then(|meta| meta.image_id.clone())),
+            duration_ms: meta.as_ref().and_then(|meta| meta.duration_ms),
+            output: self.negotiated.clone().filter(|_| open),
+            converted: self.converted.filter(|_| open),
+            fallback: self.fallback.clone(),
         }));
     }
 
@@ -1868,10 +2000,20 @@ impl Engine {
     }
 
     fn emit_position(&mut self) {
-        if self.status == Status::Playing && self.last_position.elapsed() >= POSITION_INTERVAL {
-            self.emit(PlayerEvent::Position(self.position()));
-            self.last_position = Instant::now();
+        if self.status == Status::Playing
+            && self.buffering != Some(true)
+            && self.last_position.elapsed() >= POSITION_INTERVAL
+        {
+            self.emit_position_now();
         }
+    }
+
+    fn emit_position_now(&mut self) {
+        if self.buffering == Some(true) {
+            return;
+        }
+        self.emit(PlayerEvent::Position(self.position()));
+        self.last_position = Instant::now();
     }
 
     fn emit(&self, event: PlayerEvent) {
@@ -1891,10 +2033,13 @@ impl Engine {
                 let duration = front
                     .total_frames
                     .map(|total| total * 1000 / rate)
-                    .unwrap_or(position);
+                    .unwrap_or(0);
                 (position, duration)
             }
-            None => (0, 0),
+            None => self
+                .retained
+                .map(|position| (position.position_ms, position.duration_ms))
+                .unwrap_or((0, 0)),
         };
         Position {
             position_ms,
@@ -1917,7 +2062,7 @@ impl Engine {
             duration_ms: position.duration_ms,
             format: front.map(|front| front.format).unwrap_or_default(),
             device: self.device_name.clone(),
-            bit_perfect: self.bit_perfect && self.output.is_some(),
+            bit_perfect: self.output.is_some() && self.bit_perfect,
             autoplay: self.autoplay,
             repeat: self.repeat.as_str().to_string(),
             volume: self.volume,
@@ -1940,6 +2085,9 @@ impl Engine {
                 .map(str::to_owned),
             quality_label: front.and_then(|front| label(&front.format)),
             volume_forced: Some(self.volume_forced),
+            output: self.negotiated.clone().filter(|_| self.output.is_some()),
+            converted: self.converted.filter(|_| self.output.is_some()),
+            fallback: self.fallback.clone(),
         };
         if let Ok(mut shared) = self.shared.snapshot.lock() {
             *shared = snapshot;
@@ -1954,4 +2102,19 @@ impl Engine {
 
 fn seconds_to_frames(seconds: f64, sample_rate: u32) -> usize {
     (seconds.max(0.0) * f64::from(sample_rate)) as usize
+}
+
+fn same_format(negotiated: &NegotiatedFormat, source: &AudioFormat) -> bool {
+    negotiated.sample_rate == source.sample_rate
+        && negotiated.channels == source.channels
+        && negotiated.bits == source.bits
+        && negotiated.valid_bits == source.valid_bits
+}
+
+fn present(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.trim().is_empty())
+}
+
+fn opaque_image_id(value: Option<String>) -> Option<String> {
+    present(value).filter(|id| !id.contains("://"))
 }

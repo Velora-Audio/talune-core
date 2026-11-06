@@ -7,6 +7,20 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Added
+
+- Wire 1.13 no core (protocolo `0.11.0`, artefato `0.1.1`): `repeat.set`
+  valida `Off`/`All`/`One`, é idempotente e ecoa em `status.repeat` e
+  `playback.state`. `previous` acima de 3000 ms reinicia a faixa; no limite
+  ou abaixo volta uma. `next` manual com `One` avança; o fim natural com
+  `One` continua repetindo. Duração desconhecida publica 0. Fim de fila
+  guarda a posição final. `position` não sai com `buffering == true` e volta
+  quando o buffering cai. `track` devolve `TrackDetail` sem chave fora da
+  tabela e sem `image_id` que contenha `://`. `track.started` aceita
+  metadados opcionais por uma porta injetada, ausente por default.
+  `Output::negotiated_format()` default `None`: sem formato negociado,
+  `bit_perfect` fica falso e `output`/`converted` são omitidos.
+
 ### Fixed
 
 - `talune-api`: sessão irrecuperável sem refresh token derruba a sessão
