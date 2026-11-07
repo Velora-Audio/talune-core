@@ -78,6 +78,8 @@ enum Command {
     },
     Mixes,
     CatalogHome {
+        #[arg(long, value_parser = ["for_you", "editorial", "uploads"])]
+        feed: Option<String>,
         #[arg(short, long)]
         limit: Option<u32>,
         #[arg(long)]
@@ -624,6 +626,7 @@ async fn main() -> Result<()> {
             }
         }
         Command::CatalogHome {
+            feed,
             limit,
             country,
             locale,
@@ -636,6 +639,7 @@ async fn main() -> Result<()> {
             };
             let catalog = Catalog::new(auth.clone()).with_source(source);
             let params = CatalogHomeParams {
+                feed,
                 limit,
                 country,
                 locale,

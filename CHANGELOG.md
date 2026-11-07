@@ -9,6 +9,16 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `talune-api`: `Catalog::home` roteia por `feed` da wire 1.15. `for_you`
+  (ausente ou explícito) mantém `pages/for_you` como fonte primária logada,
+  com fallback `pages/my_collection_my_mixes` e base `pages/home`; `editorial`
+  consulta `pages/staff_picks` e responde `invalid_request` quando a página não
+  existe ou volta vazia; `uploads` não tem fonte comprovada e responde
+  `invalid_request` antes de pedir token; `feed` desconhecido não normaliza e
+  responde `invalid_request`. O hello anuncia sempre `catalog.feeds`. Dedupe passa a ser por seção, o teto de seções
+  sobe de 12 para 24 e `COMPACT_GRID_CARD` do v2 vira `layout: "compact"`.
+  `limit` continua sendo limite por seção. Spec em
+  [specs/2026-11-07-home-feed.md](docs/specs/2026-11-07-home-feed.md).
 - Wire 1.13 no core (protocolo `0.11.0`, artefato `0.1.1`): `repeat.set`
   valida `Off`/`All`/`One`, é idempotente e ecoa em `status.repeat` e
   `playback.state`. `previous` acima de 3000 ms reinicia a faixa; no limite

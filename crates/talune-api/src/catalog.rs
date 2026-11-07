@@ -11,7 +11,7 @@ use talune_protocol::payloads::{
     CatalogDetailParams, CatalogHomeParams, CatalogItem, CatalogMoreParams, CatalogPage,
     CatalogSection, ImageTemplate, Quality, TrackDetail,
 };
-use talune_protocol::{audiences, item_types, section_layouts};
+use talune_protocol::{audiences, catalog_feeds, item_types, section_layouts};
 
 const API_BASE: &str = "https://api.tidal.com/v1";
 const OPENAPI_BASE: &str = "https://openapi.tidal.com/v2";
@@ -24,7 +24,7 @@ const DEFAULT_LOCALE: &str = "pt-BR";
 const DEFAULT_HOME_LIMIT: u32 = 20;
 const DEFAULT_MORE_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 100;
-const MAX_HOME_SECTIONS: usize = 12;
+const MAX_HOME_SECTIONS: usize = 24;
 const PERSONALIZED_DEVICES: [&str; 2] = ["BROWSER", "DESKTOP"];
 const PERSONALIZED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
@@ -141,6 +141,26 @@ struct PageContext {
     limit: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum CatalogFeed {
+    #[default]
+    ForYou,
+    Editorial,
+    Uploads,
+}
+
+impl CatalogFeed {
+    fn parse(value: Option<&str>) -> std::result::Result<Self, CatalogError> {
+        match value {
+            None => Ok(Self::ForYou),
+            Some(catalog_feeds::FOR_YOU) => Ok(Self::ForYou),
+            Some(catalog_feeds::EDITORIAL) => Ok(Self::Editorial),
+            Some(catalog_feeds::UPLOADS) => Ok(Self::Uploads),
+            Some(_) => Err(CatalogError::InvalidRequest("feed inválido")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Cursor {
     v: u8,
@@ -211,13 +231,14 @@ impl Catalog {
         &self,
         params: &CatalogHomeParams,
     ) -> std::result::Result<CatalogPage, CatalogError> {
+        let feed = CatalogFeed::parse(params.feed.as_deref())?;
         let context = self.context(
             params.limit,
             params.country.as_deref(),
             params.locale.as_deref(),
             DEFAULT_HOME_LIMIT,
         )?;
-        let result = tokio::time::timeout(CALL_TIMEOUT, self.home_inner(&context, params))
+        let result = tokio::time::timeout(CALL_TIMEOUT, self.home_inner(&context, params, feed))
             .await
             .map_err(|_| CatalogError::Internal("tempo esgotado"))?;
         result
@@ -348,23 +369,32 @@ impl Catalog {
         &self,
         context: &PageContext,
         params: &CatalogHomeParams,
+        feed: CatalogFeed,
     ) -> std::result::Result<CatalogPage, CatalogError> {
+        if feed == CatalogFeed::Uploads {
+            return Err(CatalogError::InvalidRequest("feed uploads indisponível"));
+        }
         let token = self.token().await?;
-        let generic = self.generic_sections(context, &token.token).await?;
-        let status = self.last_status.load(Ordering::Relaxed);
-        let personalized =
-            if token.audience == audiences::USER && self.source != CatalogSource::OpenApi {
-                tokio::time::timeout(
-                    PERSONALIZED_TIMEOUT,
-                    self.fetch_personalized_sections(context, &token.token),
-                )
-                .await
-                .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-        self.last_status.store(status, Ordering::Relaxed);
-        let sections = home_sections(token.audience, personalized, generic);
+        let sections = match feed {
+            CatalogFeed::Editorial => self.editorial_sections(context, &token.token).await?,
+            _ => {
+                let generic = self.generic_sections(context, &token.token).await?;
+                let status = self.last_status.load(Ordering::Relaxed);
+                let personalized =
+                    if token.audience == audiences::USER && self.source != CatalogSource::OpenApi {
+                        tokio::time::timeout(
+                            PERSONALIZED_TIMEOUT,
+                            self.fetch_personalized_sections(context, &token.token),
+                        )
+                        .await
+                        .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                self.last_status.store(status, Ordering::Relaxed);
+                home_sections(token.audience, personalized, generic)
+            }
+        };
         let mut page = CatalogPage::new(sections);
         page.audience = Some(token.audience.to_string());
         page.country = Some(context.country.clone());
@@ -373,6 +403,22 @@ impl Catalog {
         page.ttl_seconds = Some(HOME_TTL_SECONDS);
         page.images = image_template(HOME_IMAGE_SIZES);
         Ok(page)
+    }
+
+    async fn editorial_sections(
+        &self,
+        context: &PageContext,
+        token: &str,
+    ) -> std::result::Result<Vec<CatalogSection>, CatalogError> {
+        for device in PERSONALIZED_DEVICES {
+            let value = self
+                .fetch_personal_page("pages/staff_picks", device, context, token)
+                .await;
+            if let Some(sections) = editorial_page(value, context)? {
+                return Ok(sections);
+            }
+        }
+        Err(CatalogError::InvalidRequest("feed editorial indisponível"))
     }
 
     async fn generic_sections(
@@ -1662,20 +1708,31 @@ fn home_sections(
     merge_home_sections(personalized, generic)
 }
 
+fn editorial_page(
+    value: std::result::Result<Value, CatalogError>,
+    context: &PageContext,
+) -> std::result::Result<Option<Vec<CatalogSection>>, CatalogError> {
+    match value {
+        Ok(value) => {
+            let sections = normalize_v1_page_with_title(&value, context, "Escolhas da equipe");
+            Ok((!sections.is_empty()).then_some(sections))
+        }
+        Err(CatalogError::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn merge_home_sections(
     personalized: Vec<CatalogSection>,
     generic: Vec<CatalogSection>,
 ) -> Vec<CatalogSection> {
     let mut seen_sections = std::collections::HashSet::new();
-    let mut seen_items = std::collections::HashSet::new();
     let mut sections = Vec::new();
     for mut section in personalized.into_iter().chain(generic) {
         if !seen_sections.insert((section.kind.clone(), section.id.clone())) {
             continue;
         }
-        section
-            .items
-            .retain(|item| seen_items.insert((item.item_type.clone(), item.id.clone())));
+        section.items = dedupe_items(section.items);
         if section.items.is_empty() {
             continue;
         }
@@ -1736,11 +1793,11 @@ fn normalize_v2_page(value: &Value, context: &PageContext) -> Vec<CatalogSection
             .unwrap_or_default()
             .to_ascii_uppercase();
         let (base_kind, layout) = match module_type.as_str() {
+            "COMPACT_GRID_CARD" => ("unknown", section_layouts::COMPACT),
             "COMPACT_HORIZONTAL_LIST"
             | "HORIZONTAL_LIST"
             | "HORIZONTAL_LIST_WITH_CONTEXT"
-            | "GRID_CARD"
-            | "COMPACT_GRID_CARD" => ("unknown", section_layouts::GRID),
+            | "GRID_CARD" => ("unknown", section_layouts::GRID),
             "TRACK_LIST" => ("track_list", section_layouts::LIST),
             "ARTIST_LIST" => ("artist_list", section_layouts::GRID),
             "PUBLIC_PLAYLIST_LIST" => ("playlist_list", section_layouts::GRID),
@@ -2059,7 +2116,7 @@ mod tests {
     }
 
     #[test]
-    fn home_merge_puts_personalized_first_and_dedupes_items() {
+    fn home_merge_keeps_personalized_first_and_dedupes_per_section() {
         let personalized = vec![
             test_section(
                 "mix_list",
@@ -2096,8 +2153,24 @@ mod tests {
         assert_eq!(sections[0].id, "mod-mixes");
         assert_eq!(sections[1].id, "mod-playlists");
         assert_eq!(sections[2].id, "home-tracks");
-        assert_eq!(sections[2].items.len(), 1);
+        assert_eq!(sections[2].items.len(), 3);
         assert_eq!(sections[2].items[0].id, "1");
+    }
+
+    #[test]
+    fn home_merge_dedupes_repeated_items_inside_one_section() {
+        let generic = vec![test_section(
+            "track_list",
+            "home-tracks",
+            vec![
+                test_item(item_types::TRACK, "1", "Faixa"),
+                test_item(item_types::TRACK, "1", "Faixa"),
+                test_item(item_types::TRACK, "2", "Outra"),
+            ],
+        )];
+        let sections = home_sections(audiences::USER, Vec::new(), generic);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].items.len(), 2);
     }
 
     #[test]
@@ -2119,6 +2192,7 @@ mod tests {
 
     #[test]
     fn home_caps_section_count() {
+        assert_eq!(MAX_HOME_SECTIONS, 24);
         let generic = (0..MAX_HOME_SECTIONS + 2)
             .map(|index| {
                 test_section(
@@ -2516,5 +2590,138 @@ mod tests {
     fn track_detail_rejects_a_string_id() {
         let value: Value = serde_json::from_str(r#"{"id": "1", "title": "Faixa"}"#).expect("json");
         assert!(track_detail(&value).is_none());
+    }
+
+    fn test_catalog() -> Catalog {
+        let store = Arc::new(crate::secret::memory::MemoryStore::new());
+        let auth = Auth::new(
+            crate::config::Config {
+                client_id: "talune-test".to_string(),
+                client_secret: None,
+                redirect_uri: "http://127.0.0.1/callback".to_string(),
+                scopes: String::new(),
+                country: "BR".to_string(),
+                client_unique_key: None,
+            },
+            store,
+        );
+        Catalog::new(auth)
+    }
+
+    #[test]
+    fn feed_parses_known_values_and_never_normalizes_unknown() {
+        assert_eq!(
+            CatalogFeed::parse(None).expect("padrão"),
+            CatalogFeed::ForYou
+        );
+        assert_eq!(
+            CatalogFeed::parse(Some("for_you")).expect("for_you"),
+            CatalogFeed::ForYou
+        );
+        assert_eq!(
+            CatalogFeed::parse(Some("editorial")).expect("editorial"),
+            CatalogFeed::Editorial
+        );
+        assert_eq!(
+            CatalogFeed::parse(Some("uploads")).expect("uploads"),
+            CatalogFeed::Uploads
+        );
+        for unknown in ["", "future", "For_You", " editorial "] {
+            assert!(
+                matches!(
+                    CatalogFeed::parse(Some(unknown)),
+                    Err(CatalogError::InvalidRequest(_))
+                ),
+                "{unknown}"
+            );
+        }
+    }
+
+    #[test]
+    fn editorial_page_maps_missing_and_empty_to_none() {
+        let ctx = context(20);
+        assert!(editorial_page(Err(CatalogError::NotFound), &ctx)
+            .expect("ausente")
+            .is_none());
+        assert!(editorial_page(Ok(serde_json::json!({"rows": []})), &ctx)
+            .expect("vazio")
+            .is_none());
+        assert!(matches!(
+            editorial_page(Err(CatalogError::Unauthorized), &ctx),
+            Err(CatalogError::Unauthorized)
+        ));
+    }
+
+    #[test]
+    fn editorial_page_normalizes_staff_picks() {
+        let value: Value = serde_json::from_str(
+            r#"{"rows":[{"modules":[{
+                "id": "staff-picks",
+                "type": "ALBUM_LIST",
+                "title": "",
+                "pagedList": {"items": [{"id": 1, "title": "A"}]}
+            }]}]}"#,
+        )
+        .expect("json");
+        let sections = editorial_page(Ok(value), &context(20))
+            .expect("editorial")
+            .expect("seções");
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].title, "Escolhas da equipe");
+    }
+
+    #[tokio::test]
+    async fn uploads_feed_is_invalid_request_before_any_network() {
+        let params = CatalogHomeParams {
+            feed: Some("uploads".to_string()),
+            ..CatalogHomeParams::default()
+        };
+        let error = test_catalog().home(&params).await.expect_err("uploads");
+        assert!(matches!(error, CatalogError::InvalidRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn unknown_feed_is_invalid_request_without_fallback() {
+        let params = CatalogHomeParams {
+            feed: Some("future".to_string()),
+            ..CatalogHomeParams::default()
+        };
+        let error = test_catalog().home(&params).await.expect_err("futuro");
+        assert_eq!(error.code(), "invalid_request");
+        assert!(!error.retryable());
+    }
+
+    #[test]
+    fn compact_grid_card_uses_the_compact_layout() {
+        let value: Value = serde_json::from_str(
+            r#"{
+              "included": [
+                {"type": "dynamicModules", "id": "m1", "attributes": {"moduleType": "COMPACT_GRID_CARD", "title": "Compacto"},
+                 "relationships": {"items": {"data": [{"type": "albums", "id": "1"}]}}},
+                {"type": "albums", "id": "1", "attributes": {"title": "Álbum", "cover": "aa-bb"}}
+              ]
+            }"#,
+        )
+        .expect("json");
+        let sections = normalize_v2_page(&value, &context(20));
+        assert_eq!(sections.len(), 1);
+        assert_eq!(
+            sections[0].layout.as_deref(),
+            Some(section_layouts::COMPACT)
+        );
+    }
+
+    #[test]
+    fn limit_slices_items_per_section_never_the_module_count() {
+        let value: Value = serde_json::from_str(
+            r#"{"rows":[{"modules":[
+                {"id":"a","type":"TRACK_LIST","title":"A","pagedList":{"items":[{"id":1,"title":"1"},{"id":2,"title":"2"},{"id":3,"title":"3"}]}},
+                {"id":"b","type":"ARTIST_LIST","title":"B","pagedList":{"items":[{"id":4,"name":"4"},{"id":5,"name":"5"},{"id":6,"name":"6"}]}}
+            ]}]}"#,
+        )
+        .expect("json");
+        let sections = normalize_v1_page(&value, &context(2));
+        assert_eq!(sections.len(), 2);
+        assert!(sections.iter().all(|section| section.items.len() == 2));
     }
 }

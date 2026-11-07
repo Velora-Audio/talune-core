@@ -4,6 +4,13 @@ Data: 2026-11-05. Fase: core portátil na wire 1.13 para a barra do player; áud
 
 ## Feito
 
+- Home roteia por `feed` (wire 1.15): `for_you` mantém
+  `pages/for_you` como fonte primária logada; `editorial` usa
+  `pages/staff_picks` e falha honesto com `invalid_request` sem página;
+  `uploads` responde `invalid_request` sem fonte; feed desconhecido nunca cai
+  no padrão. Dedupe por seção, teto de 24 seções e
+  `COMPACT_GRID_CARD` → `compact`. Spec em
+  [specs/2026-11-07-home-feed.md](specs/2026-11-07-home-feed.md).
 - Transporte do engine em `crates/talune-engine-pipe`: framing JSON Lines,
   cliente do named pipe por SID, handshake com capacidades versionadas, id de
   sessão, snapshot na conexão, `seq`, `Resync`, `Subscribe`, encerramento

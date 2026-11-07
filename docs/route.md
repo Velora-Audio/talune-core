@@ -58,6 +58,7 @@ o código vence: corrija o documento antes de continuar.
 | `taluned-win` named pipe + JSON Lines | `talune-client` (root, planejado) e `talune-audio` (servidor) | servidor feito em `talune-audio`; root pendente |
 | Transporte do engine (cliente) | `crates/talune-engine-pipe` | feito; framing, cliente do named pipe, handshake, sessão, snapshot, `seq`, `Resync`, `Subscribe`, encerramento anunciado, supervisão e fake server ([spec](specs/2026-11-04-engine-pipe-session-protocol.md)); lado servidor no `talune-audio` |
 | Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; home de usuário usa `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`; adaptadores e cliente pendentes ([spec](specs/2026-10-31-catalog-guest.md), [home personalizada](specs/2026-11-01-home-personalized.md)) |
+| Feed por aba na home (wire 1.15) | `talune-api/src/catalog.rs` | feito; `feed` `for_you`/`editorial`/`uploads`, desconhecido `invalid_request`, dedupe por seção, teto de 24 e `compact` ([spec](specs/2026-11-07-home-feed.md)) |
 | Contrato de mensagens | `talune-protocol` | v1.13 no protocolo; core consome 0.11.0 |
 
 ## 3. Não implementado
