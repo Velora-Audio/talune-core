@@ -48,7 +48,11 @@ impl CatalogApi for Catalog {
 }
 
 pub fn advertised(guest_available: bool) -> Vec<String> {
-    let mut names = vec![capabilities::CATALOG, capabilities::CATALOG_BROWSE];
+    let mut names = vec![
+        capabilities::CATALOG,
+        capabilities::CATALOG_BROWSE,
+        capabilities::CATALOG_FEEDS,
+    ];
     if guest_available {
         names.push(capabilities::CATALOG_GUEST);
     }
@@ -278,6 +282,9 @@ mod tests {
         assert!(without_guest
             .iter()
             .any(|name| name == capabilities::CATALOG_BROWSE));
+        assert!(without_guest
+            .iter()
+            .any(|name| name == capabilities::CATALOG_FEEDS));
         assert!(!without_guest
             .iter()
             .any(|name| name == capabilities::CATALOG_GUEST));
@@ -287,6 +294,9 @@ mod tests {
         assert!(with_guest
             .iter()
             .any(|name| name == capabilities::CATALOG_BROWSE));
+        assert!(with_guest
+            .iter()
+            .any(|name| name == capabilities::CATALOG_FEEDS));
         assert!(with_guest
             .iter()
             .any(|name| name == capabilities::CATALOG_GUEST));

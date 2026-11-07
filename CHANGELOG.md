@@ -15,7 +15,7 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   consulta `pages/staff_picks` e responde `invalid_request` quando a página não
   existe ou volta vazia; `uploads` não tem fonte comprovada e responde
   `invalid_request` antes de pedir token; `feed` desconhecido não normaliza e
-  responde `invalid_request`. Dedupe passa a ser por seção, o teto de seções
+  responde `invalid_request`. O hello anuncia sempre `catalog.feeds`. Dedupe passa a ser por seção, o teto de seções
   sobe de 12 para 24 e `COMPACT_GRID_CARD` do v2 vira `layout: "compact"`.
   `limit` continua sendo limite por seção. Spec em
   [specs/2026-11-07-home-feed.md](docs/specs/2026-11-07-home-feed.md).
