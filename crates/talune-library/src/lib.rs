@@ -723,6 +723,10 @@ fn item_from_row(kind: LibraryKind, row: &rusqlite::Row<'_>) -> rusqlite::Result
     item.album_id = non_empty(album_id);
     item.artist_id = non_empty(artist_id);
     item.quality = quality.map(Quality::from);
+    item.quality_tier = item
+        .quality
+        .as_ref()
+        .and_then(talune_api::catalog::catalog_quality_tier);
     item.image_id = image_id.filter(|value| !value.trim().is_empty() && !value.contains("://"));
     item.release_date = non_empty(release_date);
     item.duration_ms = duration_ms.map(|value| value.max(0) as u64);

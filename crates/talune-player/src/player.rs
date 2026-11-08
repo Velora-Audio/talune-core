@@ -1,7 +1,7 @@
 use crate::audio::{apply_volume, frame_bytes, AudioFormat};
 use crate::event::PlayerEvent;
 use crate::output::{Output, OutputError, OutputFactory, OutputMode};
-use crate::quality::{label, resolved_tier};
+use crate::quality::{resolved_label, resolved_tier};
 use crate::resolver::Resolver;
 use crate::source::{Pull, Source, SourceError, SourceHandle};
 use std::collections::VecDeque;
@@ -111,13 +111,19 @@ pub struct QueueView {
 }
 
 enum Command {
-    Play(PlayRequest),
-    Pause,
-    Resume,
-    Stop,
-    Seek(f64),
-    Next,
-    Previous,
+    Play {
+        request: PlayRequest,
+        reply: Option<mpsc::Sender<()>>,
+    },
+    Pause(Option<mpsc::Sender<()>>),
+    Resume(Option<mpsc::Sender<()>>),
+    Stop(Option<mpsc::Sender<()>>),
+    Seek {
+        seconds: f64,
+        reply: Option<mpsc::Sender<()>>,
+    },
+    Next(Option<mpsc::Sender<()>>),
+    Previous(Option<mpsc::Sender<()>>),
     Jump(usize),
     Append(Vec<i64>),
     SetQueue {
@@ -126,8 +132,14 @@ enum Command {
         source: Option<QueueSource>,
         reply: Option<mpsc::Sender<()>>,
     },
-    SetRepeat(Repeat),
-    SetShuffle(u32),
+    SetRepeat {
+        repeat: Repeat,
+        reply: Option<mpsc::Sender<()>>,
+    },
+    SetShuffle {
+        seed: u32,
+        reply: Option<mpsc::Sender<()>>,
+    },
     SetQuality {
         quality: String,
         reply: Option<mpsc::Sender<StatusSnapshot>>,
@@ -207,31 +219,51 @@ impl Player {
     }
 
     pub fn play(&self, request: PlayRequest) {
-        self.send(Command::Play(request));
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Play {
+            request,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
     }
 
     pub fn pause(&self) {
-        self.send(Command::Pause);
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Pause(Some(tx)));
+        let _ = rx.recv();
     }
 
     pub fn resume(&self) {
-        self.send(Command::Resume);
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Resume(Some(tx)));
+        let _ = rx.recv();
     }
 
     pub fn stop(&self) {
-        self.send(Command::Stop);
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Stop(Some(tx)));
+        let _ = rx.recv();
     }
 
     pub fn seek(&self, seconds: f64) {
-        self.send(Command::Seek(seconds));
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Seek {
+            seconds,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
     }
 
     pub fn next(&self) {
-        self.send(Command::Next);
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Next(Some(tx)));
+        let _ = rx.recv();
     }
 
     pub fn previous(&self) {
-        self.send(Command::Previous);
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Previous(Some(tx)));
+        let _ = rx.recv();
     }
 
     pub fn jump(&self, index: usize) {
@@ -254,7 +286,12 @@ impl Player {
     }
 
     pub fn set_repeat(&self, repeat: Repeat) {
-        self.send(Command::SetRepeat(repeat));
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetRepeat {
+            repeat,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
     }
 
     pub fn set_track_metadata(&self, metadata: Arc<dyn TrackMetadata>) {
@@ -262,7 +299,12 @@ impl Player {
     }
 
     pub fn set_shuffle(&self, seed: u32) {
-        self.send(Command::SetShuffle(seed));
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetShuffle {
+            seed,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
     }
 
     pub fn set_quality(&self, quality: impl Into<String>) -> StatusSnapshot {
@@ -625,13 +667,55 @@ impl Engine {
 
     fn handle(&mut self, command: Command) {
         match command {
-            Command::Play(request) => self.play(request),
-            Command::Pause => self.pause(),
-            Command::Resume => self.resume(),
-            Command::Stop => self.stop(),
-            Command::Seek(seconds) => self.seek(seconds),
-            Command::Next => self.skip(),
-            Command::Previous => self.previous(),
+            Command::Play { request, reply } => {
+                self.play(request);
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Pause(reply) => {
+                self.pause();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Resume(reply) => {
+                self.resume();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Stop(reply) => {
+                self.stop();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Seek { seconds, reply } => {
+                self.seek(seconds);
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Next(reply) => {
+                self.skip();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Previous(reply) => {
+                self.previous();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
             Command::Jump(index) => {
                 if index < self.queue.len() {
                     self.start_track(index, 0.0);
@@ -653,17 +737,27 @@ impl Engine {
                 reply,
             } => {
                 self.set_queue(tracks, index, source);
+                self.publish();
                 if let Some(reply) = reply {
                     let _ = reply.send(());
                 }
             }
-            Command::SetRepeat(repeat) => {
+            Command::SetRepeat { repeat, reply } => {
                 self.repeat = repeat;
                 self.reset_next();
                 self.emit_state();
                 self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
             }
-            Command::SetShuffle(seed) => self.shuffle_tail(seed),
+            Command::SetShuffle { seed, reply } => {
+                self.shuffle_tail(seed);
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
             Command::SetQuality { quality, reply } => {
                 self.quality_requested = quality.clone();
                 self.set_quality(quality);
@@ -1283,6 +1377,9 @@ impl Engine {
             }
             self.reset_buffering();
             self.emit_started();
+            if self.status == Status::Playing && self.buffering != Some(true) {
+                self.emit_position_now();
+            }
         }
         if let Some(limit) = self.limit_ms {
             if self.heard_ms >= limit {
@@ -1340,6 +1437,9 @@ impl Engine {
                 self.write_frame = 0;
                 if self.open_for_front() {
                     self.emit_started();
+                    if self.status == Status::Playing && self.buffering != Some(true) {
+                        self.emit_position_now();
+                    }
                     self.maybe_preload();
                 }
             }
@@ -2062,6 +2162,10 @@ impl Engine {
             .metadata
             .as_ref()
             .and_then(|metadata| metadata.lookup(front.track_id));
+        let segment_duration_ms = front.total_frames.map(|total| {
+            let rate = u64::from(front.format.sample_rate.max(1));
+            total * 1000 / rate
+        });
         let open = self.output.is_some();
         self.emit(PlayerEvent::TrackStarted(TrackStarted {
             track_id: front.track_id,
@@ -2077,12 +2181,19 @@ impl Engine {
                 &self.quality,
             )
             .map(str::to_owned),
-            quality_label: label(&front.format),
+            quality_label: resolved_label(
+                front.served_quality.as_deref(),
+                &front.format,
+                &self.quality,
+            ),
             title: present(meta.as_ref().and_then(|meta| meta.title.clone())),
             artist: present(meta.as_ref().and_then(|meta| meta.artist.clone())),
             album: present(meta.as_ref().and_then(|meta| meta.album.clone())),
             image_id: opaque_image_id(meta.as_ref().and_then(|meta| meta.image_id.clone())),
-            duration_ms: meta.as_ref().and_then(|meta| meta.duration_ms),
+            duration_ms: meta
+                .as_ref()
+                .and_then(|meta| meta.duration_ms)
+                .or(segment_duration_ms),
             output: self.negotiated.clone().filter(|_| open),
             converted: self.converted.filter(|_| open),
             fallback: self.fallback.clone(),
@@ -2200,7 +2311,13 @@ impl Engine {
                     )
                 })
                 .map(str::to_owned),
-            quality_label: front.and_then(|front| label(&front.format)),
+            quality_label: front.and_then(|front| {
+                resolved_label(
+                    front.served_quality.as_deref(),
+                    &front.format,
+                    &self.quality,
+                )
+            }),
             quality_requested: Some(self.quality_requested.clone()),
             volume_locked,
             volume_lock_reason,

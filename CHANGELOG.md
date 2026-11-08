@@ -9,6 +9,14 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `talune-engine-dispatch`, `talune-player`, `talune-api`, `talune-library`: wire 1.17 (shuffle sem pivô, tiers e capas).
+  - `queue.shuffle` com `pivot: null` explícito não ancora na faixa atual, mesmo tocando; a primeira faixa varia com a seed. Ausente mantém a âncora.
+  - `quality_tier` ganha `hi_res_192` (24 bits e 176,4 kHz ou mais). `quality_label` de `HIGH` vira `AAC 320 kbps` e de `LOW`, `AAC 96 kbps`; lossless mantém o rótulo de formato. `HIGH` pedido sem código servido classifica como `lossy`.
+  - `CatalogItem.quality_tier` derivado de `quality` (`catalog_quality_tier`) em álbum, faixa e itens da biblioteca.
+  - Capa de mix e rádio: `mix_image` aceita URL pública não quadrada, `imageLinks[].href` e `graphic.images[]` (id `dummy` ignorado). URL assinada continua recusada.
+  - Contagem de faixas do mix: `item_count` usa o total real da lista, depois as faixas entregues (lista completa) e só então `numberOfTracks` do cabeçalho.
+  - Dependência `talune-protocol` 0.15.0. Spec em `docs/specs/2026-11-08-v1-17-core-shuffle-tiers-covers.md`.
+
 - `talune-player`, `talune-engine-dispatch`, `talune-library`: lacunas do player da wire 1.16.
   - Mute: `SetMute`, `apply_volume` aplica 0.0 quando mudo em qualquer saída inclusive exclusiva, volume preservado ao desmutar, snapshot e eventos com `muted`.
   - Respostas síncronas: `volume.set`, `mute.set` e `quality.set` aplicam antes de responder e devolvem snapshot atualizado; `queue.set` bloqueia até aplicação na thread.

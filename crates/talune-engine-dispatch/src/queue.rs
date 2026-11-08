@@ -76,13 +76,11 @@ pub fn shuffle(
 ) -> Result<QueueShuffleResult, ProtocolError> {
     let params = parse_params(params)?;
     let seed = params.seed.unwrap_or_else(rand::random::<u32>);
-    let pivot = params.pivot.or_else(|| {
-        if is_playing {
-            current.get(index).copied()
-        } else {
-            None
-        }
-    });
+    let pivot = match params.pivot {
+        Some(explicit) => explicit,
+        None if is_playing => current.get(index).copied(),
+        None => None,
+    };
     Ok(state.shuffle(current, seed, pivot))
 }
 
@@ -174,6 +172,50 @@ mod tests {
         state.reset(&tracks());
         let result = shuffle(&mut state, &tracks(), 3, true, &json!({"seed": 2})).unwrap();
         assert_eq!(result.tracks.first(), Some(&4));
+    }
+
+    #[test]
+    fn explicit_null_pivot_varies_first_track_with_seed_while_playing() {
+        let tracks: Vec<i64> = (1..=20).collect();
+        let first_tracks: std::collections::HashSet<i64> = (0..16u32)
+            .map(|seed| {
+                let mut state = QueueState::default();
+                let result = shuffle(
+                    &mut state,
+                    &tracks,
+                    0,
+                    true,
+                    &json!({"seed": seed, "pivot": null}),
+                )
+                .unwrap();
+                result.tracks[0]
+            })
+            .collect();
+        assert!(first_tracks.len() > 1);
+    }
+
+    #[test]
+    fn explicit_null_pivot_does_not_anchor_on_current_track() {
+        let tracks: Vec<i64> = (1..=20).collect();
+        let mut state1 = QueueState::default();
+        let mut state2 = QueueState::default();
+        let left = shuffle(
+            &mut state1,
+            &tracks,
+            0,
+            true,
+            &json!({"seed": 1, "pivot": null}),
+        )
+        .unwrap();
+        let right = shuffle(
+            &mut state2,
+            &tracks,
+            0,
+            true,
+            &json!({"seed": 2, "pivot": null}),
+        )
+        .unwrap();
+        assert_ne!(left.tracks[0], right.tracks[0]);
     }
 
     #[test]

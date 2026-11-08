@@ -1811,7 +1811,7 @@ fn play_reports_source_and_quality_in_snapshot_and_events() {
 }
 
 #[test]
-fn served_quality_from_source_drives_tier_and_keeps_label() {
+fn served_quality_from_source_drives_tier_and_codec_label() {
     let resolver = Arc::new(ServedResolver {
         decoded: tone(1, 800, 44_100),
         served: Some("HIGH".to_string()),
@@ -1830,11 +1830,11 @@ fn served_quality_from_source_drives_tier_and_keeps_label() {
         panic!("track.started ausente");
     };
     assert_eq!(started.quality_tier.as_deref(), Some("lossy"));
-    assert_eq!(started.quality_label.as_deref(), Some("16-BIT 44.1KHZ"));
+    assert_eq!(started.quality_label.as_deref(), Some("AAC 320 kbps"));
 
     let snapshot = harness.player.snapshot();
     assert_eq!(snapshot.quality_tier.as_deref(), Some("lossy"));
-    assert_eq!(snapshot.quality_label.as_deref(), Some("16-BIT 44.1KHZ"));
+    assert_eq!(snapshot.quality_label.as_deref(), Some("AAC 320 kbps"));
 }
 
 #[test]

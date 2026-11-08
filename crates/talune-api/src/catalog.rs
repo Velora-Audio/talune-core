@@ -11,7 +11,7 @@ use talune_protocol::payloads::{
     CatalogDetailParams, CatalogHomeParams, CatalogItem, CatalogMoreParams, CatalogPage,
     CatalogSection, ImageTemplate, Quality, TrackDetail,
 };
-use talune_protocol::{audiences, catalog_feeds, item_types, section_layouts};
+use talune_protocol::{audiences, catalog_feeds, item_types, quality_tiers, section_layouts};
 
 const API_BASE: &str = "https://api.tidal.com/v1";
 const OPENAPI_BASE: &str = "https://openapi.tidal.com/v2";
@@ -1046,6 +1046,14 @@ fn image_template(sizes: impl AsRef<[u32]>) -> Option<ImageTemplate> {
 }
 
 fn image_id(raw: &str) -> Option<String> {
+    image_id_with_ratio(raw, true)
+}
+
+fn any_ratio_image_id(raw: &str) -> Option<String> {
+    image_id_with_ratio(raw, false)
+}
+
+fn image_id_with_ratio(raw: &str, require_square: bool) -> Option<String> {
     let value = raw.trim();
     if value.is_empty() {
         return None;
@@ -1070,7 +1078,7 @@ fn image_id(raw: &str) -> Option<String> {
         let file = segments.last().copied()?;
         let dimensions = file.strip_suffix(".jpg")?;
         let (width, height) = dimensions.split_once('x')?;
-        if width != height {
+        if require_square && width != height {
             return None;
         }
         let id = segments[1..segments.len() - 1].join("/");
@@ -1183,6 +1191,16 @@ fn parse_api_quality(tag: &str) -> Option<Quality> {
     }
 }
 
+pub fn catalog_quality_tier(quality: &Quality) -> Option<String> {
+    match quality {
+        Quality::Low | Quality::High => Some(quality_tiers::LOSSY),
+        Quality::Lossless => Some(quality_tiers::LOSSLESS),
+        Quality::HiResLossless => Some(quality_tiers::HI_RES),
+        Quality::Unknown(_) => None,
+    }
+    .map(str::to_owned)
+}
+
 fn quality(value: &Value) -> Option<Quality> {
     if let Some(quality) = value
         .get("mediaMetadata")
@@ -1231,6 +1249,17 @@ fn availability(value: &Value) -> Option<bool> {
     None
 }
 
+pub fn track_qualities(value: &Value) -> Vec<String> {
+    let Some(max_quality) = quality(value) else {
+        return Vec::new();
+    };
+    Quality::ALL
+        .iter()
+        .filter(|candidate| **candidate <= max_quality)
+        .map(|candidate| candidate.as_str().to_string())
+        .collect()
+}
+
 pub fn track_detail(value: &Value) -> Option<TrackDetail> {
     let id = value.get("id").and_then(Value::as_i64)?;
     let image_id = track_image_id(value);
@@ -1239,9 +1268,12 @@ pub fn track_detail(value: &Value) -> Option<TrackDetail> {
         title: text(value, "title"),
         artist: artist_names(value),
         album: value.get("album").and_then(|album| text(album, "title")),
+        artist_id: voice_artist_id(value),
+        album_id: value.get("album").and_then(id_string),
         image_id,
         duration_ms: number(value, "duration").map(|seconds| seconds * 1000),
         images: image_template(ALBUM_IMAGE_SIZES),
+        qualities: track_qualities(value),
     })
 }
 
@@ -1268,6 +1300,7 @@ fn item_from_v1(kind: &str, value: &Value) -> Option<CatalogItem> {
             item.duration_ms = number(value, "duration").map(|seconds| seconds * 1000);
             item.explicit = boolean(value, "explicit");
             item.quality = quality(value);
+            item.quality_tier = item.quality.as_ref().and_then(catalog_quality_tier);
             item.subtype = text(value, "type").and_then(|kind| album_subtype(&kind));
             item.release_date = text(value, "releaseDate");
             item.item_count = number(value, "numberOfTracks").map(|count| count as u32);
@@ -1320,6 +1353,7 @@ fn item_from_v1(kind: &str, value: &Value) -> Option<CatalogItem> {
             item.explicit = boolean(value, "explicit");
             item.available = availability(value);
             item.quality = quality(value);
+            item.quality_tier = item.quality.as_ref().and_then(catalog_quality_tier);
             item.track_number = number(value, "trackNumber").map(|number| number as u32);
             item.volume_number = number(value, "volumeNumber").map(|number| number as u32);
             item.artist_id = voice_artist_id(value);
@@ -1375,17 +1409,53 @@ fn mix_image(value: &Value) -> Option<String> {
         if let Some(id) = image_map(images) {
             return Some(id);
         }
-        if let Some(items) = images.as_array() {
-            if let Some(id) = items
-                .iter()
-                .filter_map(|image| image.get("url").and_then(Value::as_str))
-                .find_map(image_id)
-            {
-                return Some(id);
-            }
+        if let Some(id) = image_array(images) {
+            return Some(id);
         }
     }
+    if let Some(id) = value.get("imageLinks").and_then(image_links) {
+        return Some(id);
+    }
+    if let Some(id) = value
+        .get("graphic")
+        .and_then(|graphic| graphic.get("images"))
+        .and_then(graphic_images)
+    {
+        return Some(id);
+    }
     field_image(value, &["squareImage", "imageId", "cover"])
+}
+
+fn image_array(images: &Value) -> Option<String> {
+    images
+        .as_array()?
+        .iter()
+        .filter_map(|image| image.get("url").and_then(Value::as_str))
+        .find_map(any_ratio_image_id)
+}
+
+fn image_links(links: &Value) -> Option<String> {
+    links
+        .as_array()?
+        .iter()
+        .filter_map(|link| link.get("href").and_then(Value::as_str))
+        .find_map(any_ratio_image_id)
+}
+
+fn graphic_images(images: &Value) -> Option<String> {
+    images.as_array()?.iter().find_map(|image| {
+        image
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.eq_ignore_ascii_case("dummy"))
+            .and_then(image_id)
+            .or_else(|| {
+                image
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .and_then(any_ratio_image_id)
+            })
+    })
 }
 
 fn image_map(images: &Value) -> Option<String> {
@@ -1394,7 +1464,7 @@ fn image_map(images: &Value) -> Option<String> {
             .get(*size)
             .and_then(|image| image.get("url"))
             .and_then(Value::as_str)
-            .and_then(image_id)
+            .and_then(any_ratio_image_id)
     })
 }
 
@@ -1449,10 +1519,13 @@ fn normalize_mix_page(
     if item.image_id.is_none() {
         item.image_id = tracks.iter().find_map(|track| track.image_id.clone());
     }
-    item.item_count = number(mix, "numberOfTracks")
+    let delivered = (!tracks.is_empty()).then_some(tracks.len() as u32);
+    let list_is_complete = tracks.len() < context.limit as usize;
+    item.item_count = total
         .map(|count| count as u32)
-        .or_else(|| total.map(|count| count as u32))
-        .or_else(|| (!tracks.is_empty()).then_some(tracks.len() as u32));
+        .or(delivered.filter(|_| list_is_complete))
+        .or_else(|| number(mix, "numberOfTracks").map(|count| count as u32))
+        .or(delivered);
     let duration = tracks
         .iter()
         .filter_map(|track| track.duration_ms)
@@ -2551,6 +2624,82 @@ mod tests {
         assert_eq!(items[0].item_type, item_types::PLAYLIST);
         assert_eq!(items[0].subtype.as_deref(), Some("mix"));
         assert_eq!(items[0].image_id, None);
+    }
+
+    #[test]
+    fn mix_image_accepts_wide_public_urls_image_links_and_graphic_ids() {
+        let wide: Value = serde_json::from_str(
+            r#"{"images":{"MEDIUM":{"url":"https://resources.tidal.com/images/aa/bb/640x428.jpg"}}}"#,
+        )
+        .expect("json");
+        assert_eq!(mix_image(&wide).as_deref(), Some("aa/bb"));
+        let links: Value = serde_json::from_str(
+            r#"{"imageLinks":[{"href":"https://resources.tidal.com/images/cc/dd/1080x720.jpg"}]}"#,
+        )
+        .expect("json");
+        assert_eq!(mix_image(&links).as_deref(), Some("cc/dd"));
+        let graphic: Value =
+            serde_json::from_str(r#"{"graphic":{"images":[{"id":"dummy"},{"id":"ee-ff"}]}}"#)
+                .expect("json");
+        assert_eq!(mix_image(&graphic).as_deref(), Some("ee/ff"));
+        let placeholder: Value =
+            serde_json::from_str(r#"{"graphic":{"images":[{"id":"dummy"}]}}"#).expect("json");
+        assert_eq!(mix_image(&placeholder), None);
+    }
+
+    fn mix_page(header_count: Option<u64>, total: Option<u64>, tracks: usize) -> Value {
+        let items: Vec<Value> = (1..=tracks)
+            .map(
+                |id| serde_json::json!({"id": id, "title": format!("Faixa {id}"), "duration": 100}),
+            )
+            .collect();
+        let mut list = serde_json::json!({"items": items});
+        if let Some(total) = total {
+            list["totalNumberOfItems"] = serde_json::json!(total);
+        }
+        let mut mix = serde_json::json!({"title": "Rádio"});
+        if let Some(count) = header_count {
+            mix["numberOfTracks"] = serde_json::json!(count);
+        }
+        serde_json::json!({"rows": [{"modules": [
+            {"type": "MIX_HEADER", "mix": mix},
+            {"type": "TRACK_LIST", "pagedList": list}
+        ]}]})
+    }
+
+    #[test]
+    fn mix_item_count_follows_the_real_track_list_not_the_header() {
+        let (item, _) = normalize_mix_page("m", &mix_page(Some(100), Some(50), 50), &context(100))
+            .expect("mix");
+        assert_eq!(item.item_count, Some(50));
+        let (item, _) =
+            normalize_mix_page("m", &mix_page(Some(100), None, 3), &context(100)).expect("mix");
+        assert_eq!(item.item_count, Some(3));
+        let (item, _) =
+            normalize_mix_page("m", &mix_page(Some(100), None, 3), &context(3)).expect("mix");
+        assert_eq!(item.item_count, Some(100));
+        let (item, _) =
+            normalize_mix_page("m", &mix_page(None, None, 0), &context(100)).expect("mix");
+        assert_eq!(item.item_count, None);
+    }
+
+    #[test]
+    fn album_and_track_items_expose_a_typed_quality_tier() {
+        let album: Value = serde_json::from_str(
+            r#"{"id":1,"title":"A","audioQuality":"LOSSLESS","mediaMetadata":{"tags":["LOSSLESS","HIRES_LOSSLESS"]}}"#,
+        )
+        .expect("json");
+        let item = item_from_v1("ALBUM", &album).expect("album");
+        assert_eq!(item.quality_tier.as_deref(), Some("hi_res"));
+        let track: Value =
+            serde_json::from_str(r#"{"id":2,"title":"T","audioQuality":"HIGH"}"#).expect("json");
+        let item = item_from_v1("TRACK", &track).expect("track");
+        assert_eq!(item.quality_tier.as_deref(), Some("lossy"));
+        let bare: Value = serde_json::from_str(r#"{"id":3,"title":"T"}"#).expect("json");
+        assert_eq!(
+            item_from_v1("TRACK", &bare).expect("track").quality_tier,
+            None
+        );
     }
 
     #[test]

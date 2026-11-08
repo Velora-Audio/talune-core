@@ -4,6 +4,18 @@ Data: 2026-11-08. Fase: core portátil na wire 1.16 para o player; áudio nativo
 
 ## Feito
 
+- Wire 1.17 no core: `queue.shuffle` com `pivot: null` sem âncora, tier
+  `hi_res_192`, rótulo `AAC 320 kbps`/`AAC 96 kbps` para lossy,
+  `CatalogItem.quality_tier`, capa de mix e rádio por URL pública não quadrada,
+  `imageLinks` e `graphic.images`, e `item_count` do mix pelo total real da
+  lista. Spec em `docs/specs/2026-11-08-v1-17-core-shuffle-tiers-covers.md`.
+- Comandos de transporte do player síncronos (`play`, `pause`, `resume`, `stop`,
+  `seek`, `next`, `previous`, `set_repeat`, `set_shuffle`), duração por
+  fragmentos `moof/trun` em fMP4 de cache (`trim_from_path`), fallback de
+  `duration_ms` do segmento em `track.started`, `TrackDetail` com `artist_id`,
+  `album_id` e `qualities` (`track_qualities`), e `SearchEntry`/`SearchResults`
+  enriquecidos com `image_id`, `duration_ms`, `quality`, `explicit`, `artist_id`,
+  `album_id` e `images`.
 - Implementação das lacunas do player (wire 1.16): mute síncrono e ganho 0 em
   qualquer saída, trava de volume explicada no snapshot (`exclusive`/`forced`),
   play com índice inicial, respostas síncronas antes do retorno, persistência da
