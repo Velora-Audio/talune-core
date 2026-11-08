@@ -8,7 +8,8 @@ Data: 2026-11-08. Fase: core portátil na wire 1.16 para o player; áudio nativo
   `hi_res_192`, rótulo `AAC 320 kbps`/`AAC 96 kbps` para lossy,
   `CatalogItem.quality_tier`, capa de mix e rádio por URL pública não quadrada,
   `imageLinks` e `graphic.images`, e `item_count` do mix pelo total real da
-  lista. Spec em `docs/specs/2026-11-08-v1-17-core-shuffle-tiers-covers.md`.
+  lista; `play` com `shuffle: true` e `track` com `artists` e `album_id`.
+  Spec em `docs/specs/2026-11-08-v1-17-core-shuffle-tiers-covers.md`.
 - Comandos de transporte do player síncronos (`play`, `pause`, `resume`, `stop`,
   `seek`, `next`, `previous`, `set_repeat`, `set_shuffle`), duração por
   fragmentos `moof/trun` em fMP4 de cache (`trim_from_path`), fallback de

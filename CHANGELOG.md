@@ -15,6 +15,8 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   - `CatalogItem.quality_tier` derivado de `quality` (`catalog_quality_tier`) em álbum, faixa e itens da biblioteca.
   - Capa de mix e rádio: `mix_image` aceita URL pública não quadrada, `imageLinks[].href` e `graphic.images[]` (id `dummy` ignorado). URL assinada continua recusada.
   - Contagem de faixas do mix: `item_count` usa o total real da lista, depois as faixas entregues (lista completa) e só então `numberOfTracks` do cabeçalho.
+  - `play` com `shuffle: true`: embaralha `tracks` com seed nova e sem pivô, começa na primeira da ordem, ignora `index` e marca a fila como embaralhada (`queue.unshuffle` restaura a ordem original). Substitui `queue.set` + `queue.shuffle` + `play`.
+  - `track` devolve `artists` (`[{ id, name }]`, na ordem da API; fallback no `artist` único; entradas sem id ou nome são descartadas) e `album_id`.
   - Dependência `talune-protocol` 0.15.0. Spec em `docs/specs/2026-11-08-v1-17-core-shuffle-tiers-covers.md`.
 
 - `talune-player`, `talune-engine-dispatch`, `talune-library`: lacunas do player da wire 1.16.

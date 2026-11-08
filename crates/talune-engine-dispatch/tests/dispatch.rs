@@ -1235,6 +1235,43 @@ fn play_with_index_and_bounds() {
 }
 
 #[test]
+fn play_with_shuffle_reorders_ignores_index_and_unshuffle_restores() {
+    let harness = Harness::stopped();
+    let tracks: Vec<i64> = (1..=30).collect();
+    harness
+        .dispatch(
+            methods::PLAY,
+            &json!({"tracks": tracks, "shuffle": true, "index": 5}),
+        )
+        .unwrap();
+    harness.poll(|| harness.player.snapshot().track_id.is_some());
+    let queue = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+    assert_eq!(queue.get("shuffled"), Some(&json!(true)));
+    assert_eq!(queue.get("index"), Some(&json!(0)));
+    let order: Vec<i64> = serde_json::from_value(queue["tracks"].clone()).unwrap();
+    assert_ne!(order, tracks);
+    let mut sorted = order.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, tracks);
+    assert_eq!(harness.player.snapshot().track_id, Some(order[0]));
+
+    let restored = harness
+        .dispatch(methods::QUEUE_UNSHUFFLE, &Value::Null)
+        .unwrap();
+    assert_eq!(restored["tracks"], json!(tracks));
+
+    harness
+        .dispatch(
+            methods::PLAY,
+            &json!({"tracks": [1, 2, 3], "shuffle": false}),
+        )
+        .unwrap();
+    let plain = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+    assert_eq!(plain.get("shuffled"), Some(&json!(false)));
+    assert_eq!(plain["tracks"], json!([1, 2, 3]));
+}
+
+#[test]
 fn quality_requested_preference_persistence_and_play() {
     let path = temp_library_path("pref");
     let harness = dispatcher_with_library(path.clone());

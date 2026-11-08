@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 use std::sync::Arc;
 use talune_protocol::payloads::{
     CatalogDetailParams, CatalogHomeParams, CatalogItem, CatalogMoreParams, CatalogPage,
-    CatalogSection, ImageTemplate, Quality, TrackDetail,
+    CatalogSection, ImageTemplate, Quality, TrackArtist, TrackDetail,
 };
 use talune_protocol::{audiences, catalog_feeds, item_types, quality_tiers, section_layouts};
 
@@ -1270,10 +1270,34 @@ pub fn track_detail(value: &Value) -> Option<TrackDetail> {
         album: value.get("album").and_then(|album| text(album, "title")),
         artist_id: voice_artist_id(value),
         album_id: value.get("album").and_then(id_string),
+        artists: track_artists(value),
         image_id,
         duration_ms: number(value, "duration").map(|seconds| seconds * 1000),
         images: image_template(ALBUM_IMAGE_SIZES),
         qualities: track_qualities(value),
+    })
+}
+
+fn track_artists(value: &Value) -> Vec<TrackArtist> {
+    let listed = value
+        .get("artists")
+        .and_then(Value::as_array)
+        .map(|artists| artists.iter().filter_map(track_artist).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if !listed.is_empty() {
+        return listed;
+    }
+    value
+        .get("artist")
+        .and_then(track_artist)
+        .into_iter()
+        .collect()
+}
+
+fn track_artist(value: &Value) -> Option<TrackArtist> {
+    Some(TrackArtist {
+        id: id_string(value)?,
+        name: text(value, "name")?,
     })
 }
 
@@ -2755,6 +2779,49 @@ mod tests {
             detail.image_id.as_deref(),
             Some("0a1b2c3d/4e5f/6a7b/8c9d/0e1f2a3b4c5d")
         );
+    }
+
+    #[test]
+    fn track_detail_carries_album_id_and_one_artist() {
+        let value: Value = serde_json::from_str(
+            r#"{"id": 3, "title": "Faixa", "artist": {"id": 10, "name": "Artista"}, "album": {"id": 100, "title": "Álbum"}}"#,
+        )
+        .expect("json");
+        let detail = track_detail(&value).expect("detail");
+        assert_eq!(detail.album_id.as_deref(), Some("100"));
+        assert_eq!(detail.artist_id.as_deref(), Some("10"));
+        assert_eq!(
+            detail.artists,
+            vec![TrackArtist {
+                id: "10".into(),
+                name: "Artista".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn track_detail_keeps_every_artist_in_api_order() {
+        let value: Value = serde_json::from_str(
+            r#"{"id": 4, "title": "Faixa", "artist": {"id": 10, "name": "A"}, "artists": [{"id": 10, "name": "A"}, {"id": "11", "name": "B"}, {"name": "Sem id"}, {"id": 12}], "album": {"id": 100}}"#,
+        )
+        .expect("json");
+        let detail = track_detail(&value).expect("detail");
+        let pairs: Vec<(&str, &str)> = detail
+            .artists
+            .iter()
+            .map(|artist| (artist.id.as_str(), artist.name.as_str()))
+            .collect();
+        assert_eq!(pairs, vec![("10", "A"), ("11", "B")]);
+    }
+
+    #[test]
+    fn track_detail_without_artist_ids_has_no_artists() {
+        let value: Value =
+            serde_json::from_str(r#"{"id": 5, "title": "Faixa", "artist": {"name": "A"}}"#)
+                .expect("json");
+        let detail = track_detail(&value).expect("detail");
+        assert!(detail.artists.is_empty());
+        assert_eq!(detail.album_id, None);
     }
 
     #[test]

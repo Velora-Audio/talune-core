@@ -84,6 +84,11 @@ pub fn shuffle(
     Ok(state.shuffle(current, seed, pivot))
 }
 
+pub fn play_shuffled(state: &mut QueueState, tracks: &[i64], seed: u32) -> QueueShuffleResult {
+    state.reset(tracks);
+    state.shuffle(tracks, seed, None)
+}
+
 fn parse_params(params: &Value) -> Result<QueueShuffleParams, ProtocolError> {
     if params.is_null() {
         return Ok(QueueShuffleParams::default());
@@ -95,7 +100,7 @@ fn parse_params(params: &Value) -> Result<QueueShuffleParams, ProtocolError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{shuffle, QueueState};
+    use super::{play_shuffled, shuffle, QueueState};
     use serde_json::json;
     use talune_protocol::error_codes;
 
@@ -231,6 +236,37 @@ mod tests {
 
         assert_ne!(res1.tracks[0], tracks[0]);
         assert_ne!(res1.tracks[0], res2.tracks[0]);
+    }
+
+    #[test]
+    fn play_shuffled_varies_first_track_with_seed_and_starts_at_zero() {
+        let tracks: Vec<i64> = (1..=20).collect();
+        let mut left_state = QueueState::default();
+        let mut right_state = QueueState::default();
+        let left = play_shuffled(&mut left_state, &tracks, 1);
+        let right = play_shuffled(&mut right_state, &tracks, 2);
+        assert_ne!(left.tracks[0], right.tracks[0]);
+        assert_eq!(left.index, 0);
+        assert!(left.shuffled);
+        assert_eq!(left.seed, 1);
+        let mut sorted = left.tracks.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, tracks);
+    }
+
+    #[test]
+    fn play_shuffled_ignores_a_playing_anchor_and_replaces_the_previous_order() {
+        let tracks: Vec<i64> = (1..=20).collect();
+        let mut state = QueueState::default();
+        state.reset(&tracks);
+        let first = shuffle(&mut state, &tracks, 0, true, &json!({"seed": 7})).unwrap();
+        let again = play_shuffled(&mut state, &tracks, 9);
+        assert_ne!(first.tracks, again.tracks);
+        assert_eq!(
+            state.snapshot(again.tracks.clone(), 0, None).shuffled,
+            Some(true)
+        );
+        assert_eq!(state.unshuffle().tracks, tracks);
     }
 
     #[test]

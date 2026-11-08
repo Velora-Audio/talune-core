@@ -13,6 +13,21 @@ Data: 2026-11-08. Status: implementada. Contrato em
 - Testes em `talune-engine-dispatch/src/queue.rs`: seeds diferentes mudam a
   primeira faixa com `is_playing` verdadeiro e `pivot: null`.
 
+## 1.1 Tocar embaralhado e links
+
+- `play` com `shuffle: true` (`queue::play_shuffled` no
+  `talune-engine-dispatch`): reseta o estado de fila com `tracks`, embaralha com
+  seed aleatória nova e sem pivô, toca a primeira da ordem (`index` 0, o
+  `index` do pedido é ignorado, sem validação de intervalo). `shuffle: false`
+  ou ausente mantém o `play` anterior. `source` segue valendo.
+- Decisão mínima: o `play` não recebe `seed`; a seed é injetável na função
+  `play_shuffled`, não no wire.
+- `talune-api::catalog::track_detail` preenche `artists` a partir de
+  `artists[]` (fallback `artist`), com id numérico ou texto convertido para
+  string; descarta entrada sem id ou sem nome. `album_id` e `artist_id` já
+  eram preenchidos. Itens de catálogo (`CatalogItem`) já traziam `artist_id` e
+  `album_id`.
+
 ## 2. Tier e rótulo de qualidade
 
 - `resolved_tier` devolve `hi_res_192` quando o tier resolvido é `hi_res` e o

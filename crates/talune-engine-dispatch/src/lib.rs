@@ -179,19 +179,29 @@ impl Dispatcher {
                 if parsed.tracks.is_empty() {
                     return Err(ProtocolError::new(error_codes::QUEUE_EMPTY, "tracks vazio"));
                 }
-                let index = parsed.index.unwrap_or(0);
-                if index >= parsed.tracks.len() {
-                    return Err(ProtocolError::new(
-                        error_codes::INVALID_REQUEST,
-                        "index fora da fila",
-                    ));
-                }
-                self.queue
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .reset(&parsed.tracks);
+                let (tracks, index) = if parsed.shuffle == Some(true) {
+                    let result = queue::play_shuffled(
+                        &mut self.queue.lock().unwrap_or_else(|error| error.into_inner()),
+                        &parsed.tracks,
+                        rand::random::<u32>(),
+                    );
+                    (result.tracks, 0)
+                } else {
+                    let index = parsed.index.unwrap_or(0);
+                    if index >= parsed.tracks.len() {
+                        return Err(ProtocolError::new(
+                            error_codes::INVALID_REQUEST,
+                            "index fora da fila",
+                        ));
+                    }
+                    self.queue
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .reset(&parsed.tracks);
+                    (parsed.tracks, index)
+                };
                 self.player.play(PlayRequest {
-                    tracks: parsed.tracks,
+                    tracks,
                     index,
                     quality: parsed.quality,
                     device: parsed.device,
