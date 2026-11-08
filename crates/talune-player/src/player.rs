@@ -93,7 +93,8 @@ impl Status {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayRequest {
     pub tracks: Vec<i64>,
-    pub quality: String,
+    pub index: usize,
+    pub quality: Option<String>,
     pub device: Option<String>,
     pub autoplay: bool,
     pub exclusive: bool,
@@ -123,13 +124,23 @@ enum Command {
         tracks: Vec<i64>,
         index: usize,
         source: Option<QueueSource>,
+        reply: Option<mpsc::Sender<()>>,
     },
     SetRepeat(Repeat),
     SetShuffle(u32),
-    SetQuality(String),
+    SetQuality {
+        quality: String,
+        reply: Option<mpsc::Sender<StatusSnapshot>>,
+    },
+    SetQualityPreference(String),
+    SetMute {
+        muted: bool,
+        reply: Option<mpsc::Sender<StatusSnapshot>>,
+    },
     SetVolume {
         volume: f32,
         force: bool,
+        reply: Option<mpsc::Sender<StatusSnapshot>>,
     },
     SetDevice(Option<String>),
     SetExclusive(bool),
@@ -232,11 +243,14 @@ impl Player {
     }
 
     pub fn set_queue(&self, tracks: Vec<i64>, index: usize, source: Option<QueueSource>) {
+        let (tx, rx) = mpsc::channel();
         self.send(Command::SetQueue {
             tracks,
             index,
             source,
+            reply: Some(tx),
         });
+        let _ = rx.recv();
     }
 
     pub fn set_repeat(&self, repeat: Repeat) {
@@ -251,15 +265,36 @@ impl Player {
         self.send(Command::SetShuffle(seed));
     }
 
-    pub fn set_quality(&self, quality: impl Into<String>) {
-        self.send(Command::SetQuality(quality.into()));
+    pub fn set_quality(&self, quality: impl Into<String>) -> StatusSnapshot {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetQuality {
+            quality: quality.into(),
+            reply: Some(tx),
+        });
+        rx.recv().unwrap_or_else(|_| self.snapshot())
     }
 
-    pub fn set_volume(&self, volume: f32, force: bool) {
+    pub fn set_quality_preference(&self, quality: impl Into<String>) {
+        self.send(Command::SetQualityPreference(quality.into()));
+    }
+
+    pub fn set_mute(&self, muted: bool) -> StatusSnapshot {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetMute {
+            muted,
+            reply: Some(tx),
+        });
+        rx.recv().unwrap_or_else(|_| self.snapshot())
+    }
+
+    pub fn set_volume(&self, volume: f32, force: bool) -> StatusSnapshot {
+        let (tx, rx) = mpsc::channel();
         self.send(Command::SetVolume {
             volume: volume.clamp(0.0, 1.0),
             force,
+            reply: Some(tx),
         });
+        rx.recv().unwrap_or_else(|_| self.snapshot())
     }
 
     pub fn set_device(&self, device: Option<String>) {
@@ -329,6 +364,7 @@ fn empty_snapshot() -> StatusSnapshot {
         autoplay: false,
         repeat: repeat_modes::OFF.to_string(),
         volume: 1.0,
+        muted: Some(false),
         error: None,
         finished: Vec::new(),
         device_id: None,
@@ -339,6 +375,9 @@ fn empty_snapshot() -> StatusSnapshot {
         source: None,
         quality_tier: None,
         quality_label: None,
+        quality_requested: Some("LOSSLESS".to_string()),
+        volume_locked: Some(false),
+        volume_lock_reason: None,
         volume_forced: None,
         output: None,
         converted: None,
@@ -439,6 +478,8 @@ struct Engine {
     repeat: Repeat,
     volume: f32,
     volume_forced: bool,
+    muted: bool,
+    quality_requested: String,
     status: Status,
     output: Option<Box<dyn Output>>,
     segments: VecDeque<Segment>,
@@ -505,6 +546,8 @@ impl Engine {
             repeat: Repeat::Off,
             volume: 1.0,
             volume_forced: false,
+            muted: false,
+            quality_requested: "LOSSLESS".to_string(),
             status: Status::Stopped,
             output: None,
             segments: VecDeque::new(),
@@ -607,7 +650,13 @@ impl Engine {
                 tracks,
                 index,
                 source,
-            } => self.set_queue(tracks, index, source),
+                reply,
+            } => {
+                self.set_queue(tracks, index, source);
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
             Command::SetRepeat(repeat) => {
                 self.repeat = repeat;
                 self.reset_next();
@@ -615,12 +664,38 @@ impl Engine {
                 self.publish();
             }
             Command::SetShuffle(seed) => self.shuffle_tail(seed),
-            Command::SetQuality(quality) => self.set_quality(quality),
-            Command::SetVolume { volume, force } => {
+            Command::SetQuality { quality, reply } => {
+                self.quality_requested = quality.clone();
+                self.set_quality(quality);
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(self.current_snapshot());
+                }
+            }
+            Command::SetQualityPreference(quality) => {
+                self.quality_requested = quality;
+                self.publish();
+            }
+            Command::SetMute { muted, reply } => {
+                self.muted = muted;
+                self.emit_state();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(self.current_snapshot());
+                }
+            }
+            Command::SetVolume {
+                volume,
+                force,
+                reply,
+            } => {
                 self.volume_forced = force;
                 self.volume = if self.volume_locked() { 1.0 } else { volume };
                 self.emit_state();
                 self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(self.current_snapshot());
+                }
             }
             Command::SetDevice(device) => {
                 self.device = device;
@@ -645,9 +720,16 @@ impl Engine {
             self.report(error_codes::QUEUE_EMPTY, "fila vazia");
             return;
         }
+        let index = request.index;
+        if index >= request.tracks.len() {
+            self.report(error_codes::INVALID_REQUEST, "index fora da fila");
+            return;
+        }
         self.reset_buffering();
         self.queue = request.tracks;
-        self.quality = request.quality;
+        self.quality = request
+            .quality
+            .unwrap_or_else(|| self.quality_requested.clone());
         self.reload = None;
         self.source = request.source;
         self.device = request.device;
@@ -664,7 +746,7 @@ impl Engine {
             .map(|seconds| seconds * 1000);
         self.heard_ms = 0;
         self.reset_next();
-        self.start_track(0, request.start_seconds);
+        self.start_track(index, request.start_seconds);
         self.emit_queue();
     }
 
@@ -1101,9 +1183,15 @@ impl Engine {
             Pull::Frames(frames) => {
                 self.pending
                     .extend_from_slice(&self.scratch[..frames * frame_bytes]);
-                if self.mode == Some(OutputMode::Shared) && (self.volume - 1.0).abs() > f32::EPSILON
-                {
-                    apply_volume(&mut self.pending, back.format.bits, self.volume);
+                let effective_volume = if self.muted {
+                    0.0
+                } else if self.mode == Some(OutputMode::Shared) && !self.volume_locked() {
+                    self.volume
+                } else {
+                    1.0
+                };
+                if (effective_volume - 1.0).abs() > f32::EPSILON {
+                    apply_volume(&mut self.pending, back.format.bits, effective_volume);
                 }
                 self.write_pending(back)
             }
@@ -1961,6 +2049,8 @@ impl Engine {
             duration_ms: Some(position.duration_ms),
             repeat: Some(self.repeat.as_str().to_string()),
             source: self.source.clone(),
+            volume: Some(self.volume),
+            muted: Some(self.muted),
         }));
     }
 
@@ -2059,9 +2149,28 @@ impl Engine {
     }
 
     fn publish(&self) {
+        let snapshot = self.current_snapshot();
+        if let Ok(mut shared) = self.shared.snapshot.lock() {
+            *shared = snapshot;
+        }
+        if let Ok(mut queue) = self.shared.queue.lock() {
+            queue.tracks.clone_from(&self.queue);
+            queue.index = self.index;
+            queue.source = self.source.clone();
+        }
+    }
+
+    fn current_snapshot(&self) -> StatusSnapshot {
         let position = self.position();
         let front = self.segments.front();
-        let snapshot = StatusSnapshot {
+        let (volume_locked, volume_lock_reason) = if self.exclusive {
+            (Some(true), Some("exclusive".to_string()))
+        } else if self.volume_forced {
+            (Some(true), Some("forced".to_string()))
+        } else {
+            (Some(false), None)
+        };
+        StatusSnapshot {
             status: self.status.as_str().to_string(),
             track_id: self.queue.get(self.index).copied(),
             index: self.index,
@@ -2073,6 +2182,7 @@ impl Engine {
             autoplay: self.autoplay,
             repeat: self.repeat.as_str().to_string(),
             volume: self.volume,
+            muted: Some(self.muted),
             error: self.error.clone(),
             finished: Vec::new(),
             device_id: self.device_id.clone(),
@@ -2091,18 +2201,13 @@ impl Engine {
                 })
                 .map(str::to_owned),
             quality_label: front.and_then(|front| label(&front.format)),
+            quality_requested: Some(self.quality_requested.clone()),
+            volume_locked,
+            volume_lock_reason,
             volume_forced: Some(self.volume_forced),
             output: self.negotiated.clone().filter(|_| self.output.is_some()),
             converted: self.converted.filter(|_| self.output.is_some()),
             fallback: self.fallback.clone(),
-        };
-        if let Ok(mut shared) = self.shared.snapshot.lock() {
-            *shared = snapshot;
-        }
-        if let Ok(mut queue) = self.shared.queue.lock() {
-            queue.tracks.clone_from(&self.queue);
-            queue.index = self.index;
-            queue.source = self.source.clone();
         }
     }
 }

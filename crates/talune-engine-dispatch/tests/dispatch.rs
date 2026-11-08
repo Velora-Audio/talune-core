@@ -279,6 +279,7 @@ fn probe_params(method: &str) -> Value {
     match method {
         methods::SEEK => json!({"seconds": 0.0}),
         methods::VOLUME_SET => json!({"volume": 0.5}),
+        methods::MUTE_SET => json!({"muted": true}),
         methods::REPEAT_SET => json!({"mode": "Off"}),
         methods::EXCLUSIVE_SET => json!({"enabled": false}),
         methods::DEVICE_SELECT => json!({}),
@@ -382,6 +383,7 @@ fn every_wire_method_is_classified() {
             methods::DEVICE_SELECT,
             methods::EXCLUSIVE_SET,
             methods::VOLUME_SET,
+            methods::MUTE_SET,
             methods::REPEAT_SET,
             methods::QUALITY_SET,
         ]
@@ -1157,6 +1159,7 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
         (methods::DEVICE_SELECT, json!({})),
         (methods::EXCLUSIVE_SET, json!({"enabled": false})),
         (methods::VOLUME_SET, json!({"volume": 0.5})),
+        (methods::MUTE_SET, json!({"muted": true})),
         (methods::REPEAT_SET, json!({"mode": "Off"})),
         (methods::QUALITY_SET, json!({"quality": "LOSSLESS"})),
         (methods::CATALOG_HOME, json!({"limit": 101})),
@@ -1182,7 +1185,7 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
         ),
         (methods::AUTH_LOGOUT, json!({})),
     ];
-    assert_eq!(supported.len(), 34);
+    assert_eq!(supported.len(), 35);
     for (method, params) in supported {
         match harness.dispatch(method, &params) {
             Ok(_) => {}
@@ -1193,5 +1196,85 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
             ),
         }
     }
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn mute_set_dispatches_and_returns_snapshot() {
+    let harness = Harness::stopped();
+    let res = harness
+        .dispatch(methods::MUTE_SET, &json!({"muted": true}))
+        .unwrap();
+    assert_eq!(res.get("muted"), Some(&json!(true)));
+    assert_eq!(harness.player.snapshot().muted, Some(true));
+
+    let res2 = harness
+        .dispatch(methods::MUTE_SET, &json!({"muted": false}))
+        .unwrap();
+    assert_eq!(res2.get("muted"), Some(&json!(false)));
+    assert_eq!(harness.player.snapshot().muted, Some(false));
+}
+
+#[test]
+fn play_with_index_and_bounds() {
+    let harness = Harness::stopped();
+    harness
+        .dispatch(
+            methods::PLAY,
+            &json!({"tracks": [10, 20, 30, 40], "index": 3}),
+        )
+        .unwrap();
+    harness.poll(|| harness.player.snapshot().index == 3);
+    assert_eq!(harness.player.snapshot().index, 3);
+    assert_eq!(harness.player.snapshot().track_id, Some(40));
+
+    let err = harness
+        .dispatch(methods::PLAY, &json!({"tracks": [10, 20], "index": 5}))
+        .unwrap_err();
+    assert_eq!(err.code, error_codes::INVALID_REQUEST);
+}
+
+#[test]
+fn quality_requested_preference_persistence_and_play() {
+    let path = temp_library_path("pref");
+    let harness = dispatcher_with_library(path.clone());
+
+    assert_eq!(
+        harness.player.snapshot().quality_requested.as_deref(),
+        Some("LOSSLESS")
+    );
+
+    harness
+        .dispatch(methods::QUALITY_SET, &json!({"quality": "HI_RES_LOSSLESS"}))
+        .unwrap();
+    assert_eq!(
+        harness.player.snapshot().quality_requested.as_deref(),
+        Some("HI_RES_LOSSLESS")
+    );
+
+    harness
+        .dispatch(methods::PLAY, &json!({"tracks": [100]}))
+        .unwrap();
+    assert_eq!(
+        harness.player.snapshot().quality_requested.as_deref(),
+        Some("HI_RES_LOSSLESS")
+    );
+
+    harness
+        .dispatch(methods::PLAY, &json!({"tracks": [200], "quality": "LOW"}))
+        .unwrap();
+    assert_eq!(
+        harness.player.snapshot().quality_requested.as_deref(),
+        Some("HI_RES_LOSSLESS")
+    );
+
+    drop(harness);
+
+    let reloaded = dispatcher_with_library(path.clone());
+    assert_eq!(
+        reloaded.player.snapshot().quality_requested.as_deref(),
+        Some("HI_RES_LOSSLESS")
+    );
+
     let _ = std::fs::remove_file(&path);
 }

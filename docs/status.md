@@ -1,9 +1,15 @@
 # Status
 
-Data: 2026-11-05. Fase: core portátil na wire 1.13 para a barra do player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 não iniciado.
+Data: 2026-11-08. Fase: core portátil na wire 1.16 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
 
 ## Feito
 
+- Implementação das lacunas do player (wire 1.16): mute síncrono e ganho 0 em
+  qualquer saída, trava de volume explicada no snapshot (`exclusive`/`forced`),
+  play com índice inicial, respostas síncronas antes do retorno, persistência da
+  qualidade pedida em SQLite (`talune-library`), normalização de aliases da API
+  sem MQA (`talune-api`) e shuffle de fila nova com início variante por seed.
+  Spec em `talune-protocol/docs/specs/2026-11-08-v1-16-player-gaps.md`.
 - Home roteia por `feed` (wire 1.15): `for_you` mantém
   `pages/for_you` como fonte primária logada; `editorial` usa
   `pages/staff_picks` e falha honesto com `invalid_request` sem página;

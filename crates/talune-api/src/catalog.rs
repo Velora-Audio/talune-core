@@ -1175,6 +1175,14 @@ fn playlist_owner(value: &Value) -> Option<String> {
         .or_else(|| Some("TIDAL".to_string()))
 }
 
+fn parse_api_quality(tag: &str) -> Option<Quality> {
+    match tag.trim().to_ascii_uppercase().as_str() {
+        "HIRES_LOSSLESS" | "HIRES" | "MAX" => Some(Quality::HiResLossless),
+        "MQA" => None,
+        other => Quality::parse(other),
+    }
+}
+
 fn quality(value: &Value) -> Option<Quality> {
     if let Some(quality) = value
         .get("mediaMetadata")
@@ -1183,7 +1191,7 @@ fn quality(value: &Value) -> Option<Quality> {
         .and_then(|tags| {
             tags.iter()
                 .filter_map(Value::as_str)
-                .filter_map(Quality::parse)
+                .filter_map(parse_api_quality)
                 .max()
         })
     {
@@ -1192,7 +1200,7 @@ fn quality(value: &Value) -> Option<Quality> {
     value
         .get("audioQuality")
         .and_then(Value::as_str)
-        .and_then(Quality::parse)
+        .and_then(parse_api_quality)
 }
 
 fn album_subtype(raw: &str) -> Option<String> {
@@ -2289,6 +2297,18 @@ mod tests {
         .expect("json");
         let items = map_items("TRACK", &value, 1);
         assert_eq!(items[0].quality, Some(Quality::HiResLossless));
+    }
+
+    #[test]
+    fn rejects_mqa_tag_and_maps_hires_aliases() {
+        assert_eq!(
+            parse_api_quality("HIRES_LOSSLESS"),
+            Some(Quality::HiResLossless)
+        );
+        assert_eq!(parse_api_quality("HIRES"), Some(Quality::HiResLossless));
+        assert_eq!(parse_api_quality("MAX"), Some(Quality::HiResLossless));
+        assert_eq!(parse_api_quality("MQA"), None);
+        assert_eq!(Quality::parse("MQA"), None);
     }
 
     #[test]

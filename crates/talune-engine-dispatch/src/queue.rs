@@ -71,11 +71,18 @@ pub fn shuffle(
     state: &mut QueueState,
     current: &[i64],
     index: usize,
+    is_playing: bool,
     params: &Value,
 ) -> Result<QueueShuffleResult, ProtocolError> {
     let params = parse_params(params)?;
     let seed = params.seed.unwrap_or_else(rand::random::<u32>);
-    let pivot = params.pivot.or_else(|| current.get(index).copied());
+    let pivot = params.pivot.or_else(|| {
+        if is_playing {
+            current.get(index).copied()
+        } else {
+            None
+        }
+    });
     Ok(state.shuffle(current, seed, pivot))
 }
 
@@ -104,8 +111,8 @@ mod tests {
         let mut second = QueueState::default();
         first.reset(&tracks());
         second.reset(&tracks());
-        let left = shuffle(&mut first, &tracks(), 0, &json!({"seed": 42})).unwrap();
-        let right = shuffle(&mut second, &tracks(), 0, &json!({"seed": 42})).unwrap();
+        let left = shuffle(&mut first, &tracks(), 0, true, &json!({"seed": 42})).unwrap();
+        let right = shuffle(&mut second, &tracks(), 0, true, &json!({"seed": 42})).unwrap();
         assert_eq!(left.tracks, right.tracks);
         assert_eq!(left.seed, 42);
     }
@@ -114,11 +121,19 @@ mod tests {
     fn shuffle_is_idempotent_from_the_original_queue() {
         let mut state = QueueState::default();
         state.reset(&tracks());
-        let first = shuffle(&mut state, &tracks(), 0, &json!({"seed": 7, "pivot": 3})).unwrap();
+        let first = shuffle(
+            &mut state,
+            &tracks(),
+            0,
+            true,
+            &json!({"seed": 7, "pivot": 3}),
+        )
+        .unwrap();
         let second = shuffle(
             &mut state,
             &first.tracks,
             0,
+            true,
             &json!({"seed": 7, "pivot": 3}),
         )
         .unwrap();
@@ -129,33 +144,69 @@ mod tests {
     fn pivot_comes_first_and_unknown_pivot_uses_the_first_track() {
         let mut state = QueueState::default();
         state.reset(&tracks());
-        let result = shuffle(&mut state, &tracks(), 0, &json!({"seed": 1, "pivot": 5})).unwrap();
+        let result = shuffle(
+            &mut state,
+            &tracks(),
+            0,
+            true,
+            &json!({"seed": 1, "pivot": 5}),
+        )
+        .unwrap();
         assert_eq!(result.tracks.first(), Some(&5));
         assert_eq!(result.index, 0);
 
         let mut unknown = QueueState::default();
         unknown.reset(&tracks());
-        let result = shuffle(&mut unknown, &tracks(), 0, &json!({"seed": 1, "pivot": 99})).unwrap();
+        let result = shuffle(
+            &mut unknown,
+            &tracks(),
+            0,
+            true,
+            &json!({"seed": 1, "pivot": 99}),
+        )
+        .unwrap();
         assert_eq!(result.tracks.first(), Some(&1));
     }
 
     #[test]
-    fn pivot_defaults_to_the_current_track() {
+    fn pivot_defaults_to_the_current_track_when_playing() {
         let mut state = QueueState::default();
         state.reset(&tracks());
-        let result = shuffle(&mut state, &tracks(), 3, &json!({"seed": 2})).unwrap();
+        let result = shuffle(&mut state, &tracks(), 3, true, &json!({"seed": 2})).unwrap();
         assert_eq!(result.tracks.first(), Some(&4));
+    }
+
+    #[test]
+    fn shuffle_without_pivot_and_stopped_varies_first_track_with_seed() {
+        let tracks: Vec<i64> = (1..=20).collect();
+        let mut state1 = QueueState::default();
+        state1.reset(&tracks);
+        let res1 = shuffle(&mut state1, &tracks, 0, false, &json!({"seed": 1})).unwrap();
+
+        let mut state2 = QueueState::default();
+        state2.reset(&tracks);
+        let res2 = shuffle(&mut state2, &tracks, 0, false, &json!({"seed": 2})).unwrap();
+
+        assert_ne!(res1.tracks[0], tracks[0]);
+        assert_ne!(res1.tracks[0], res2.tracks[0]);
     }
 
     #[test]
     fn missing_seed_is_generated_and_reproducible() {
         let mut state = QueueState::default();
         state.reset(&tracks());
-        let generated = shuffle(&mut state, &tracks(), 0, &json!({})).unwrap();
+        let generated = shuffle(&mut state, &tracks(), 0, true, &json!({})).unwrap();
 
         let mut replay = QueueState::default();
         replay.reset(&tracks());
-        let result = shuffle(&mut replay, &tracks(), 0, &json!({"seed": generated.seed})).unwrap();
+        let result = shuffle(
+            &mut replay,
+            &tracks(),
+            0,
+            true,
+            &json!({"seed": generated.seed}),
+        )
+        .unwrap();
         assert_eq!(result.tracks, generated.tracks);
         assert_eq!(result.seed, generated.seed);
     }
@@ -165,7 +216,7 @@ mod tests {
         let mut state = QueueState::default();
         state.reset(&tracks());
         for params in [json!({"seed": -1}), json!({"seed": 4294967296_u64})] {
-            let error = shuffle(&mut state, &tracks(), 0, &params).unwrap_err();
+            let error = shuffle(&mut state, &tracks(), 0, true, &params).unwrap_err();
             assert_eq!(error.code, error_codes::INVALID_REQUEST);
         }
     }
@@ -174,7 +225,7 @@ mod tests {
     fn unshuffle_restores_the_original_order() {
         let mut state = QueueState::default();
         state.reset(&tracks());
-        shuffle(&mut state, &tracks(), 2, &json!({"seed": 9})).unwrap();
+        shuffle(&mut state, &tracks(), 2, true, &json!({"seed": 9})).unwrap();
         let result = state.unshuffle();
         assert_eq!(result.tracks, tracks());
         assert_eq!(result.index, 0);
@@ -186,7 +237,7 @@ mod tests {
     #[test]
     fn empty_queue_returns_an_empty_shuffle() {
         let mut state = QueueState::default();
-        let result = shuffle(&mut state, &[], 0, &json!({"seed": 4})).unwrap();
+        let result = shuffle(&mut state, &[], 0, true, &json!({"seed": 4})).unwrap();
         assert!(result.tracks.is_empty());
         assert_eq!(result.index, 0);
         assert_eq!(result.seed, 4);
@@ -206,7 +257,7 @@ mod tests {
         assert_eq!(snapshot.shuffled, Some(false));
         assert_eq!(snapshot.source, None);
 
-        shuffle(&mut state, &tracks(), 0, &json!({"seed": 5})).unwrap();
+        shuffle(&mut state, &tracks(), 0, true, &json!({"seed": 5})).unwrap();
         let source = talune_protocol::payloads::QueueSource {
             kind: "album".to_string(),
             title: "Desire".to_string(),

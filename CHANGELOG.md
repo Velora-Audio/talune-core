@@ -9,6 +9,16 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `talune-player`, `talune-engine-dispatch`, `talune-library`: lacunas do player da wire 1.16.
+  - Mute: `SetMute`, `apply_volume` aplica 0.0 quando mudo em qualquer saída inclusive exclusiva, volume preservado ao desmutar, snapshot e eventos com `muted`.
+  - Respostas síncronas: `volume.set`, `mute.set` e `quality.set` aplicam antes de responder e devolvem snapshot atualizado; `queue.set` bloqueia até aplicação na thread.
+  - Trava de volume: snapshot expõe `volume_locked` (`exclusive || volume_forced`) e `volume_lock_reason` (`exclusive`, `forced`).
+  - Play com índice: início direto na faixa N, validação de limite (`invalid_request` fora do intervalo); ausência de `quality` preserva a preferência pedida.
+  - Preferência de qualidade: persistida no SQLite em `talune-library` (`settings.quality.requested`), schema v4; `quality.set` atualiza preferência; `play` com qualidade explícita não altera a preferência gravada.
+  - Normalização de qualidade da API: `talune-api` normaliza `HIRES_LOSSLESS`/`HIRES`/`MAX` no catálogo; `MQA` é rejeitado.
+  - Shuffle sem âncora: fila nova sem pivot nem faixa tocando sorteia primeira faixa variando com a seed.
+  - Spec em `talune-protocol/docs/specs/2026-11-08-v1-16-player-gaps.md`.
+
 - `talune-api`: `Catalog::home` roteia por `feed` da wire 1.15. `for_you`
   (ausente ou explícito) mantém `pages/for_you` como fonte primária logada,
   com fallback `pages/my_collection_my_mixes` e base `pages/home`; `editorial`

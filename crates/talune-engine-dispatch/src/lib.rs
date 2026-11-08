@@ -64,6 +64,11 @@ impl Dispatcher {
     }
 
     pub fn with_library(mut self, path: PathBuf) -> Self {
+        if let Ok(lib) = talune_library::Library::open(&path) {
+            if let Ok(quality) = lib.load_requested_quality() {
+                self.player.set_quality_preference(quality.to_string());
+            }
+        }
         self.library_path = Some(path);
         self
     }
@@ -143,6 +148,13 @@ impl Dispatcher {
                     .set_volume(parsed.volume, parsed.force.unwrap_or(false));
                 Ok(json!({}))
             }
+            methods::MUTE_SET => {
+                let parsed: talune_protocol::payloads::MuteSetParams =
+                    serde_json::from_value(params.clone()).map_err(|_| invalid("muted ausente"))?;
+                let snapshot = self.player.set_mute(parsed.muted);
+                serde_json::to_value(snapshot)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "snapshot inválido"))
+            }
             methods::REPEAT_SET => {
                 let parsed: RepeatSetParams =
                     serde_json::from_value(params.clone()).map_err(|_| invalid("mode ausente"))?;
@@ -167,13 +179,21 @@ impl Dispatcher {
                 if parsed.tracks.is_empty() {
                     return Err(ProtocolError::new(error_codes::QUEUE_EMPTY, "tracks vazio"));
                 }
+                let index = parsed.index.unwrap_or(0);
+                if index >= parsed.tracks.len() {
+                    return Err(ProtocolError::new(
+                        error_codes::INVALID_REQUEST,
+                        "index fora da fila",
+                    ));
+                }
                 self.queue
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .reset(&parsed.tracks);
                 self.player.play(PlayRequest {
                     tracks: parsed.tracks,
-                    quality: parsed.quality.unwrap_or_else(|| "LOSSLESS".to_string()),
+                    index,
+                    quality: parsed.quality,
                     device: parsed.device,
                     autoplay: parsed.autoplay.unwrap_or(false),
                     exclusive: parsed.exclusive.unwrap_or(false),
@@ -195,10 +215,14 @@ impl Dispatcher {
             }
             methods::QUEUE_SHUFFLE => {
                 let view = self.player.queue();
+                let status = self.player.snapshot();
+                let is_playing = status.track_id.is_some()
+                    && status.status != talune_protocol::playback_states::STOPPED;
                 let mut result = queue::shuffle(
                     &mut self.queue.lock().unwrap_or_else(|error| error.into_inner()),
                     &view.tracks,
                     view.index,
+                    is_playing,
                     params,
                 )?;
                 result.source = view.source.clone();
@@ -231,6 +255,11 @@ impl Dispatcher {
                 let quality =
                     parse_quality(&parsed.quality).ok_or_else(|| invalid("quality inválida"))?;
                 self.player.set_quality(quality.to_string());
+                if let Some(path) = self.library_path.as_deref() {
+                    if let Ok(lib) = talune_library::Library::open(path) {
+                        let _ = lib.save_requested_quality(&quality);
+                    }
+                }
                 Ok(json!({}))
             }
             methods::CATALOG_HOME
