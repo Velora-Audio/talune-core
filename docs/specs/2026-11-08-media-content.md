@@ -1,6 +1,7 @@
 # Spec: Conteúdo de mídia do TIDAL para a UI
 
-Data: 2026-11-08. Repo: `talune-core`. Status: proposta, sem código.
+Data: 2026-11-08. Repo: `talune-core`. Status: inventário em proposta; §5
+(capa animada) e §13.3 (bytes de capa) implementados no core.
 Origem: fuçada direta em `labs/refs`, `labs/protocol-specs`, `labs/UI-Official`,
 `labs/docs/tidalfast-blueprint`, `labs/docs/animated-covers.md` e no código atual
 de `talune-api` e `talune-protocol`. Nenhum código de terceiro copiado. Nenhum
@@ -185,22 +186,73 @@ Contrato atual `talune-protocol/src/lib.rs`: `CatalogItem.image_id` opaco e
 `CatalogPage.images` (`ImageTemplate {url, sizes}`) por página. Home usa
 `[160, 320]`, artista `[160, 320, 480, 750]`, álbum `[80, 160, 320, 640, 1280]`,
 playlist `[160, 320, 480, 640, 750, 1080]`. Seleção pede o menor tamanho que
-cobre o desenho e cai para o maior quando nenhum cobre. Só host exato, sem
-query, sem fragmento, sem userinfo. URL assinada ou fora do host é descartada
-e o item fica sem `image_id`. Mix da home sem imagem pública usa placeholder
-com iniciais; detalhe deriva da primeira faixa. Gap e proposta de ticket em 13.3.
+cobre o desenho e cai para o maior quando nenhum cobre. O molde só aceita host
+exato, sem query, sem fragmento, sem userinfo. URL assinada de mix, rádio e
+daily vira ticket opaco (`t:` mais 32 hex) e os bytes saem por `image.get`;
+URL fora da allowlist é descartada e o item fica sem `image_id`, com
+placeholder de iniciais na home. Detalhe do mix usa o ticket do cabeçalho e cai
+para a primeira faixa. Desenho do ticket em 13.3.
 
 ## 5. Capa animada
 
 Campo `videoCover` do álbum v1, UUID. MP4 progressivo quadrado, H.264, sem
-áudio, cerca de 10 s, 24 fps. Parte do catálogo tem, parte não tem. Pedir
-sempre 1280 e cair em 1080, 750, 640, 320. Onde usar: header do álbum e
-player em tela cheia. Mini player fica estático. Loop mudo, fade de 200 a
-300 ms no primeiro frame, pausa quando a view sai da tela, app perde foco,
-economia de energia ou `reduzir movimento`, fallback para a capa estática em
-qualquer erro. Cache em disco por UUID com a resolução máxima, sem guardar
-todas as variantes. Evidência de formato e uso em
-`labs/docs/animated-covers.md`.
+áudio, cerca de 10 s, 24 fps. Parte do catálogo tem, parte não tem. Onde usar:
+header do álbum. Mini player fica estático. Loop mudo, pausa quando a view sai
+da tela, app perde foco ou `reduzir movimento`, fallback para a capa estática
+em qualquer erro. Evidência de formato e uso em `labs/docs/animated-covers.md`
+e na spec de estudo de capas (`labs/WIP/covers-spec`, só leitura).
+
+Desenho (wire 1.18, decisão do dono em 2026-11-08):
+
+1. **Captação.** `catalog.rs` lê `videoCover` de `albums/{id}` no braço de
+   álbum e publica `CatalogItem.video_cover_id`. Só o item de álbum leva o
+   campo (faixa, playlist, mix, artista e vídeo não). O valor passa pelo mesmo
+   sanitizador do `image_id` (`image_id`): recusa vazio, `://`, query, fragmento
+   e qualquer caractere fora de `[A-Za-z0-9/]`, com `-` convertido em `/`. Valor
+   ausente ou inválido vira campo ausente, nunca derruba a página.
+2. **Método `video.get`** (capability `videos`). Params `{ video_id: string }`,
+   resultado `{ mime: "video/mp4", data_base64: string }`. Método separado de
+   `image.get` por falhar fechado e por ter mime, teto e escada próprios
+   (spec do protocolo, `2026-11-08-v1-18-image-get.md`). O tamanho não é
+   parâmetro.
+3. **Qualidade resolvida no core.** Preferência `cover.quality`
+   (`settings.get` e `settings.set`, persistida em SQLite no mesmo padrão de
+   `quality.requested` da `talune-library`) mapeia para o lado do clipe:
+
+   | Qualidade | Lado | Peso aproximado do clipe |
+   | --- | --- | --- |
+   | `economy` | 320 | ~240 KB |
+   | `standard` (padrão) | 640 | ~540 KB |
+   | `high` | 750 | ~700 KB |
+   | `maximum` | 1280 | ~1,9 MB |
+
+   A tabela vem do pedido do dono; os pesos são estimativa e não foram
+   medidos com rede real. Os degraus 80 e 160 existem na escada
+   (`video_limits::SIZES`) mas nenhuma qualidade os usa.
+4. **Interruptor.** `cover.animated` (bool, padrão `true`). O core só
+   persiste e devolve; quem decide montar o `<video>` é o cliente, junto com
+   `prefers-reduced-motion`. `video.get` não consulta o interruptor, para um
+   clipe pedido nunca virar `not_found` por uma troca de preferência no meio
+   da tela.
+5. **Download.** `https://resources.tidal.com/videos/{id}/{n}x{n}.mp4` com `id`
+   no formato de molde (`-` já virou `/`), `n` na escada. Host exato, HTTPS puro,
+   sem redirecionamento, sem cabeçalho de autorização, timeout de 10 s de
+   conexão e 30 s total, leitura em pedaços com corte em 4 MiB. `Content-Type`
+   precisa ser `video/mp4`; vazio, acima do teto e outro tipo viram `internal`
+   sem `retryable`. Erros seguem `image.get` (404 `not_found`, 401 e 403
+   `not_found`, 429 `rate_limited`, rede e 5xx `internal` com `retryable`).
+   Nenhuma mensagem leva URL ou texto do cliente HTTP.
+6. **Cache em disco.** Separado do cache de imagens: subdiretório `video` do
+   diretório injetado em `Dispatcher::with_images`, orçamento de 512 MiB, LRU
+   por data de modificação (hit renova), nome `sha256(video:{id}:{n})` em hex
+   mais `.mp4`, só bytes. O cache de imagens ignora o subdiretório e o de
+   vídeo ignora arquivo que não é `.mp4`.
+7. **Mini player e tela cheia.** Fora de escopo do core: o core entrega o id e
+   os bytes; o cliente decide onde anima.
+
+Testes com fetcher injetado e diretório temporário, sem rede real, cobrindo
+`videoCover` ausente, inválido e válido, host e URL, escada, teto, mime, cache,
+LRU, erro sem URL e mapeamento qualidade para tamanho.
 
 ## 6. Texto longo
 
@@ -299,7 +351,7 @@ Sim, a fuçada foi além do protocolo. Abaixo o que já existe e o que ainda nã
 
 Temos hoje: `CatalogItem {type, id, title, subtitle, image_id, duration_ms, explicit, available, quality, quality_tier, subtype, release_date, item_count, track_number, volume_number, artist_id, album_id, followers, description}`, `CatalogSection {id, kind, title, items, subtitle, layout, next_cursor, total, requires_session}`, `CatalogPage {sections, item, audience, country, locale, seed, ttl_seconds, images}`, `ImageTemplate {url, sizes}` com `pick_size` e `url_for` que recusa `://`, `TrackDetail {id, title, artist, album, artist_id, album_id, artists[{id, name}], image_id, duration_ms, images, qualities}`, `item_types` com 4 valores (`artist`, `album`, `playlist`, `track`), `section_kinds` com 14 valores, `SearchParams`, `SearchFilters`, `searchEntry {kind, id, title, subtitle, popularity}`, `lyricsResult` aberto.
 
-Falta no protocolo: tipo `video` em `item_types`; `SearchEntry.image_id` para capa no resultado de busca; `TrackDetail` sem `explicit`, `track_number`, `volume_number`, `release_date`, `label`, `genre`, `isrc`; créditos tipados (`role`, `contributors`); review com fonte (`{text, source}`); bio com links; `videoCover`; thumbnail 16:9 de vídeo; `titleColor`; avatar do dono; `popularity`, `upc`, `copyright`, `externalUrls`, `audioAnalysis`, `qualityTags`; `similarArtists` e `suggestedVideos`; LRC com `isRightToLeft` e provedor; `owner`, `privacy`, `updated_at` e `covers[]` de playlist; flags `is_favorite`, `is_downloaded` e `added_at` em item de biblioteca; `section_kinds` de vídeos, mixes e relacionados; `section_layouts` de `hero`, `carousel` e `banner`.
+Falta no protocolo: tipo `video` em `item_types`; `SearchEntry.image_id` para capa no resultado de busca; `TrackDetail` sem `explicit`, `track_number`, `volume_number`, `release_date`, `label`, `genre`, `isrc`; créditos tipados (`role`, `contributors`); review com fonte (`{text, source}`); bio com links; thumbnail 16:9 de vídeo; `titleColor`; avatar do dono; `popularity`, `upc`, `copyright`, `externalUrls`, `audioAnalysis`, `qualityTags`; `similarArtists` e `suggestedVideos`; LRC com `isRightToLeft` e provedor; `owner`, `privacy`, `updated_at` e `covers[]` de playlist; flags `is_favorite`, `is_downloaded` e `added_at` em item de biblioteca; `section_kinds` de vídeos, mixes e relacionados; `section_layouts` de `hero`, `carousel` e `banner`.
 
 ### 13.2 Core — `talune-core/crates/talune-api/src`
 
@@ -334,31 +386,75 @@ porque deriva da primeira faixa (`catalog.rs:1543`). `mixImages` já é lido;
 Não basta aceitar a URL: o core não devolve URL assinada (AGENTS §4.9), e o
 WebView não pode receber o token (client AGENTS §5.1).
 
-Proposta, sujeita a aprovação por estar em *Ask first*:
+Decisão do dono: caminho B. O core baixa a imagem e o cliente só pede os bytes.
+Álbum, artista e playlist seguem com `image_id` por UUID e molde `ImageTemplate`.
 
-1. Core lê `detailMixImages` além de `mixImages`, escolhe o tamanho pelo nominal
-   (até 320 small, até 640 medium, senão large) e guarda a URL só em memória do
-   core, chaveada pela URL inteira.
-2. O fio leva um `image_id` opaco do tipo ticket (por exemplo prefixo `t:`),
-   com TTL curto, nunca a URL nem o token.
-3. Os bytes saem do core: método novo no protocolo (MINOR) ou resolução do
-   ticket por esquema próprio no shell, com cache em disco. A escolha entre os
-   dois é a mesma decisão de CSP em aberto; com a CSP atual
-   (`img-src 'self' data:`) o ticket também exige esse caminho.
-4. Álbum, artista e playlist seguem com `image_id` opaco por UUID.
-5. Testes: URL assinada vira ticket e nunca aparece no JSON; ticket expirado
-   dá erro tipado; `detailMixImages` e `titleTextInfo` mapeados; fixtures sem
-   token real.
+Desenho (implementado no core e no protocolo, wire 1.18):
 
-Status: proposta. As citações da fonte (`tidal-api.md:613`,
-`s4-library-endpoints.md:34,62,99-101`, `tidal-api.md:184`) vêm do acervo
-`labs/` e não foram reconferidas nesta revisão; o código de `catalog.rs` foi.
+1. **Ticket.** `mix_image` mantém a ordem atual para URL pública
+   (`resources.tidal.com/images/...` sem query vira UUID). Só quando não há
+   URL pública, aceita URL pronta em `images`, `mixImages`, `detailImages`,
+   `detailMixImages`, `imageLinks[].href` e `graphic.images[].url`, desde que
+   `https`, host exato em `resources.tidal.com` ou `images.tidal.com`, sem
+   userinfo, sem fragmento, porta padrão e no máximo 2048 bytes. Em vez de
+   descartar, guarda a URL inteira só em memória (`talune-api::image_ticket`) e
+   devolve `image_id = "t:" + 32 hex` aleatórios (16 bytes do SO, sem relação
+   com a URL). Mesma URL reaproveita o ticket e renova o TTL.
+2. **Escolha da URL.** v1 por chave: `MEDIUM` (640), `SMALL` (320), `LARGE`
+   (1500). v2 (`mixImages[]`, `detailMixImages[]`) e `imageLinks`: primeira URL
+   válida na ordem do servidor, pois a fonte não declara o nominal por item.
+   `size` do `image.get` não troca a URL do ticket.
+3. **Registro.** TTL de 30 min, teto de 512 entradas (a mais antiga sai),
+   expurgo no acesso. Nunca em disco, log, erro ou JSON.
+4. **Método `image.get`** (capability `images`). Params
+   `{ image_id: string, size?: u32 }`. Resultado
+   `{ mime: string, data_base64: string }`. Bytes em base64 no próprio
+   resultado: funciona igual no named pipe e no core em processo, sem expor
+   caminho de arquivo, sem segundo canal. Teto de 3 MiB brutos (base64 cabe nos
+   8 MiB de `MAX_FRAME_BYTES`).
+5. **`image_id`.** UUID de molde (`[A-Za-z0-9/]`, até 256, sem segmento vazio) ou
+   ticket (`t:` + 32 hex). `size` fora da escada `80, 160, 320, 480, 640, 750,
+   1080, 1280` é `invalid_request`; ausente vale 320. UUID monta
+   `https://resources.tidal.com/images/{id}/{size}x{size}.jpg`; ticket usa a
+   URL registrada.
+6. **Erros.** Ticket desconhecido ou expirado: `not_found` com
+   `details.reason = "ticket_expired"` (cliente refaz a página). A origem
+   responder 401 ou 403 para um ticket vira o mesmo erro; para UUID vira
+   `not_found`. HTTP 404 da origem: `not_found`. 429: `rate_limited` com
+   `retry_after_seconds` opcional. Rede, 5xx e tempo esgotado: `internal` com
+   `retryable`. `Content-Type` fora de `image/jpeg|png|webp|avif|gif`, corpo
+   vazio ou acima do teto e origem fora da allowlist: `internal` sem
+   `retryable`. Nenhuma mensagem leva URL, token ou texto de erro do cliente
+   HTTP (que embute a URL).
+7. **Download.** HTTPS puro com cliente próprio, sem cabeçalho de autorização,
+   sem redirecionamento, timeout de 10 s de conexão e 20 s total, leitura em
+   pedaços com corte no teto.
+8. **Cache em disco.** Diretório injetado no construtor (`with_images(dir)`);
+   o composition root decide o caminho. Orçamento padrão de 256 MiB, limpeza LRU
+   por data de modificação (hit renova). Nome do arquivo =
+   `sha256(chave)` em hex + extensão do mime; conteúdo = só os bytes. Chave de
+   UUID = `id:{id}:{size}`; chave de ticket = `url:{url}` (a URL só entra no
+   hash, nunca no disco). Cache hit não faz rede, mas o ticket ainda precisa
+   estar vivo.
+9. **Fora do fio.** `CatalogItem` nunca leva URL assinada nem token; teste
+   serializa o item e procura a URL e o token.
+
+Limites conhecidos: payload real de `images`/`mixImages` e o formato exato da URL
+assinada não foram reconferidos com a rede; o desenho trata a URL como opaca. As
+citações da fonte (`tidal-api.md:613`, `s4-library-endpoints.md:34,62,99-101`,
+`tidal-api.md:184`) vêm do acervo `labs/` e não foram reconferidas; `titleTextInfo`
+e `subtitleTextInfo` já eram lidos por `mix_title` e `mix_subtitle`.
+
+Status: implementado no core, com testes de unidade e fetcher injetado;
+protocolo na wire 1.18. O cliente consome por esquema de URI local do Tauri
+(spec do cliente, `2026-11-08-capas-por-esquema-local.md`).
 
 ## 14. Success Criteria
 
 - Cada entidade tem rota, campo e fallback mapeados sem URL assinada.
 - Imagem monta só via `image_id` e `ImageTemplate`, com tamanhos desta spec.
-- `videoCover` monta só via UUID e cai para estática em qualquer falha.
+- `videoCover` vira `video_cover_id` por UUID de molde, os bytes saem só por
+  `video.get` e a UI cai para a estática em qualquer falha.
 - Bio e review passam pela limpeza e pelo teto, com fonte quando há.
 - Créditos, letras e vídeos têm rota, forma e estado de bloqueio descritos.
 - Nenhum endpoint inventado para `similar_artists`, capa não quadrada fora
@@ -374,8 +470,8 @@ Status: proposta. As citações da fonte (`tidal-api.md:613`,
 - `similar_artists` v1: só com endpoint confirmado em captura ou OAS.
 - Seed estável de home por sessão do cliente.
 - `requires_session` sinalizado contra seção omitida.
-- Cache separado de home pessoal e capa animada com teto de 4 GiB ou 1000
-  álbuns.
+- Cache separado de home pessoal. A capa animada já tem cache próprio de
+  512 MiB (§5); revisar o teto com medição real de banda e disco.
 
 ## 16. Proveniência e licença
 

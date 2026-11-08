@@ -598,6 +598,17 @@ impl Catalog {
                 locale: Some(context.locale.clone()),
             },
         );
+        let mut item = item;
+        if item.quality_tier.as_deref() != Some(quality_tiers::HI_RES) {
+            if let Some(track_tier) = sections
+                .iter()
+                .flat_map(|s| &s.items)
+                .filter_map(|t| t.quality_tier.as_ref())
+                .find(|tier| *tier == quality_tiers::HI_RES)
+            {
+                item.quality_tier = Some(track_tier.clone());
+            }
+        }
         let mut page = CatalogPage::new(sections);
         page.item = Some(item);
         page.audience = Some(token.audience.to_string());
@@ -1104,6 +1115,14 @@ fn valid_image_id(id: &str) -> Option<String> {
     Some(id.to_string())
 }
 
+fn video_cover_id(value: &Value) -> Option<String> {
+    let raw = value.get("videoCover").and_then(Value::as_str)?.trim();
+    if raw.contains("://") {
+        return None;
+    }
+    valid_image_id(&raw.replace('-', "/"))
+}
+
 fn field_image(value: &Value, fields: &[&str]) -> Option<String> {
     fields
         .iter()
@@ -1321,6 +1340,7 @@ fn item_from_v1(kind: &str, value: &Value) -> Option<CatalogItem> {
             let mut item = CatalogItem::new(item_types::ALBUM, id, text(value, "title")?);
             item.subtitle = artist_names(value);
             item.image_id = field_image(value, &["cover"]);
+            item.video_cover_id = video_cover_id(value);
             item.duration_ms = number(value, "duration").map(|seconds| seconds * 1000);
             item.explicit = boolean(value, "explicit");
             item.quality = quality(value);
@@ -1425,71 +1445,100 @@ fn mix_subtitle(value: &Value) -> Option<String> {
     })
 }
 
+const MIX_IMAGE_FIELDS: [&str; 4] = ["images", "detailImages", "mixImages", "detailMixImages"];
+const MIX_IMAGE_SIZE_KEYS: [&str; 3] = ["MEDIUM", "SMALL", "LARGE"];
+
 fn mix_image(value: &Value) -> Option<String> {
-    for field in ["images", "detailImages", "mixImages"] {
+    mix_public_image(value)
+        .or_else(|| field_image(value, &["squareImage", "imageId", "cover"]))
+        .or_else(|| mix_signed_image(value))
+}
+
+fn mix_public_image(value: &Value) -> Option<String> {
+    mix_image_urls(value)
+        .into_iter()
+        .find_map(|url| any_ratio_image_id(&url))
+        .or_else(|| {
+            value
+                .get("graphic")
+                .and_then(|graphic| graphic.get("images"))
+                .and_then(Value::as_array)
+                .and_then(|images| {
+                    images.iter().find_map(|image| {
+                        image
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.eq_ignore_ascii_case("dummy"))
+                            .and_then(image_id)
+                    })
+                })
+        })
+}
+
+fn mix_signed_image(value: &Value) -> Option<String> {
+    mix_image_urls(value)
+        .into_iter()
+        .find_map(|url| crate::image_ticket::ticket_for(&url))
+}
+
+fn mix_image_urls(value: &Value) -> Vec<String> {
+    let mut urls = Vec::new();
+    for field in MIX_IMAGE_FIELDS {
         let Some(images) = value.get(field) else {
             continue;
         };
-        if let Some(id) = image_map(images) {
-            return Some(id);
+        for key in MIX_IMAGE_SIZE_KEYS {
+            push_candidate_url(&mut urls, images.get(key));
         }
-        if let Some(id) = image_array(images) {
-            return Some(id);
+        if let Some(obj) = images.as_object() {
+            for (_, item) in obj {
+                push_candidate_url(&mut urls, Some(item));
+            }
+        }
+        for image in images.as_array().into_iter().flatten() {
+            push_candidate_url(&mut urls, Some(image));
         }
     }
-    if let Some(id) = value.get("imageLinks").and_then(image_links) {
-        return Some(id);
+    for field in ["squareImage", "cover", "image", "picture"] {
+        if let Some(item) = value.get(field) {
+            push_candidate_url(&mut urls, Some(item));
+        }
     }
-    if let Some(id) = value
+    for link in value
+        .get("imageLinks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        push_candidate_url(&mut urls, Some(link));
+    }
+    for image in value
         .get("graphic")
         .and_then(|graphic| graphic.get("images"))
-        .and_then(graphic_images)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
     {
-        return Some(id);
+        push_candidate_url(&mut urls, Some(image));
     }
-    field_image(value, &["squareImage", "imageId", "cover"])
+    urls
 }
 
-fn image_array(images: &Value) -> Option<String> {
-    images
-        .as_array()?
-        .iter()
-        .filter_map(|image| image.get("url").and_then(Value::as_str))
-        .find_map(any_ratio_image_id)
+fn push_candidate_url(urls: &mut Vec<String>, value: Option<&Value>) {
+    let Some(val) = value else { return };
+    if val.is_string() {
+        push_url(urls, Some(val));
+    } else if let Some(url) = val.get("url") {
+        push_url(urls, Some(url));
+    } else if let Some(href) = val.get("href") {
+        push_url(urls, Some(href));
+    }
 }
 
-fn image_links(links: &Value) -> Option<String> {
-    links
-        .as_array()?
-        .iter()
-        .filter_map(|link| link.get("href").and_then(Value::as_str))
-        .find_map(any_ratio_image_id)
-}
-
-fn graphic_images(images: &Value) -> Option<String> {
-    images.as_array()?.iter().find_map(|image| {
-        image
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.eq_ignore_ascii_case("dummy"))
-            .and_then(image_id)
-            .or_else(|| {
-                image
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .and_then(any_ratio_image_id)
-            })
-    })
-}
-
-fn image_map(images: &Value) -> Option<String> {
-    ["MEDIUM", "SMALL", "LARGE"].iter().find_map(|size| {
-        images
-            .get(*size)
-            .and_then(|image| image.get("url"))
-            .and_then(Value::as_str)
-            .and_then(any_ratio_image_id)
-    })
+fn push_url(urls: &mut Vec<String>, value: Option<&Value>) {
+    if let Some(url) = value.and_then(Value::as_str) {
+        urls.push(url.to_owned());
+    }
 }
 
 fn is_mix_id(id: &str) -> bool {
@@ -1578,11 +1627,12 @@ fn map_items(source: &str, value: &Value, limit: u32) -> Vec<CatalogItem> {
         .take(limit as usize)
     {
         let mapped = if source.eq_ignore_ascii_case("MIXED") {
-            raw.get("type")
-                .and_then(Value::as_str)
-                .and_then(|kind| raw.get("item").and_then(|item| item_from_v1(kind, item)))
+            let kind = raw.get("type").and_then(Value::as_str).unwrap_or(source);
+            let entity = raw.get("item").unwrap_or(raw);
+            item_from_v1(kind, entity)
         } else {
-            item_from_v1(source, raw)
+            let entity = raw.get("item").unwrap_or(raw);
+            item_from_v1(source, entity)
         };
         if let Some(item) = mapped {
             items.push(item);
@@ -2444,10 +2494,10 @@ mod tests {
     }
 
     #[test]
-    fn mix_image_accepts_public_fields_and_rejects_signed_urls() {
+    fn mix_image_prefers_public_ids_and_turns_signed_urls_into_tickets() {
         let value: Value = serde_json::from_str(
             r#"{
-              "images": {"SMALL": {"url": "https://images.tidal.com/0/aa?token=x"}},
+              "images": {"SMALL": {"url": "https://images.tidal.com/0/aa?token=SYNTHETIC-TOKEN"}},
               "squareImage": "aa-bb-cc"
             }"#,
         )
@@ -2455,16 +2505,86 @@ mod tests {
         assert_eq!(mix_image(&value).as_deref(), Some("aa/bb/cc"));
 
         let signed: Value = serde_json::from_str(
-            r#"{"images": {"MEDIUM": {"url": "https://images.tidal.com/0/aa?token=x"}}}"#,
+            r#"{"images": {"MEDIUM": {"url": "https://images.tidal.com/0/aa?token=SYNTHETIC-TOKEN"}}}"#,
         )
         .expect("json");
-        assert_eq!(mix_image(&signed), None);
+        let ticket = mix_image(&signed).expect("ticket");
+        assert!(talune_protocol::image_limits::is_ticket(&ticket));
+        assert_eq!(
+            crate::image_ticket::global().resolve(&ticket).as_deref(),
+            Some("https://images.tidal.com/0/aa?token=SYNTHETIC-TOKEN")
+        );
 
         let public: Value = serde_json::from_str(
             r#"{"detailImages": {"LARGE": {"url": "https://resources.tidal.com/images/aa/bb/640x640.jpg"}}}"#,
         )
         .expect("json");
         assert_eq!(mix_image(&public).as_deref(), Some("aa/bb"));
+
+        let mixed: Value = serde_json::from_str(
+            r#"{"mixImages": [
+              {"url": "https://images.tidal.com/0/aa?token=SYNTHETIC-TOKEN"},
+              {"url": "https://resources.tidal.com/images/aa/bb/640x640.jpg"}
+            ]}"#,
+        )
+        .expect("json");
+        assert_eq!(mix_image(&mixed).as_deref(), Some("aa/bb"));
+    }
+
+    #[test]
+    fn signed_mix_url_never_reaches_the_serialized_item() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"id":"mix1","title":"Mix","images":{"MEDIUM":{"url":"https://images.tidal.com/0/aa/bb?token=SYNTHETIC-TOKEN&expires=1"}}}]}"#,
+        )
+        .expect("json");
+        let items = map_items("MIX", &value, 20);
+        let json = serde_json::to_string(&items).expect("serialize");
+        for forbidden in ["SYNTHETIC", "token", "images.tidal.com", "expires", "https"] {
+            assert!(!json.contains(forbidden), "{forbidden} em {json}");
+        }
+        let page = CatalogPage::new(vec![CatalogSection::new("mixes", "mixes", "Mixes", items)]);
+        let json = serde_json::to_string(&page).expect("serialize");
+        assert!(!json.contains("SYNTHETIC") && !json.contains("images.tidal.com"));
+    }
+
+    #[test]
+    fn mix_image_refuses_hosts_schemes_and_userinfo_outside_the_allowlist() {
+        for url in [
+            "https://evil.example/0/aa?token=SYNTHETIC-TOKEN",
+            "http://images.tidal.com/0/aa?token=SYNTHETIC-TOKEN",
+            "https://images.tidal.com.evil.example/0/aa?token=SYNTHETIC-TOKEN",
+            "https://user:pass@images.tidal.com/0/aa?token=SYNTHETIC-TOKEN",
+            "https://images.tidal.com:8443/0/aa?token=SYNTHETIC-TOKEN",
+            "https://images.tidal.com/0/aa?token=SYNTHETIC-TOKEN#frag",
+        ] {
+            let value = serde_json::json!({"images": {"MEDIUM": {"url": url}}});
+            assert_eq!(mix_image(&value), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn mix_image_reads_every_signed_field_and_orders_v1_sizes() {
+        let medium_first = serde_json::json!({"images": {
+            "LARGE": {"url": "https://images.tidal.com/0/large?token=SYNTHETIC-L"},
+            "SMALL": {"url": "https://images.tidal.com/0/small?token=SYNTHETIC-S"},
+            "MEDIUM": {"url": "https://images.tidal.com/0/medium?token=SYNTHETIC-M"}
+        }});
+        let ticket = mix_image(&medium_first).expect("ticket");
+        assert_eq!(
+            crate::image_ticket::global().resolve(&ticket).as_deref(),
+            Some("https://images.tidal.com/0/medium?token=SYNTHETIC-M")
+        );
+
+        for value in [
+            serde_json::json!({"mixImages": [{"url": "https://images.tidal.com/0/a?token=SYNTHETIC-A"}]}),
+            serde_json::json!({"detailMixImages": [{"url": "https://images.tidal.com/0/b?token=SYNTHETIC-B"}]}),
+            serde_json::json!({"detailImages": {"LARGE": {"url": "https://images.tidal.com/0/c?token=SYNTHETIC-C"}}}),
+            serde_json::json!({"imageLinks": [{"href": "https://images.tidal.com/0/d?token=SYNTHETIC-D"}]}),
+            serde_json::json!({"graphic": {"images": [{"id": "dummy", "url": "https://images.tidal.com/0/e?token=SYNTHETIC-E"}]}}),
+        ] {
+            let ticket = mix_image(&value).expect("ticket");
+            assert!(talune_protocol::image_limits::is_ticket(&ticket), "{value}");
+        }
     }
 
     #[test]
@@ -2508,7 +2628,7 @@ mod tests {
                     "title": "My Daily Discovery",
                     "subTitle": "Songs by new artists",
                     "shortSubtitle": "Created by TIDAL",
-                    "images": {"MEDIUM": {"url": "https://images.tidal.com/0/aa?token=x"}}
+                    "images": {"MEDIUM": {"url": "https://images.tidal.com/0/aa?token=SYNTHETIC-TOKEN"}}
                   }},
                   {"type": "TRACK_LIST", "pagedList": {
                     "totalNumberOfItems": 42,
@@ -2529,12 +2649,26 @@ mod tests {
         assert_eq!(item.title, "My Daily Discovery");
         assert_eq!(item.subtitle.as_deref(), Some("Songs by new artists"));
         assert_eq!(item.subtype.as_deref(), Some("mix"));
-        assert_eq!(item.image_id.as_deref(), Some("aa/bb"));
+        let ticket = item.image_id.as_deref().expect("ticket do cabeçalho");
+        assert!(talune_protocol::image_limits::is_ticket(ticket));
         assert_eq!(item.item_count, Some(42));
         assert_eq!(item.duration_ms, Some(300_000));
         let section = section.expect("faixas");
         assert_eq!(section.items.len(), 2);
         assert_eq!(section.total, Some(42));
+
+        let mut without_header_image = value.clone();
+        without_header_image["rows"][0]["modules"][0]["mix"]
+            .as_object_mut()
+            .expect("mix")
+            .remove("images");
+        let (item, _) = normalize_mix_page(
+            "016415b1665217ceed218a8b0799db",
+            &without_header_image,
+            &context(20),
+        )
+        .expect("mix");
+        assert_eq!(item.image_id.as_deref(), Some("aa/bb"));
     }
 
     #[test]
@@ -2639,15 +2773,16 @@ mod tests {
     }
 
     #[test]
-    fn mix_items_use_playlist_type_and_drop_signed_image() {
+    fn mix_items_use_playlist_type_and_turn_signed_image_into_a_ticket() {
         let value: Value = serde_json::from_str(
-            r#"{"items":[{"id":"mix1","title":"Mix","subTitle":"Para você","images":{"SMALL":{"url":"https://images.tidal.com/0/aa?token=x"}}}]}"#,
+            r#"{"items":[{"id":"mix1","title":"Mix","subTitle":"Para você","images":{"SMALL":{"url":"https://images.tidal.com/0/aa?token=SYNTHETIC-TOKEN"}}}]}"#,
         )
         .expect("json");
         let items = map_items("MIX", &value, 20);
         assert_eq!(items[0].item_type, item_types::PLAYLIST);
         assert_eq!(items[0].subtype.as_deref(), Some("mix"));
-        assert_eq!(items[0].image_id, None);
+        let ticket = items[0].image_id.as_deref().expect("ticket");
+        assert!(talune_protocol::image_limits::is_ticket(ticket));
     }
 
     #[test]
@@ -2722,6 +2857,61 @@ mod tests {
         let bare: Value = serde_json::from_str(r#"{"id":3,"title":"T"}"#).expect("json");
         assert_eq!(
             item_from_v1("TRACK", &bare).expect("track").quality_tier,
+            None
+        );
+    }
+
+    #[test]
+    fn album_video_cover_becomes_a_template_id_and_other_kinds_never_carry_it() {
+        let album: Value = serde_json::from_str(
+            r#"{"id":1,"title":"A","cover":"aa-bb-cc","videoCover":"11-22-33-44-55"}"#,
+        )
+        .expect("json");
+        let item = item_from_v1("ALBUM", &album).expect("album");
+        assert_eq!(item.video_cover_id.as_deref(), Some("11/22/33/44/55"));
+        assert_eq!(item.image_id.as_deref(), Some("aa/bb/cc"));
+
+        let json = serde_json::to_string(&item).expect("serialize");
+        assert!(json.contains("\"video_cover_id\":\"11/22/33/44/55\""));
+        assert!(!json.contains("videoCover") && !json.contains("://"));
+
+        for other in ["TRACK", "ARTIST", "PLAYLIST"] {
+            let value: Value =
+                serde_json::from_str(r#"{"id":1,"title":"T","name":"N","videoCover":"11-22-33"}"#)
+                    .expect("json");
+            if let Some(item) = item_from_v1(other, &value) {
+                assert_eq!(item.video_cover_id, None, "{other}");
+            }
+        }
+    }
+
+    #[test]
+    fn album_video_cover_absent_or_invalid_leaves_the_field_empty() {
+        for body in [
+            r#"{"id":1,"title":"A"}"#,
+            r#"{"id":1,"title":"A","videoCover":null}"#,
+            r#"{"id":1,"title":"A","videoCover":""}"#,
+            r#"{"id":1,"title":"A","videoCover":"   "}"#,
+            r#"{"id":1,"title":"A","videoCover":12}"#,
+            r#"{"id":1,"title":"A","videoCover":"https://resources.tidal.com/videos/aa/bb/640x640.mp4"}"#,
+            r#"{"id":1,"title":"A","videoCover":"https://resources.tidal.com/images/aa/bb/640x640.jpg"}"#,
+            r#"{"id":1,"title":"A","videoCover":"aa-bb?token=SYNTHETIC-TOKEN"}"#,
+            r#"{"id":1,"title":"A","videoCover":"aa--bb"}"#,
+            r#"{"id":1,"title":"A","videoCover":"-aa"}"#,
+            r#"{"id":1,"title":"A","videoCover":"aa.bb"}"#,
+            r#"{"id":1,"title":"A","videoCover":"../etc"}"#,
+        ] {
+            let value: Value = serde_json::from_str(body).expect("json");
+            let item = item_from_v1("ALBUM", &value).expect("album");
+            assert_eq!(item.video_cover_id, None, "{body}");
+        }
+        let long = format!(
+            r#"{{"id":1,"title":"A","videoCover":"{}"}}"#,
+            "a".repeat(257)
+        );
+        let value: Value = serde_json::from_str(&long).expect("json");
+        assert_eq!(
+            item_from_v1("ALBUM", &value).expect("album").video_cover_id,
             None
         );
     }

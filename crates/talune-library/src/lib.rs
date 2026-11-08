@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::path::Path;
 use talune_api::{V1Client, V2Client};
 use talune_protocol::payloads::{CatalogItem, Quality};
-use talune_protocol::{item_types, library_kinds, library_limits, library_sorts};
+use talune_protocol::{cover_settings, item_types, library_kinds, library_limits, library_sorts};
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -667,6 +667,35 @@ impl Library {
 
     pub fn save_requested_quality(&self, quality: &Quality) -> Result<()> {
         self.set_setting("quality.requested", quality.as_str())
+    }
+
+    pub fn load_cover_quality(&self) -> Result<String> {
+        let raw = self.get_setting(cover_settings::KEY_QUALITY)?;
+        let quality = raw
+            .filter(|value| cover_settings::is_quality(value))
+            .unwrap_or_else(|| cover_settings::DEFAULT_QUALITY.to_owned());
+        Ok(quality)
+    }
+
+    pub fn save_cover_quality(&self, quality: &str) -> Result<()> {
+        self.set_setting(cover_settings::KEY_QUALITY, quality)
+    }
+
+    pub fn load_animated_covers(&self) -> Result<bool> {
+        let raw = self.get_setting(cover_settings::KEY_ANIMATED)?;
+        let enabled = match raw.as_deref() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => cover_settings::DEFAULT_ANIMATED,
+        };
+        Ok(enabled)
+    }
+
+    pub fn save_animated_covers(&self, enabled: bool) -> Result<()> {
+        self.set_setting(
+            cover_settings::KEY_ANIMATED,
+            if enabled { "true" } else { "false" },
+        )
     }
 
     fn set_meta(&self, key: &str, value: &str) -> Result<()> {
@@ -1356,6 +1385,26 @@ mod tests {
             library.load_requested_quality().unwrap(),
             super::Quality::Lossless
         );
+    }
+
+    #[test]
+    fn cover_preferences_default_persist_and_fall_back() {
+        let library = temp();
+        assert_eq!(library.load_cover_quality().unwrap(), "standard");
+        assert!(library.load_animated_covers().unwrap());
+
+        library.save_cover_quality("maximum").unwrap();
+        library.save_animated_covers(false).unwrap();
+        assert_eq!(library.load_cover_quality().unwrap(), "maximum");
+        assert!(!library.load_animated_covers().unwrap());
+
+        library.set_setting("cover.quality", "ultra").unwrap();
+        library.set_setting("cover.animated", "maybe").unwrap();
+        assert_eq!(library.load_cover_quality().unwrap(), "standard");
+        assert!(library.load_animated_covers().unwrap());
+
+        library.save_animated_covers(true).unwrap();
+        assert!(library.load_animated_covers().unwrap());
     }
 
     #[test]
