@@ -188,7 +188,7 @@ playlist `[160, 320, 480, 640, 750, 1080]`. Seleção pede o menor tamanho que
 cobre o desenho e cai para o maior quando nenhum cobre. Só host exato, sem
 query, sem fragmento, sem userinfo. URL assinada ou fora do host é descartada
 e o item fica sem `image_id`. Mix da home sem imagem pública usa placeholder
-com iniciais; detalhe deriva da primeira faixa.
+com iniciais; detalhe deriva da primeira faixa. Gap e proposta de ticket em 13.3.
 
 ## 5. Capa animada
 
@@ -308,6 +308,51 @@ Temos hoje em `v1.rs`: `search_tracks`, `search_all`, `autocomplete`, `favorite_
 Falta no core: `artists/{id}/videos|radio|mix|similar|bio|links`, `tracks/{id}/mix|credits`, `albums/{id}/credits|items/credits|review`, `videos/{id}`, `playlists/{id}/recommendations`, `tracks?filter[owners.id]`, `users/.../favorites/videos|ids`, `blocks`, `subscription|sessions`, `artists/{id}` cheio fora de top tracks, relationships openapi de letras, similares e vídeos, e todo o bloco v2 `home/feed`, `search/`, `suggestions/`, `feed/activities` fora do feed da home.
 
 Nenhum gap vira campo inventado. O que a fonte não entrega vira seção omitida. Mapa de capacidade em `project-map.json`: `tidal_v1` e `tidal_v2` seguem donos da busca no core; UI de busca já tem `catalog_search_ui` no cliente.
+
+### 13.3 Gap: capa de mix e rádio vem como URL pronta e assinada
+
+Causa de mix, rádio e daily sem capa na home e na coleção. Mix não tem UUID
+construível. A fonte entrega URL pronta e o core a descarta:
+
+| Forma | Campo | Nominal |
+| --- | --- | --- |
+| v1 | `images.{SMALL,MEDIUM,LARGE}.url` | 320, 640, 1500, quadrada |
+| v2 | `mixImages[].url`, `detailMixImages[].url` | por item |
+| favorites | `images` mais `titleTextInfo` | por item |
+
+Na prática a URL é `images.tidal.com/0/...?token=<assinatura>`. Regra da fonte:
+pegar a URL como está, nunca montar, e chavear cache pela URL inteira.
+
+Hoje `image_id_with_ratio` (`catalog.rs:1056-1089`) recusa host diferente de
+`resources.tidal.com`, query e fragmento. `mix_image` (`catalog.rs:1428`) passa
+por `image_map`, `image_array`, `image_links` e `graphic_images`, todos via
+`any_ratio_image_id`, então a URL assinada vira `None`. Sobra `graphic` com
+`dummy` ou nada, e a UI mostra placeholder com iniciais. O detalhe escapa
+porque deriva da primeira faixa (`catalog.rs:1543`). `mixImages` já é lido;
+`detailMixImages` e `titleTextInfo` não.
+
+Não basta aceitar a URL: o core não devolve URL assinada (AGENTS §4.9), e o
+WebView não pode receber o token (client AGENTS §5.1).
+
+Proposta, sujeita a aprovação por estar em *Ask first*:
+
+1. Core lê `detailMixImages` além de `mixImages`, escolhe o tamanho pelo nominal
+   (até 320 small, até 640 medium, senão large) e guarda a URL só em memória do
+   core, chaveada pela URL inteira.
+2. O fio leva um `image_id` opaco do tipo ticket (por exemplo prefixo `t:`),
+   com TTL curto, nunca a URL nem o token.
+3. Os bytes saem do core: método novo no protocolo (MINOR) ou resolução do
+   ticket por esquema próprio no shell, com cache em disco. A escolha entre os
+   dois é a mesma decisão de CSP em aberto; com a CSP atual
+   (`img-src 'self' data:`) o ticket também exige esse caminho.
+4. Álbum, artista e playlist seguem com `image_id` opaco por UUID.
+5. Testes: URL assinada vira ticket e nunca aparece no JSON; ticket expirado
+   dá erro tipado; `detailMixImages` e `titleTextInfo` mapeados; fixtures sem
+   token real.
+
+Status: proposta. As citações da fonte (`tidal-api.md:613`,
+`s4-library-endpoints.md:34,62,99-101`, `tidal-api.md:184`) vêm do acervo
+`labs/` e não foram reconferidas nesta revisão; o código de `catalog.rs` foi.
 
 ## 14. Success Criteria
 
