@@ -1177,13 +1177,6 @@ fn playlist_owner(value: &Value) -> Option<String> {
 
 fn quality(value: &Value) -> Option<Quality> {
     if let Some(quality) = value
-        .get("audioQuality")
-        .and_then(Value::as_str)
-        .and_then(Quality::parse)
-    {
-        return Some(quality);
-    }
-    value
         .get("mediaMetadata")
         .and_then(|metadata| metadata.get("tags"))
         .and_then(Value::as_array)
@@ -1193,6 +1186,13 @@ fn quality(value: &Value) -> Option<Quality> {
                 .filter_map(Quality::parse)
                 .max()
         })
+    {
+        return Some(quality);
+    }
+    value
+        .get("audioQuality")
+        .and_then(Value::as_str)
+        .and_then(Quality::parse)
 }
 
 fn album_subtype(raw: &str) -> Option<String> {
@@ -2279,6 +2279,16 @@ mod tests {
         assert_eq!(item.album_id.as_deref(), Some("8"));
         assert_eq!(item.artist_id.as_deref(), Some("9"));
         assert_eq!(item.image_id.as_deref(), Some("aa/bb"));
+    }
+
+    #[test]
+    fn prefers_hires_lossless_tag_over_audio_quality_field() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"id":42,"title":"Get Lucky","duration":369,"audioQuality":"LOSSLESS","mediaMetadata":{"tags":["LOSSLESS","HIRES_LOSSLESS"]}}]}"#,
+        )
+        .expect("json");
+        let items = map_items("TRACK", &value, 1);
+        assert_eq!(items[0].quality, Some(Quality::HiResLossless));
     }
 
     #[test]
