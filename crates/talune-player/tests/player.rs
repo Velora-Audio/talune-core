@@ -1,3 +1,16 @@
+#[test]
+fn resume_on_stopped_starts_current_track_when_queue_exists() {
+    let mut harness = harness(vec![(1, tone(1, 400, RATE), 0)], false);
+    harness.player.set_queue(vec![1], 0, None);
+    assert_eq!(harness.player.snapshot().status, "Stopped");
+    harness.player.resume();
+    let events = collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(event, PlayerEvent::TrackStarted(_))
+    });
+    assert!(!events.is_empty(), "deve emitir TrackStarted");
+    collect_until(&mut harness.events, Duration::from_secs(2), stopped);
+}
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

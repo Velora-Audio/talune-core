@@ -1414,6 +1414,13 @@ impl Engine {
     }
 
     fn resume(&mut self) {
+        if self.status == Status::Stopped {
+            if !self.queue.is_empty() {
+                let index = self.index.min(self.queue.len().saturating_sub(1));
+                self.start_track(index, 0.0);
+            }
+            return;
+        }
         if self.status != Status::Paused {
             return;
         }
