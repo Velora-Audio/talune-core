@@ -1247,11 +1247,7 @@ pub fn track_detail(value: &Value) -> Option<TrackDetail> {
 
 fn track_image_id(value: &Value) -> Option<String> {
     for field in ["image_id", "imageId", "cover"] {
-        if let Some(id) = value
-            .get(field)
-            .and_then(Value::as_str)
-            .and_then(opaque_track_image_id)
-        {
+        if let Some(id) = value.get(field).and_then(Value::as_str).and_then(image_id) {
             return Some(id);
         }
     }
@@ -1259,15 +1255,7 @@ fn track_image_id(value: &Value) -> Option<String> {
         .get("album")
         .and_then(|album| album.get("cover"))
         .and_then(Value::as_str)
-        .and_then(opaque_track_image_id)
-}
-
-fn opaque_track_image_id(raw: &str) -> Option<String> {
-    let value = raw.trim();
-    if value.is_empty() || value.contains("://") {
-        return None;
-    }
-    Some(value.to_string())
+        .and_then(image_id)
 }
 
 fn item_from_v1(kind: &str, value: &Value) -> Option<CatalogItem> {
@@ -2608,12 +2596,16 @@ mod tests {
     }
 
     #[test]
-    fn track_detail_keeps_opaque_image_id() {
-        let value: Value =
-            serde_json::from_str(r#"{"id": 2, "title": "Faixa", "image_id": "aa-bb-cc"}"#)
-                .expect("json");
+    fn track_detail_normalizes_album_cover_to_image_path() {
+        let value: Value = serde_json::from_str(
+            r#"{"id": 2, "title": "Faixa", "album": {"cover": "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d"}}"#,
+        )
+        .expect("json");
         let detail = track_detail(&value).expect("detail");
-        assert_eq!(detail.image_id.as_deref(), Some("aa-bb-cc"));
+        assert_eq!(
+            detail.image_id.as_deref(),
+            Some("0a1b2c3d/4e5f/6a7b/8c9d/0e1f2a3b4c5d")
+        );
     }
 
     #[test]
