@@ -1315,3 +1315,37 @@ fn quality_requested_preference_persistence_and_play() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn play_shuffle_replaces_a_queue_already_playing_another_track() {
+    let harness = Harness::stopped();
+    harness
+        .dispatch(methods::PLAY, &json!({"tracks": [1, 2, 3]}))
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&json!([1, 2, 3]))
+    });
+    assert_eq!(
+        harness
+            .dispatch(
+                methods::PLAY,
+                &json!({"tracks": [10, 20, 30, 40, 50], "shuffle": true})
+            )
+            .unwrap(),
+        json!({})
+    );
+    harness.poll(|| {
+        let queue = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+        let mut tracks: Vec<i64> = queue
+            .get("tracks")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default();
+        tracks.sort_unstable();
+        tracks == vec![10, 20, 30, 40, 50] && queue.get("shuffled") == Some(&json!(true))
+    });
+}
