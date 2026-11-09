@@ -399,7 +399,12 @@ Desenho (implementado no core e no protocolo, wire 1.18):
    userinfo, sem fragmento, porta padrão e no máximo 2048 bytes. Em vez de
    descartar, guarda a URL inteira só em memória (`talune-api::image_ticket`) e
    devolve `image_id = "t:" + 32 hex` aleatórios (16 bytes do SO, sem relação
-   com a URL). Mesma URL reaproveita o ticket e renova o TTL.
+   com a URL). Mesma URL reaproveita o ticket e renova o TTL. Ordem completa:
+   URL pública, campo público (`squareImage`, `imageId`, `cover`), ticket e,
+   por último, `graphic.images[].id`. Id de `graphic` cujo primeiro segmento
+   (separado por `-` ou `/`) é `dummy`, em qualquer caixa, é placeholder e é
+   ignorado: o payload real traz `dummy-placeholder`, que virava o molde
+   `dummy/placeholder` e respondia 403 no CDN.
 2. **Escolha da URL.** v1 por chave: `MEDIUM` (640), `SMALL` (320), `LARGE`
    (1500). v2 (`mixImages[]`, `detailMixImages[]`) e `imageLinks`: primeira URL
    válida na ordem do servidor, pois a fonte não declara o nominal por item.
@@ -439,8 +444,12 @@ Desenho (implementado no core e no protocolo, wire 1.18):
 9. **Fora do fio.** `CatalogItem` nunca leva URL assinada nem token; teste
    serializa o item e procura a URL e o token.
 
-Limites conhecidos: payload real de `images`/`mixImages` e o formato exato da URL
-assinada não foram reconferidos com a rede; o desenho trata a URL como opaca. As
+Medido em 2026-11-08 em `pages/for_you` (BR): os 23 mixes (`DISCOVERY_MIX`,
+`NEW_RELEASE_MIX`, `DAILY_MIX`, `ARTIST_MIX`) trazem `images` v1 com `SMALL`
+(320), `MEDIUM` (640) e `LARGE` (1500) assinados em `images.tidal.com`, e
+`graphic.images` só com `dummy-placeholder`. A URL `MEDIUM` respondeu 200
+`image/jpeg` direto, sem redirecionamento. O desenho segue tratando a URL como
+opaca. As
 citações da fonte (`tidal-api.md:613`, `s4-library-endpoints.md:34,62,99-101`,
 `tidal-api.md:184`) vêm do acervo `labs/` e não foram reconferidas; `titleTextInfo`
 e `subtitleTextInfo` já eram lidos por `mix_title` e `mix_subtitle`.

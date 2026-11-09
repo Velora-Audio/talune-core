@@ -30,8 +30,11 @@ Data: 2026-11-08. Fase: core portátil na wire 1.16 para o player; áudio nativo
   `talune-api/src/images.rs`: HTTPS sem redirecionamento, teto de 3 MiB, mime
   `image/jpeg|png|webp|avif|gif`, cache em disco de 256 MiB com LRU, nome =
   sha256 da chave, só bytes. O cache recebe o diretório por
-  `Dispatcher::with_images`. Rede real e payload real do TIDAL não verificados.
-  Spec em `docs/specs/2026-11-08-media-content.md` §13.3.
+  `Dispatcher::with_images`. Payload real de `pages/for_you` medido em
+  2026-11-08: placeholder `dummy-placeholder` de `graphic.images` é ignorado e
+  o ticket ganha dele; os 23 mixes medidos saem com ticket e a URL assinada
+  responde 200 `image/jpeg`. Spec em
+  `docs/specs/2026-11-08-media-content.md` §13.3.
 - Wire 1.17 no core: `queue.shuffle` com `pivot: null` sem âncora, tier
   `hi_res_192`, rótulo `AAC 320 kbps`/`AAC 96 kbps` para lossy,
   `CatalogItem.quality_tier`, capa de mix e rádio por URL pública não quadrada,

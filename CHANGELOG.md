@@ -7,6 +7,10 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `talune-api`: capa de mix, rádio e daily não aparecia. O id `dummy-placeholder` de `graphic.images` escapava do filtro, virava o molde `dummy/placeholder` (403 no CDN) e ganhava da URL assinada. Agora placeholder com primeiro segmento `dummy` é ignorado e `graphic.images[].id` fica por último, depois do ticket.
+
 ### Added
 
 - `talune-engine-dispatch`, `talune-player`, `talune-api`, `talune-library`: wire 1.17 (shuffle sem pivô, tiers e capas).
