@@ -59,6 +59,26 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
   `unsupported_method` com motivo ("sem fonte na API do core") e
   `collection.extras` não é anunciada, conforme R8.
 
+- `talune-api`, `talune-library`, `talune-engine-dispatch`: escrita de
+  biblioteca e recentes por origem da wire 1.19.
+  - `library.save` e `library.remove` (capability `library.write`) chamam a API
+    de favoritos do usuário logado (`POST` e `DELETE` em
+    `users/{id}/favorites/{tracks|albums|artists|videos}`, plural com queda
+    para singular em 400) e a coleção v2 para playlist e mix
+    (`my-collection/playlists/folders/add-favorites`/`remove` e
+    `favorites/mixes/add`/`remove`). A escrita da API vem antes do espelho
+    SQLite; erro de rede não altera o banco. Sem biblioteca local:
+    `unsupported_method`; sem sessão: `unauthorized`.
+  - `CatalogItem.saved` é preenchido no despacho a partir do espelho local:
+    `true`/`false` só com `library.sync` já executado; sem isso, o campo fica
+    ausente.
+  - `library.recents` e `library.recentsRemove` leem e removem o agregado
+    `recent_origins` (schema 6). `Dispatcher::observe_player_event` grava cada
+    execução elegível (`completed` ou ≥ 30 s), agrega por origem, poda em 100 e
+    exclui `search`, `library`, `section`, `unknown`, `mix`, `radio` e `video`.
+    O evento `library.recentsChanged` sai por `Dispatcher::subscribe_events`.
+  - `library.query` aceita `downloaded` e filtra no SQLite local.
+
 - `talune-api`, `talune-engine-dispatch`: cache de capas com `cache.stats`,
   `cache.prune` e `cache.clear` (`scope: "covers"`) sobre o cache real de
   imagem e clipe de `Dispatcher::with_images`. Orçamento dividido em 1/3 para

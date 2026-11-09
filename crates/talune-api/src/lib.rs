@@ -36,6 +36,6 @@ pub use quality::{from_playback_info, parse_quality, Ceiling};
 pub use search::{EntityKind, SearchEntry, SearchResults, Suggestion};
 pub use secret::SecretStore;
 pub use store::StoredTokens;
-pub use v1::{MixSummary, PlaybackError, V1Client};
+pub use v1::{FavoriteError, MixSummary, PlaybackError, V1Client};
 pub use v2::V2Client;
 pub use videos::{VideoError, VideoService};

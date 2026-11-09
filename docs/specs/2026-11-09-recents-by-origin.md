@@ -41,17 +41,19 @@ padrão 7 dias / 50 entradas) com resultado:
 
 ```json
 { "days": [{ "date": "2026-11-09",
-  "entries": [{ "kind": "album", "title": "…", "item_type": "album",
-  "item_id": "123", "owner": null, "plays": 8, "tracks": [1, 2],
-  "last_played_at": 1760000000000 }] }] }
+  "entries": [{ "kind": "album", "title": "…", "subtitle": "Artista",
+  "item_type": "album", "item_id": "123", "owner": "…", "image_id": "…",
+  "play_count": 8, "last_played_at": 1760000000000 }] }] }
 ```
 
-- `kind` string extensível: valores conhecidos = `queue_source_kinds` +
-  `mix`, `radio`, `video`; desconhecido preservado.
-- `owner`: dono da origem (criador da playlist) quando conhecido; `null`
-  nos demais. Sem lookup de perfil nesta fatia (ver §7).
-- `plays` = execuções elegíveis (§9); `tracks` = ids distintos
-  ("N músicas ouvidas" = `tracks.length`).
+- `kind` string extensível; no agregado só entram `album`, `artist` e
+  `playlist` (§10). Desconhecido nunca chega ao agregado.
+- `subtitle` é o dono/artista como veio no snapshot; `owner` repete o artista
+  da faixa quando conhecido. Sem lookup de perfil nesta fatia (ver §7).
+- `image_id` é o identificador de capa do snapshot da faixa, nunca URL.
+- `play_count` = execuções elegíveis (§9).
+- `entry_limit` corta o total de entradas antes do agrupamento; `day_limit`
+  corta a quantidade de dias devolvidos, do mais recente para o mais antigo.
 
 ## 4. Regra no core
 
@@ -61,18 +63,19 @@ padrão 7 dias / 50 entradas) com resultado:
   `(kind, title)`. `QueueSource` ausente → `kind: "unknown"`, título vazio,
   nunca descartado no bruto.
 - Elegibilidade de play: ver §9.
-- Persistência: migração v4 aditiva (§11); linhas antigas continuam válidas.
-  `record_play` ganha origem e snapshot da faixa; o root a chama em
-  `track.started` com a `QueueSource` vigente.
-- Poda mantém 5000 linhas no bruto (`lib.rs:602-604`); agregado limitado a
-  100 origens (§11). `library.reset` apaga bruto e agregado juntos.
+- Persistência: migração v6 aditiva (§11); linhas antigas continuam válidas.
+  `Library::record_play_with` grava bruto e agregado; o despacho o chama por
+  `Dispatcher::observe_player_event` em `track.started`/`track.ended`, com a
+  `QueueSource` e o snapshot de `track.started`.
+- Poda mantém 5000 linhas no bruto; agregado limitado a 100 origens (§11).
+  `library.reset` apaga bruto e agregado juntos.
 
 ## 5. Fixtures e testes
 
 - Fixture `recents`: histórico sintético de 3 dias, 2 origens, plays
   curtos (<30 s, excluídos) e completos.
 - Testes: agrupamento por dia, chave composta, `unknown` sem origem, corte
-  de 30 s, limites 1–100, migração v3→v4 preservando linhas, reset limpa.
+  de 30 s, limites 1–100, migração v5→v6 preservando linhas, reset limpa.
 - Teste de dispatch com `FileLibrary` e histórico semeado.
 
 ## 6. Riscos/ToS
@@ -173,20 +176,21 @@ core; o cliente não filtra nem decide.
 - Privacidade: banco local por dispositivo, sem rede, sem sync, sem
   exportação. Apagar o banco apaga o histórico (sem backup; mesmo regime do
   `library.md` §6).
-- Migração v4, aditiva: cria `recent_origins` + índice e faz backfill
-  agregando o bruto elegível (`GROUP BY` chave de origem, `COUNT(*)`,
-  `MAX(played_at)`); só plays que passam o §9 entram na contagem do
-  backfill. Linhas antigas sem origem ficam fora do agregado, preservadas
-  no bruto.
+- Migração v6, aditiva: cria `recent_origins` + índice. A v4 foi consumida
+  pela tabela `settings` e a v5 pela fila `scrobbles`; a v6 só acrescenta o
+  agregado. Não há backfill
+  possível: o bruto antigo (`play_history`) guarda só `source TEXT`, sem
+  `kind`/`item_id`, e a spec já mantém essas linhas fora do agregado,
+  preservadas no bruto.
 
-## 12. Evento e remoção (pendem de wire; ver "Pedido ao protocolo" na spec do cliente)
+## 12. Evento e remoção
 
-- O core expõe gancho interno `recents_changed` (in-process) a cada upsert
-  ou poda do agregado; o dispatch o publica como `library.recentsChanged`
-  quando o protocolo o aprovar.
-- Remoção: `RecentStore::remove_origin(origin_key)` apaga a linha do
-  agregado sem tocar o bruto; o wire a expõe como `library.recentsRemove`
-  quando aprovado.
+- O core publica `library.recentsChanged` (sem payload) a cada upsert, poda ou
+  remoção do agregado. No `talune-engine-dispatch`, `Dispatcher::observe_player_event`
+  grava a execução e `Dispatcher::subscribe_events` entrega o evento; o
+  composition root só repassa o evento do player e bombeia o canal.
+- Remoção: `Library::remove_recent_origin(kind, item_id)` apaga a linha do
+  agregado sem tocar o bruto; o wire expõe como `library.recentsRemove`.
 
 ## 13. Testes de aceitação
 
@@ -200,7 +204,6 @@ core; o cliente não filtra nem decide.
 - Origem sem `item_id` nunca entra no agregado.
 - `image_id` vazio no snapshot novo não apaga `image_id` existente.
 - Acima de 100 origens, a mais antiga cai.
-- Migração v3→v4 preserva o bruto e preenche o agregado só com plays
-  elegíveis.
+- Migração v5→v6 cria o agregado e preserva o bruto.
 - `library.reset` limpa bruto e agregado.
 - Ordem: `last_played_at` decrescente dentro do dia e entre dias.

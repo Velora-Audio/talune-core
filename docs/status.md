@@ -47,6 +47,33 @@ Data: 2026-11-09. Fase: core portátil na wire 1.19 para o player; áudio nativo
   ainda não tem cliente para os endpoints e a forma de 2ª página/compras com
   item real não foi medida. Spec em
   `docs/specs/2026-11-09-collection-extra.md` §8.
+- Wire 1.19, fatia de biblioteca no core (`talune-library`, `talune-api`,
+  `talune-engine-dispatch`):
+  - `library.save` e `library.remove` (capability `library.write`) escrevem
+    favoritos do usuário logado na API v1 (`POST` e `DELETE` em
+    `users/{id}/favorites/{tracks|albums|artists|videos}`, plural com queda
+    para singular em 400) e playlist/mix na coleção v2
+    (`my-collection/playlists/folders/add-favorites` e `remove`,
+    `favorites/mixes/add` e `remove`; mix = `playlist` com id de 30 hex). A API
+    vem primeiro e o espelho local (`favorites`) depois; erro de rede não grava
+    nada. `CatalogItem.saved` é preenchido no despacho a partir do espelho
+    local: `true` quando presente, `false` só depois de um `library.sync`
+    (antes disso o campo fica ausente, nunca simulado).
+  - Recentes por origem: tabela `recent_origins` (schema 6) com chave
+    `kind` + separador `\x1f` + `item_id`, contagem a partir de `track.ended`
+    (`completed` ou ≥ 30 s), dedupe por origem, poda em 100 e exclusão de
+    `search`/`library`/`section`/`unknown`/`mix`/`radio`/`video`. A gravação
+    roda no core por `Dispatcher::observe_player_event`, que o composition root
+    repassa; `library.recents` agrupa por dia local e `library.recentsRemove`
+    apaga só o agregado. Evento `library.recentsChanged` sai por
+    `Dispatcher::subscribe_events`.
+  - `library.query` aceita `downloaded` e filtra no SQLite local (faixa
+    baixada; álbum/artista com ao menos uma faixa favoritada e baixada;
+    playlist devolve vazio porque não há tabela de faixas por playlist).
+  - Limitações registradas: sem rede real medida nesta fatia; a contagem por
+    origem usa o snapshot de `track.started` (`title`, `artist`, `image_id`) e a
+    `QueueSource` vigente; linhas antigas do bruto sem origem ficam fora do
+    agregado. Specs em `2026-11-09-recents-by-origin.md` e `library.md`.
 
 - Wire 1.19 no core (protocolo 0.17.0, bump MINOR do artefato para 0.2.0):
   `cover.quality` depreciada — `settings.get` devolve sempre `maximum` e
