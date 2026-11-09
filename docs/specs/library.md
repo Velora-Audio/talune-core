@@ -1,6 +1,6 @@
 # Biblioteca local (talune-library)
 
-Última atualização: 2026-11-01.
+Última atualização: 2026-11-09.
 
 ## 1. Papel
 
@@ -10,15 +10,20 @@ e guarda estado do dispositivo.
 
 Crate: `crates/talune-library`, com `rusqlite` (SQLite embutido).
 
-## 2. Schema (versão 3)
+## 2. Schema (versão 5)
 
 | Tabela | Conteúdo |
 | --- | --- |
-| `favorites` | espelho de faixas, álbuns, artistas e playlists favoritos |
+| `favorites` | espelho de faixas, álbuns, artistas e playlists favoritos; também guarda vídeo favoritado (`entity_type = 'video'`) |
 | `downloads` | índice do cache de áudio em disco |
 | `play_history` | histórico leve, limitado a 5.000 linhas |
+| `recent_origins` | agregado de recentes por origem (wire 1.19) |
 | `queue_state` | fila serializada (JSON) |
 | `sync_meta` | marcas de sync |
+| `settings` | preferências do dispositivo (`cover.quality`, `cover.animated`, `cover.cache_budget_mb`, `quality.requested`) |
+
+A v4 criou `settings`; a v5 acrescenta `recent_origins` e o índice
+`idx_recent_origins_recency`. A migração é aditiva e preserva o bruto.
 
 `favorites` guarda `entity_type`, `entity_id`, `title`, `subtitle`,
 `album_id`, `artist_id`, `created_ms`, `audio_quality`, `label`, `cover_path`,
@@ -29,6 +34,18 @@ Crate: `crates/talune-library`, com `rusqlite` (SQLite embutido).
 de arquivo nem URL. `release_date` é a data completa; a UI deriva o ano.
 `duration_ms` é a duração em milissegundos. `explicit` é 0 ou 1. `item_count`
 é a contagem de faixas de álbum ou playlist.
+
+`library.save`/`library.remove` gravam a linha mínima em `favorites` depois de
+a API confirmar (`mark_saved`): o título novo usa o id até o próximo sync
+preencher o real; remover apaga a linha. `CatalogItem.saved` é resolvido no
+despacho a partir desse espelho. Enquanto não houver `last_sync_ms`, item
+ausente devolve `saved` ausente (nunca `false` simulado).
+
+`recent_origins` guarda `origin_key` (`kind` + `\x1f` + `item_id`),
+`kind`, `title`, `subtitle`, `item_type`, `item_id`, `image_id`, `owner`,
+`play_count` e `last_played_at`; a poda mantém 100 linhas. Só origens
+`album`, `artist` e `playlist` com `item_id` entram; `search`, `library`,
+`section`, `unknown`, `mix`, `radio` e `video` ficam só no bruto.
 
 Sem `genre`: a API v1 não expõe e o v2 devolve a relação vazia nos álbuns
 testados.
@@ -50,6 +67,12 @@ com `CatalogItem` do protocolo v1.8.
 `artist`; valor desconhecido degrada para `added`. `total` é a contagem antes
 de `offset`/`limit`. `image_id` só é preenchido quando `cover_path` não está
 vazio e não contém `://`.
+
+`downloaded: true` (wire 1.19, `LibraryQueryParams.downloaded`) filtra no
+SQLite: faixa precisa existir em `downloads`; álbum ou artista precisa de ao
+menos uma faixa favoritada e baixada do mesmo álbum/artista; playlist devolve
+vazio porque não há tabela de faixas por playlist (mesma semântica de
+`search`). `downloaded: false` ou ausente não filtra.
 
 `Library::open` e `Library::open_for_user` devolvem `LibraryError` tipado para
 diretório, SQLite ou schema. `query` devolve `QueryError`: `UnknownKind`,
@@ -125,9 +148,11 @@ artistas do mesmo álbum/artista.
 
 ## 6. Histórico
 
-- O root do Windows (`taluned-win`) grava a cada faixa tocada (`play`, `queue`,
-  `shuffle`, `resume`).
-- `record_play` grava e poda para as 5.000 linhas mais recentes.
+- O core grava a cada faixa tocada por `Dispatcher::observe_player_event`;
+  o composition root só repassa `track.started`/`track.ended`.
+- `Library::record_play_with` grava o bruto e, quando `completed` ou ≥ 30 s
+  ouvidos, atualiza `recent_origins` (dedupe por origem, poda em 100).
+- `record_play` continua existindo para o caminho sem origem.
 - Escrita fora da thread de UI.
 - Histórico não é sincronizado nem recuperável se o banco for apagado.
 
@@ -177,8 +202,13 @@ talune shuffle tracks --filter-quality HIGH --dry-run
 
 ## 10. Pendências
 
-- Filtros de listagem por download, qualidade e rótulo.
-- Tabela de faixas por playlist para o detalhe da playlist.
+- Filtros de listagem por qualidade e rótulo.
+- Tabela de faixas por playlist para o detalhe da playlist e para
+  `downloaded` em playlist.
+- `library.query` das kinds novas `mixes` e `videos` (wire 1.19 §6): o
+  espelho já grava `video`, mas o leitor ainda não mapeia a kind.
+- Título real de playlist/vídeo salvo só aparece no próximo sync; a linha
+  mínima usa o id.
 - Sync incremental por `created_ms` e reconciliação diária por IDs.
 - Tabela `tracks` para álbum/artista offline sem chamada de API.
 - Fila persistida com `talune resume`; falta restaurar posição em segundos.

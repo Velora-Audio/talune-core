@@ -63,19 +63,24 @@ o código vence: corrija o documento antes de continuar.
 | Capa animada (`video.get`, `video_cover_id`) e preferências de capa (`settings.get`/`settings.set`) | `talune-api/src/videos.rs`, `talune-library`, `talune-engine-dispatch` | feito no core, com fetcher injetado; wire 1.19; sempre 1280 e `cover.quality` depreciada (responde `maximum` e aceita os quatro valores antigos); o composition root chama `with_images(dir)` e `with_settings(path)` ([spec](specs/2026-11-08-media-content.md) §5) |
 | Cache de capas (`cache.stats`, `cache.prune`, `cache.clear` com `scope: "covers"` e `cover.cache_budget_mb`) | `talune-api/src/cover_cache.rs`, `talune-engine-dispatch/src/cache.rs` | feito no core; imagem e clipe no diretório de `with_images` (subdiretório `video`), orçamento fechado `[256, 1024, 10240, 30720]` MiB com padrão 1024 dividido em 1/3 e 2/3; capability `cache_covers` só com capas, clipes e settings; `scope: "audio"` segue `unsupported_method` (spec do protocolo, `2026-11-09-v1-19.md` §2.2) |
 | Contrato de mensagens | `talune-protocol` | wire 1.19 (crate 0.17.0); core consome 0.17.0 |
+| Escrita de biblioteca (`library.save`, `library.remove`, capability `library.write`) | `talune-api/src/v1.rs`, `talune-library`, `talune-engine-dispatch/src/library.rs` | feito no core; API primeiro, espelho SQLite depois; playlist/mix na coleção v2; `CatalogItem.saved` sai do espelho local ([spec](specs/2026-11-09-artist-enrichment.md)) |
+| Recentes por origem (`library.recents`, `library.recentsRemove`, evento `library.recentsChanged`) | `talune-library` (schema 5), `talune-engine-dispatch` | feito no core; `Dispatcher::observe_player_event` conta fim de faixa ou 30 s, poda em 100 e exclui origens sem destino ([spec](specs/2026-11-09-recents-by-origin.md)) |
+| Filtro `downloaded` de `library.query` | `talune-library`, `talune-engine-dispatch/src/library.rs` | feito no SQLite local; playlist devolve vazio (sem tabela de faixas) ([spec](specs/library.md) §7) |
 
 ## 3. Não implementado
 
 Não afirmar que existe:
 
-- Métodos da wire 1.19 fora desta fatia: `library.save`, `library.remove`,
-  `library.recents`, `library.recentsRemove`, `catalog.albumCredits`,
+- Métodos da wire 1.19 fora desta fatia: `catalog.albumCredits`,
   `catalog.explore`, `catalog.video`, `collection.saveLater`,
   `collection.saveLaterAdd`, `collection.saveLaterRemove`,
   `collection.purchases` e `scrobble.*` respondem `unsupported_method`; as
-  capabilities `library.write`, `collection.extras` e `scrobble` não são
-  anunciadas. `cache.stats`, `cache.prune` e `cache.clear` só cobrem
-  `scope: "covers"`; `scope: "audio"` segue `unsupported_method`.
+  capabilities `collection.extras` e `scrobble` não são anunciadas.
+  `cache.stats`, `cache.prune` e `cache.clear` só cobrem `scope: "covers"`;
+  `scope: "audio"` segue `unsupported_method`. `library.save`/`library.remove`
+  respondem `unauthorized` sem sessão e `unsupported_method` sem biblioteca
+  local; `library.recents`/`library.recentsRemove` respondem
+  `unsupported_method` sem biblioteca local.
 
 - UI do cliente Tauri nos cinco alvos.
 - Despacho de domínio (`crates/talune-engine-dispatch`) e composition root do
