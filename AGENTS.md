@@ -20,8 +20,8 @@ Repos irmãos ativos:
 | `talune-design` | tokens, tipografia e assets |
 | `talune-client` | cliente Svelte 5 + Tauri 2: shell, UI, composition root do engine e áudio nativo de mobile |
 
-`talune-windows`, `talune-apple` e `talune-android` estão arquivados. Servem de
-referência de comportamento e não recebem feature nova.
+As antigas plataformas nativas foram aposentadas e não fazem parte do
+workspace.
 
 ## 2. Mapa do repositório
 

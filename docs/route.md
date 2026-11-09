@@ -17,8 +17,7 @@ o código vence: corrija o documento antes de continuar.
   pipe); o composition root fino fica no `talune-client` (ADR 0004 da raiz).
 - Player compartilhado em `talune-player`, sobre traits de saída sem device.
 - Áudio nativo em `talune-audio`: sidecar WASAPI, servidor do pipe, DPAPI,
-  armazenamento de segredo e CoreAudio. `talune-windows`, `talune-apple` e
-  `talune-android` estão arquivados e servem de referência.
+  armazenamento de segredo e CoreAudio.
 - Core consome `talune-protocol` por path, com a versão exigida declarada no
   workspace.
 
@@ -41,13 +40,13 @@ o código vence: corrija o documento antes de continuar.
 | Cache write-through `.part` | `talune-playback/src/cache.rs` | feito |
 | FLAC + AAC-LC (Symphonia 0.6.1) | `talune-playback/src/lib.rs` | feito |
 | WASAPI shared/exclusive + bit-perfect | `talune-audio/windows/sidecar/src/win.rs` | feito |
-| Controller (pause/resume/seek/next) | `talune-windows/engine/src/player.rs` (arquivado) | feito; migra para o root do `talune-client` sobre `talune-player` |
+| Controller (pause/resume/seek/next) | engine nativo aposentado | feito; migra para o root do `talune-client` sobre `talune-player` |
 | Player compartilhado (fila, preload, gapless, recuperação, origem, tier de qualidade, volume forçado) | `crates/talune-player` | feito; sem saída de plataforma |
 | SQLite: favoritos/downloads/labels/histórico/fila + listagem paginada (`library.query`) | `talune-library` | feito; spec em [specs/library.md](specs/library.md) |
 | Busca multi-entidade + topResult/autocomplete | `search.rs` | feito |
 | Shuffle com seed/pivot e escopos | `queue.rs` + CLI | feito |
 | `resume` | CLI + library | feito |
-| Histórico de reprodução | `talune-windows/engine` (arquivado) | feito |
+| Histórico de reprodução | engine nativo aposentado | feito |
 | Letras (texto e sincronizada) | `v1.rs` + CLI | feito |
 | Cache de faixa LRU | `cache.rs` | feito |
 | Preload da próxima faixa (últimos 30 s) | `crates/talune-player` | feito |
@@ -123,12 +122,12 @@ está hoje.
 
 | Item | Saiu de | Onde está hoje |
 | --- | --- | --- |
-| `taluned` | core | `talune-windows/engine` como `taluned-win` (arquivado); o binário é o root do `talune-client` (planejado) |
+| `taluned` | core | engine nativo aposentado; o binário é o root do `talune-client` (planejado) |
 | `win.rs` | core | `talune-audio/windows/sidecar/src/win.rs` |
-| `player.rs` | core | `talune-windows/engine` (arquivado); o controller migra para o root do `talune-client` |
+| `player.rs` | core | engine nativo aposentado; o controller migra para o root do `talune-client` |
 | `mac.rs` | core | `talune-audio/apple/apple-audio/src/coreaudio.rs` |
-| `app/src/engine/{wire,connector,supervisor,exit,fake}.rs` | `talune-windows/app` | `crates/talune-engine-pipe` como transporte |
-| despacho de domínio (`driver.rs`, `mod.rs`) | `talune-windows/app` | `crates/talune-engine-dispatch` (planejado), portátil; o root fino fica no `talune-client` |
+| `app/src/engine/{wire,connector,supervisor,exit,fake}.rs` | app nativo aposentado | `crates/talune-engine-pipe` como transporte |
+| despacho de domínio (`driver.rs`, `mod.rs`) | app nativo aposentado | `crates/talune-engine-dispatch` (planejado), portátil; o root fino fica no `talune-client` |
 
 Pendente: implementar `talune-engine-dispatch`, começando por `status` e
 `snapshot`, e validar `StreamMode::Streaming` no WASAPI exclusive (shared
@@ -149,7 +148,6 @@ no workspace.
    do cliente.
 5. Validar `StreamMode::Streaming` em exclusive/DAC (shared validado em
    2026-10-30; default continua `Buffered`).
-6. Arquivar o `talune-windows/engine` pelo inventário depois da extração.
 
 ## 6. Comandos
 
