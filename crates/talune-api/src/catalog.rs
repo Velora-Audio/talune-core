@@ -514,19 +514,11 @@ impl Catalog {
             )
             .await
         {
-            let items = map_items("TRACK", &value, context.limit);
-            push_section(
-                &mut sections,
-                CatalogSection::new("top_tracks", "top_tracks", "Mais tocadas", items),
-                section_layouts::LIST,
-            );
+            let base = artist_cursor_base(id, "top_tracks", "Mais tocadas", context);
+            sections.extend(artist_top_tracks_section(&value, context.limit, base));
         }
 
-        for (kind, filter, title) in [
-            ("albums", "ALBUMS", "Álbuns"),
-            ("singles", "EPSANDSINGLES", "Singles e EPs"),
-            ("compilations", "COMPILATIONS", "Coletâneas"),
-        ] {
+        for (kind, filter, title) in ARTIST_DISCOGRAPHY_SECTIONS {
             if let Ok(value) = self
                 .get_json(
                     &format!("artists/{id}/albums"),
@@ -540,12 +532,8 @@ impl Catalog {
                 )
                 .await
             {
-                let items = sort_albums(dedupe_albums(map_items("ALBUM", &value, context.limit)));
-                push_section(
-                    &mut sections,
-                    CatalogSection::new(kind, kind, title, items),
-                    section_layouts::GRID,
-                );
+                let base = artist_cursor_base(id, kind, title, context);
+                sections.extend(artist_discography_section(&value, context.limit, base));
             }
         }
 
@@ -735,6 +723,35 @@ impl Catalog {
         let section_id = cursor.section.clone().unwrap_or_else(|| "more".to_string());
         let title = cursor.title.clone().unwrap_or_else(|| "Mais".to_string());
         let kind = cursor.kind.clone().unwrap_or_else(|| "unknown".to_string());
+
+        if cursor.detail.as_deref() == Some(ARTIST_DISCOGRAPHY_DETAIL) {
+            let (path, filter) = cursor
+                .id
+                .as_deref()
+                .and_then(|id| artist_discography_request(id, &section_id))
+                .ok_or(CatalogError::InvalidRequest("cursor inválido"))?;
+            let mut query = vec![
+                ("countryCode", country.clone()),
+                ("limit", limit.to_string()),
+                ("offset", cursor.offset.to_string()),
+            ];
+            if let Some(filter) = filter {
+                query.push(("filter", filter.to_string()));
+            }
+            let value = self.get_json(&path, &query, &token.token).await?;
+            let section = if filter.is_some() {
+                artist_discography_section(&value, limit, cursor)
+            } else {
+                artist_top_tracks_section(&value, limit, cursor)
+            };
+            let mut page = CatalogPage::new(section.into_iter().collect());
+            page.audience = Some(token.audience.to_string());
+            page.country = Some(country);
+            page.locale = Some(locale);
+            page.ttl_seconds = Some(DETAIL_TTL_SECONDS);
+            page.images = image_template(ARTIST_IMAGE_SIZES);
+            return Ok(page);
+        }
 
         let (items, total, next_path) = if let Some(detail) = cursor.detail.as_deref() {
             let id = cursor
@@ -1042,7 +1059,10 @@ fn decode_cursor(raw: &str) -> std::result::Result<Cursor, CatalogError> {
         }
     }
     if let Some(detail) = &cursor.detail {
-        if !matches!(detail.as_str(), "album" | "playlist") {
+        if !matches!(
+            detail.as_str(),
+            "album" | "playlist" | ARTIST_DISCOGRAPHY_DETAIL
+        ) {
             return Err(CatalogError::InvalidRequest("cursor inválido"));
         }
     }
@@ -1691,12 +1711,88 @@ fn sort_albums(mut items: Vec<CatalogItem>) -> Vec<CatalogItem> {
     items
 }
 
-fn push_section(sections: &mut Vec<CatalogSection>, mut section: CatalogSection, layout: &str) {
-    if section.items.is_empty() {
-        return;
+const ARTIST_DISCOGRAPHY_DETAIL: &str = "artist";
+const ARTIST_DISCOGRAPHY_SECTIONS: [(&str, &str, &str); 3] = [
+    ("albums", "ALBUMS", "Álbuns"),
+    ("singles", "EPSANDSINGLES", "Singles e EPs"),
+    ("compilations", "COMPILATIONS", "Coletâneas"),
+];
+
+fn artist_discography_request(id: &str, section: &str) -> Option<(String, Option<&'static str>)> {
+    let id = id.trim();
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
     }
+    if section == "top_tracks" {
+        return Some((format!("artists/{id}/toptracks"), None));
+    }
+    ARTIST_DISCOGRAPHY_SECTIONS
+        .iter()
+        .find(|(kind, _, _)| *kind == section)
+        .map(|(_, filter, _)| (format!("artists/{id}/albums"), Some(*filter)))
+}
+
+fn next_page_cursor(value: &Value, base: Cursor) -> (Option<u64>, Option<String>) {
+    let total = value.get("totalNumberOfItems").and_then(Value::as_u64);
+    let consumed = value
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or(0, |items| items.len() as u64);
+    let next = match total {
+        Some(total) if consumed > 0 && total > base.offset + consumed => {
+            let mut cursor = base;
+            cursor.offset += consumed;
+            encode_cursor(&cursor)
+        }
+        _ => None,
+    };
+    (total, next)
+}
+
+fn paged_section(
+    items: Vec<CatalogItem>,
+    kind: &str,
+    layout: &str,
+    value: &Value,
+    base: Cursor,
+) -> Option<CatalogSection> {
+    if items.is_empty() {
+        return None;
+    }
+    let id = base.section.clone().unwrap_or_else(|| kind.to_string());
+    let title = base.title.clone().unwrap_or_default();
+    let (total, next_cursor) = next_page_cursor(value, base);
+    let mut section = CatalogSection::new(id, kind, title, items);
     section.layout = Some(layout.to_string());
-    sections.push(section);
+    section.total = total;
+    section.next_cursor = next_cursor;
+    Some(section)
+}
+
+fn artist_discography_section(value: &Value, limit: u32, base: Cursor) -> Option<CatalogSection> {
+    let items = sort_albums(dedupe_albums(map_items("ALBUM", value, limit)));
+    let kind = base.section.clone().unwrap_or_else(|| "albums".to_string());
+    paged_section(items, &kind, section_layouts::GRID, value, base)
+}
+
+fn artist_top_tracks_section(value: &Value, limit: u32, base: Cursor) -> Option<CatalogSection> {
+    let items = map_items("TRACK", value, limit);
+    paged_section(items, "top_tracks", section_layouts::LIST, value, base)
+}
+
+fn artist_cursor_base(id: i64, section: &str, title: &str, context: &PageContext) -> Cursor {
+    Cursor {
+        v: 1,
+        path: None,
+        detail: Some(ARTIST_DISCOGRAPHY_DETAIL.to_string()),
+        id: Some(id.to_string()),
+        section: Some(section.to_string()),
+        kind: Some(section.to_string()),
+        title: Some(title.to_string()),
+        offset: 0,
+        country: Some(context.country.clone()),
+        locale: Some(context.locale.clone()),
+    }
 }
 
 fn track_section(
@@ -2721,6 +2817,107 @@ mod tests {
             decode_cursor(&bad),
             Err(CatalogError::InvalidRequest(_))
         ));
+    }
+
+    fn artist_cursor(section: &str, offset: u64) -> Cursor {
+        Cursor {
+            v: 1,
+            path: None,
+            detail: Some(ARTIST_DISCOGRAPHY_DETAIL.to_string()),
+            id: Some("37312".to_string()),
+            section: Some(section.to_string()),
+            kind: Some(section.to_string()),
+            title: Some("Álbuns".to_string()),
+            offset,
+            country: Some("BR".to_string()),
+            locale: Some("pt-BR".to_string()),
+        }
+    }
+
+    fn album_page(ids: &[u64], total: u64) -> Value {
+        let items: Vec<Value> = ids
+            .iter()
+            .map(|id| {
+                serde_json::json!({
+                    "id": id, "title": format!("Álbum {id}"), "type": "ALBUM",
+                    "releaseDate": format!("20{:02}-01-01", id % 30)
+                })
+            })
+            .collect();
+        serde_json::json!({"items": items, "totalNumberOfItems": total})
+    }
+
+    #[test]
+    fn artist_discography_section_pages_by_raw_count_even_after_dedupe() {
+        let mut value = album_page(&[1, 2, 3], 10);
+        value["items"][2]["title"] = Value::from("Álbum 2");
+        let section =
+            artist_discography_section(&value, 3, artist_cursor("albums", 0)).expect("section");
+        assert_eq!(section.total, Some(10));
+        let next = decode_cursor(section.next_cursor.as_deref().expect("cursor")).expect("decode");
+        assert_eq!(next.offset, 3);
+        assert_eq!(next.detail.as_deref(), Some(ARTIST_DISCOGRAPHY_DETAIL));
+        assert_eq!(next.section.as_deref(), Some("albums"));
+    }
+
+    #[test]
+    fn artist_discography_section_stops_at_the_total() {
+        let section =
+            artist_discography_section(&album_page(&[8, 9], 10), 20, artist_cursor("albums", 8))
+                .expect("section");
+        assert_eq!(section.next_cursor, None);
+        assert!(
+            artist_discography_section(&album_page(&[], 0), 20, artist_cursor("albums", 0))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn artist_top_tracks_section_carries_a_cursor_while_there_is_more() {
+        let value = serde_json::json!({
+            "items": [
+                {"id": 1, "title": "Um", "duration": 100},
+                {"id": 2, "title": "Dois", "duration": 100}
+            ],
+            "totalNumberOfItems": 5
+        });
+        let section =
+            artist_top_tracks_section(&value, 2, artist_cursor("top_tracks", 0)).expect("section");
+        assert_eq!(section.kind, "top_tracks");
+        let next = decode_cursor(section.next_cursor.as_deref().expect("cursor")).expect("decode");
+        assert_eq!(next.offset, 2);
+    }
+
+    #[test]
+    fn artist_discography_request_maps_sections_to_filters() {
+        assert_eq!(
+            artist_discography_request("37312", "albums"),
+            Some(("artists/37312/albums".to_string(), Some("ALBUMS")))
+        );
+        assert_eq!(
+            artist_discography_request("37312", "singles"),
+            Some(("artists/37312/albums".to_string(), Some("EPSANDSINGLES")))
+        );
+        assert_eq!(
+            artist_discography_request("37312", "compilations"),
+            Some(("artists/37312/albums".to_string(), Some("COMPILATIONS")))
+        );
+        assert_eq!(
+            artist_discography_request("37312", "top_tracks"),
+            Some(("artists/37312/toptracks".to_string(), None))
+        );
+        assert_eq!(artist_discography_request("37312", "videos"), None);
+        assert_eq!(artist_discography_request("../x", "albums"), None);
+    }
+
+    #[test]
+    fn artist_discography_cursor_is_accepted_and_unknown_detail_refused() {
+        let encoded = encode_cursor(&artist_cursor("singles", 20)).expect("encode");
+        let decoded = decode_cursor(&encoded).expect("decode");
+        assert_eq!(decoded.section.as_deref(), Some("singles"));
+        let bad =
+            URL_SAFE_NO_PAD.encode(br#"{"v":1,"detail":"artist_videos","id":"1","offset":1}"#);
+        assert!(decode_cursor(&bad).is_err());
     }
 
     #[test]

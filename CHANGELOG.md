@@ -7,7 +7,13 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `talune-player`: `set_quality_preference` responde depois de aplicar. Antes era fire-and-forget e o snapshot lido logo após `with_library` às vezes mostrava `LOSSLESS` em vez da preferência gravada (teste `quality_requested_preference_persistence_and_play` instável).
+
 ### Added
+
+- `talune-api`: discografia do artista paginável. As seções `top_tracks`, `albums`, `singles` e `compilations` de `catalog.artist` trazem `total` e `next_cursor`; `catalog.more` segue o cursor (`artists/{id}/albums?filter=` e `artists/{id}/toptracks`), avançando pela contagem bruta da página mesmo após o dedupe. Cursor continua opaco; sem mudança de wire.
 
 - `talune-engine-dispatch`, `talune-player`, `talune-api`, `talune-library`: wire 1.17 (shuffle sem pivô, tiers e capas).
   - `queue.shuffle` com `pivot: null` explícito não ancora na faixa atual, mesmo tocando; a primeira faixa varia com a seed. Ausente mantém a âncora.
