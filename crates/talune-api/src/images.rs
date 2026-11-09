@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -255,7 +256,7 @@ pub struct CacheUsage {
 
 pub struct ImageCache {
     dir: PathBuf,
-    budget_bytes: u64,
+    budget_bytes: AtomicU64,
     formats: Formats,
     max_entry_bytes: u64,
     gate: Mutex<()>,
@@ -279,11 +280,19 @@ impl ImageCache {
     ) -> Self {
         Self {
             dir,
-            budget_bytes,
+            budget_bytes: AtomicU64::new(budget_bytes),
             formats,
             max_entry_bytes,
             gate: Mutex::new(()),
         }
+    }
+
+    pub fn budget_bytes(&self) -> u64 {
+        self.budget_bytes.load(Ordering::SeqCst)
+    }
+
+    pub fn set_budget(&self, budget_bytes: u64) {
+        self.budget_bytes.store(budget_bytes, Ordering::SeqCst);
     }
 
     pub fn dir(&self) -> &Path {
@@ -328,7 +337,7 @@ impl ImageCache {
             let _ = std::fs::remove_file(&temporary);
             return;
         }
-        self.evict(self.budget_bytes, Some(&target));
+        self.evict(self.budget_bytes(), Some(&target));
     }
 
     pub fn total_bytes(&self) -> u64 {
@@ -445,14 +454,16 @@ impl ImageService {
         &self.cache
     }
 
+    pub fn set_cache_budget(&self, max_bytes: u64) {
+        let (image_bytes, _) = crate::cover_cache::split_budget(max_bytes);
+        self.cache.set_budget(image_bytes);
+    }
+
     pub async fn get(&self, params: &ImageGetParams) -> Result<ImageGetResult, ImageError> {
         if params.size.is_some_and(|size| !image_limits::is_size(size)) {
             return Err(ImageError::InvalidRequest("size inválido"));
         }
         let size = params.size();
-        if !image_limits::is_size(size) {
-            return Err(ImageError::InvalidRequest("size inválido"));
-        }
         let image_id = params.image_id.as_str();
         let is_ticket = image_limits::is_ticket(image_id);
         let (url, key) = if is_ticket {
@@ -788,6 +799,22 @@ mod tests {
         assert_eq!(stem.len(), 64);
         assert!(stem.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_eq!(std::fs::read(&files[0]).unwrap(), PIXEL);
+    }
+
+    #[test]
+    fn store_prunes_with_the_effective_service_budget() {
+        let scratch = Scratch::new();
+        let service = service(&scratch, Scripted::ok("image/png", PIXEL), registry());
+        service.set_cache_budget(30);
+        assert_eq!(service.cache().budget_bytes(), 10);
+        service.cache().store("aa", "image/png", &[1u8; 10]);
+        std::thread::sleep(Duration::from_millis(30));
+        service.cache().store("bb", "image/png", &[2u8; 10]);
+        std::thread::sleep(Duration::from_millis(30));
+        service.cache().store("cc", "image/png", &[3u8; 10]);
+        assert!(service.cache().total_bytes() <= 10);
+        assert!(service.cache().read("cc").is_some());
+        assert!(service.cache().read("aa").is_none());
     }
 
     #[test]

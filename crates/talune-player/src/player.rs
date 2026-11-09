@@ -4,6 +4,7 @@ use crate::output::{Output, OutputError, OutputFactory, OutputMode};
 use crate::quality::{resolved_label, resolved_tier};
 use crate::resolver::Resolver;
 use crate::source::{Pull, Source, SourceError, SourceHandle};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -562,6 +563,7 @@ struct Engine {
     scratch: Vec<u8>,
     pending: Vec<u8>,
     back_ended: bool,
+    queue_dirty: Cell<bool>,
 }
 
 impl Engine {
@@ -630,6 +632,7 @@ impl Engine {
             scratch: Vec::new(),
             pending: Vec::new(),
             back_ended: false,
+            queue_dirty: Cell::new(true),
         }
     }
 
@@ -837,6 +840,7 @@ impl Engine {
             .unwrap_or_else(|| self.quality_requested.clone());
         self.reload = None;
         self.source = request.source;
+        self.mark_queue_dirty();
         self.device = request.device;
         self.autoplay = request.autoplay;
         self.radio_exhausted = false;
@@ -878,6 +882,7 @@ impl Engine {
         self.recovery = None;
         self.paused_frame = None;
         self.index = index;
+        self.mark_queue_dirty();
         self.error = None;
         self.next_failed = false;
         self.set_status(Status::Playing);
@@ -1017,6 +1022,7 @@ impl Engine {
         });
         self.write_frame = frame as usize;
         self.index = index;
+        self.mark_queue_dirty();
         if self.status == Status::Paused {
             self.paused_frame = Some(frame as usize);
             self.emit_started();
@@ -1033,6 +1039,7 @@ impl Engine {
         self.loading_current = false;
         self.segments.clear();
         self.index = backup.segment.index;
+        self.mark_queue_dirty();
         let sample_rate = backup.segment.format.sample_rate;
         let total_frames = backup.segment.total_frames;
         let frame = seconds_to_frames(backup.position_seconds, sample_rate);
@@ -1385,6 +1392,7 @@ impl Engine {
             }
             if let Some(front) = self.segments.front() {
                 self.index = front.index;
+                self.mark_queue_dirty();
             }
             self.reset_buffering();
             self.emit_started();
@@ -1445,6 +1453,7 @@ impl Engine {
                     served_quality: loaded.served_quality,
                 });
                 self.index = loaded.index;
+                self.mark_queue_dirty();
                 self.write_frame = 0;
                 if self.open_for_front() {
                     self.emit_started();
@@ -1565,6 +1574,7 @@ impl Engine {
         front.offset = frame as usize;
         self.write_frame = front.offset;
         self.index = front.index;
+        self.mark_queue_dirty();
         self.segments.push_back(front);
         Ok(())
     }
@@ -1779,6 +1789,7 @@ impl Engine {
 
     fn set_queue(&mut self, tracks: Vec<i64>, index: usize, source: Option<QueueSource>) {
         self.source = source;
+        self.mark_queue_dirty();
         if tracks.is_empty() {
             self.queue.clear();
             self.index = 0;
@@ -2066,6 +2077,7 @@ impl Engine {
             self.pending.clear();
             self.back_ended = false;
             self.index = index;
+            self.mark_queue_dirty();
             self.error = None;
             self.spawn_track(
                 LoadKind::Current {
@@ -2212,6 +2224,7 @@ impl Engine {
     }
 
     fn emit_queue(&self) {
+        self.mark_queue_dirty();
         self.emit(PlayerEvent::QueueChanged(QueueChanged {
             length: self.queue.len(),
             index: self.index,
@@ -2271,15 +2284,21 @@ impl Engine {
         self.exclusive || self.volume_forced
     }
 
+    fn mark_queue_dirty(&self) {
+        self.queue_dirty.set(true);
+    }
+
     fn publish(&self) {
         let snapshot = self.current_snapshot();
         if let Ok(mut shared) = self.shared.snapshot.lock() {
             *shared = snapshot;
         }
-        if let Ok(mut queue) = self.shared.queue.lock() {
-            queue.tracks.clone_from(&self.queue);
-            queue.index = self.index;
-            queue.source = self.source.clone();
+        if self.queue_dirty.replace(false) {
+            if let Ok(mut queue) = self.shared.queue.lock() {
+                queue.tracks.clone_from(&self.queue);
+                queue.index = self.index;
+                queue.source = self.source.clone();
+            }
         }
     }
 

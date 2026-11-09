@@ -111,6 +111,11 @@ impl VideoService {
         &self.cache
     }
 
+    pub fn set_cache_budget(&self, max_bytes: u64) {
+        let (_, video_bytes) = crate::cover_cache::split_budget(max_bytes);
+        self.cache.set_budget(video_bytes);
+    }
+
     pub async fn get(&self, params: &VideoGetParams) -> Result<VideoGetResult, VideoError> {
         let size = video_limits::MAX_SIZE;
         if !video_limits::is_size(size) {

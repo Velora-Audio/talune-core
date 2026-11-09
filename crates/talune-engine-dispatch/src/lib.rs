@@ -84,11 +84,13 @@ impl Dispatcher {
 
     pub fn with_image_service(mut self, service: ImageService) -> Self {
         self.images = Some(service);
+        self.apply_cache_budget();
         self
     }
 
     pub fn with_video_service(mut self, service: VideoService) -> Self {
         self.videos = Some(service);
+        self.apply_cache_budget();
         self
     }
 
@@ -99,7 +101,21 @@ impl Dispatcher {
             }
         }
         self.settings_path = Some(path);
+        self.apply_cache_budget();
         self
+    }
+
+    fn apply_cache_budget(&self) {
+        let Some(path) = self.settings_path.as_deref() else {
+            return;
+        };
+        let budget = settings::cache_budget_bytes(path);
+        if let Some(images) = &self.images {
+            images.set_cache_budget(budget);
+        }
+        if let Some(videos) = &self.videos {
+            videos.set_cache_budget(budget);
+        }
     }
 
     pub fn with_catalog(mut self, catalog: Catalog) -> Self {
@@ -121,6 +137,7 @@ impl Dispatcher {
         }
         if self.settings_path.is_none() {
             self.settings_path = Some(path.clone());
+            self.apply_cache_budget();
         }
         self.library_path = Some(path);
         self
@@ -429,7 +446,11 @@ impl Dispatcher {
                     .settings_path
                     .as_deref()
                     .ok_or_else(|| unsupported(method))?;
-                settings::dispatch(path, method, params)
+                let result = settings::dispatch(path, method, params)?;
+                if method == methods::SETTINGS_SET {
+                    self.apply_cache_budget();
+                }
+                Ok(result)
             }
             methods::SEARCH => {
                 let client = self

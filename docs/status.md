@@ -6,7 +6,8 @@ Data: 2026-11-09. Fase: core portátil na wire 1.19 para o player; áudio nativo
 
 - Snapshot do player publicado antes de cada evento: `status` lido logo após
   `playback.state` ou `track.started` já reflete a mudança, sem corrida entre a
-  publicação do fim do tick e a entrega do evento.
+  publicação do fim do tick e a entrega do evento. A fila é publicada só quando
+  muda (fila, índice ou origem); eventos `position` não clonam a fila.
 - Catálogo da wire 1.19 no core e no despacho. `catalog.albumCredits` devolve
   review TiVo (404 = ausente, texto limpo, teto de 2000) e créditos de
   lançamento e por faixa (100 por página, teto de 1000; papel verbatim,
@@ -85,7 +86,9 @@ Data: 2026-11-09. Fase: core portátil na wire 1.19 para o player; áudio nativo
   `scope: "covers"` operam o cache real de imagem e clipe de
   `Dispatcher::with_images` (imagem no diretório, clipe no subdiretório
   `video`), com o orçamento dividido em 1/3 e 2/3 e LRU por data de
-  modificação; `cache_covers` só é anunciada com capas, clipes e settings.
+  modificação; o mesmo teto efetivo poda na gravação (`store`), reaplicado na
+  inicialização e a cada `settings.set` de `cover.cache_budget_mb`;
+  `cache_covers` só é anunciada com capas, clipes e settings.
   `scope: "audio"` e os métodos de domínio da 1.19 fora desta fatia respondem
   `unsupported_method`. O hello anuncia a wire 1.19. Spec do protocolo em
   `2026-11-09-v1-19.md` §2.
