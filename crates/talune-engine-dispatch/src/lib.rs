@@ -123,6 +123,7 @@ impl Dispatcher {
         }
         if self.settings_path.is_none() {
             self.settings_path = Some(path.clone());
+            self.apply_cache_budget();
         }
         self.library_path = Some(path);
         self
