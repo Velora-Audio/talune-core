@@ -464,9 +464,6 @@ impl ImageService {
             return Err(ImageError::InvalidRequest("size inválido"));
         }
         let size = params.size();
-        if !image_limits::is_size(size) {
-            return Err(ImageError::InvalidRequest("size inválido"));
-        }
         let image_id = params.image_id.as_str();
         let is_ticket = image_limits::is_ticket(image_id);
         let (url, key) = if is_ticket {
