@@ -94,3 +94,21 @@ Só o que é navegação (ir). Playback de vídeo não entra na wire:
 - `pages/videos` completo (MULTIPLE_TOP_PROMOTIONS) após `catalog.explore`.
 - Report de perfil/conteúdo (`POST openapi userReports`): forma não
   confirmada (`docs/_reference/tidal-api.md:469`); sem escrita.
+
+## 8. Implementado (wire 1.19)
+
+- `catalog.explore` lê `pages/explore` com a normalização v1 da home. Para
+  entregar novidades, segue até 2 links `pages/explore_*` do módulo
+  `PAGE_LINKS` (New/Top), com dedupe de seção `(kind, id)`, dedupe de item,
+  teto de 24 seções e caminho restrito a `pages/` fora de `pages/data/`.
+  Gêneros em `PAGE_LINKS_CLOUD` ficam WIP: o contrato não tem tipo de item
+  para link de página e o core não inventa seção.
+- `catalog.video { id }` lê `videos/{id}` (título, artistas, duração,
+  `explicit`, `releaseDate`) e monta `similar_videos` com
+  `openapi videos/{id}/relationships/suggestedVideos?include=suggestedVideos,suggestedVideos.thumbnailArt,suggestedVideos.artists`
+  em 1 página, removendo o próprio vídeo; lista vazia ou falha cai para
+  `artists/{id}/videos` do artista do vídeo. Sem playback e sem URL assinada.
+- Thumbnail de vídeo não vira `image_id`: o molde da wire é quadrado e o vídeo
+  é 16:9; o item fica sem imagem até o contrato ganhar molde por proporção.
+- `catalog.artist` emite `videos` por `artists/{id}/videos` (limite da
+  página, grade).

@@ -7,6 +7,24 @@ Data: 2026-11-09. Fase: core portátil na wire 1.19 para o player; áudio nativo
 - Snapshot do player publicado antes de cada evento: `status` lido logo após
   `playback.state` ou `track.started` já reflete a mudança, sem corrida entre a
   publicação do fim do tick e a entrega do evento.
+- Catálogo da wire 1.19 no core e no despacho. `catalog.albumCredits` devolve
+  review TiVo (404 = ausente, texto limpo, teto de 2000) e créditos de
+  lançamento e por faixa (100 por página, teto de 1000; papel verbatim,
+  `artist_id` só quando o TIDAL tem artista). `catalog.artist` emite
+  `latest_release` (só álbum com `release_date` entre o mesmo dia do ano
+  anterior e hoje, em UTC), `videos` (`artists/{id}/videos`) e
+  `similar_artists` (openapi, até 50 em 3 páginas). `catalog.explore` normaliza
+  `pages/explore` e segue até 2 links `pages/explore_*`; `catalog.video` lê
+  metadados de `videos/{id}` e monta `similar_videos` por
+  `suggestedVideos`, com fallback para os vídeos do artista; thumbnail 16:9
+  fica sem `image_id` porque o molde é quadrado. `CatalogPage.feeds` vem de
+  `header.vibes` (`STATIC`/`EDITORIAL`/`UPLOADS`) e, sem ele, anuncia
+  `for_you` e `editorial`; `uploads` segue sem fonte v1 e responde
+  `invalid_request`; guest não recebe a aba. Specs:
+  `2026-11-09-album-review-credits.md` §8,
+  `2026-11-09-artist-enrichment.md` §8,
+  `2026-11-09-videos-lastfm-explore.md` §8 e
+  `2026-11-09-guest-feeds.md` §8.
 
 - Wire 1.19 no core (protocolo 0.17.0, bump MINOR do artefato para 0.2.0):
   `cover.quality` depreciada — `settings.get` devolve sempre `maximum` e

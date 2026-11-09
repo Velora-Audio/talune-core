@@ -22,6 +22,27 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `talune-api`, `talune-engine-dispatch`: catálogo da wire 1.19.
+  - `catalog.albumCredits { id }`: review de `albums/{id}/review` (404 =
+    ausente, texto sem `<...>`/`[wimpLink]`, teto de 2000, `source` com
+    fallback `TIDAL`) e créditos de `albums/{id}/credits` mais
+    `items/credits` (100 por página, teto de 1000 faixas; `type: "video"` e
+    id não numérico descartados; papel preservado verbatim).
+  - `catalog.artist`: `latest_release` só para álbum com `release_date`
+    entre o mesmo dia do ano anterior e hoje (UTC), `videos` por
+    `artists/{id}/videos` e `similar_artists` por openapi (até 50 itens em
+    3 páginas, `profileArt` incluído); falha de fonte omite a seção.
+  - `catalog.explore` normaliza `pages/explore` e segue até 2 links
+    `pages/explore_*`; `catalog.video` lê `videos/{id}` e monta
+    `similar_videos` por `suggestedVideos`, com fallback nos vídeos do
+    artista. Sem playback de vídeo e sem `image_id` 16:9, porque o molde da
+    wire é quadrado.
+  - `CatalogPage.feeds` vem de `header.vibes` (`STATIC`, `EDITORIAL`,
+    `UPLOADS`); sem `vibes`, anuncia `for_you` e `editorial`. `uploads`
+    segue sem fonte v1 (`invalid_request`) e fora das abas do guest.
+  - Testes com servidor HTTP local para review/créditos, explorar, vídeo e
+    fallback; dispatch cobre `albumCredits`, `explore` e `video`.
+
 - `talune-api`, `talune-engine-dispatch`: cache de capas com `cache.stats`,
   `cache.prune` e `cache.clear` (`scope: "covers"`) sobre o cache real de
   imagem e clipe de `Dispatcher::with_images`. Orçamento dividido em 1/3 para

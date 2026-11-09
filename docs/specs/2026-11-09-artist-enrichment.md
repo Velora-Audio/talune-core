@@ -93,3 +93,24 @@ aprovação.
 - Mosaico de hero no cliente (composição, fora do core).
 - Contagem de seguidores: openapi `artists/{id}` (`numberOfFollowers`) não
   medida nesta máquina; WIP até captura real.
+
+## 8. Implementado (wire 1.19)
+
+`catalog.artist` passa a emitir `latest_release`, `videos` e
+`similar_artists`, além das seções existentes. Ordem: `latest_release`,
+`top_tracks`, `albums`, `singles`, `compilations`, `videos`,
+`similar_artists`.
+
+- `latest_release`: derivado da seção `albums` já ordenada por `release_date`.
+  Entra só o primeiro álbum com data entre o mesmo dia do ano anterior e hoje
+  (UTC); lançamento futuro e data inválida não entram. A seção tem 1 item e é
+  omitida quando nenhum álbum é recente. O limiar (`LATEST_RELEASE_YEARS = 1`)
+  mora no core.
+- `similar_artists`: openapi
+  `artists/{id}/relationships/similarArtists?include=similarArtists,similarArtists.profileArt`,
+  no máximo 3 páginas de 20 e teto de 50 itens, dedupe por `(type, id)`. Falha
+  de fonte omite a seção; nunca inventa artista. Foto vem do `profileArt`
+  incluído.
+- `videos`: `artists/{id}/videos` com `limit` da página, item `video` e grade.
+  Falha ou lista vazia omite a seção.
+- `saved` e `library.save`/`library.remove` não entram nesta fatia.

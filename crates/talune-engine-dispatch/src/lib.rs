@@ -331,11 +331,19 @@ impl Dispatcher {
             | methods::CATALOG_ARTIST
             | methods::CATALOG_ALBUM
             | methods::CATALOG_PLAYLIST
-            | methods::CATALOG_MORE => {
+            | methods::CATALOG_MORE
+            | methods::CATALOG_EXPLORE
+            | methods::CATALOG_VIDEO => {
                 let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
                 let page = catalog::dispatch(api, method, params).await?;
                 serde_json::to_value(page)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "catalog inválido"))
+            }
+            methods::CATALOG_ALBUM_CREDITS => {
+                let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
+                let credits = catalog::album_credits(api, params).await?;
+                serde_json::to_value(credits)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "créditos inválidos"))
             }
             methods::IMAGE_GET => {
                 let service = self.images.as_ref().ok_or_else(|| unsupported(method))?;

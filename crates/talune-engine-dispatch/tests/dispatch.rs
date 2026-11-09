@@ -883,6 +883,9 @@ fn catalog_without_family_is_unsupported() {
         (methods::CATALOG_ALBUM, json!({"id": "2"})),
         (methods::CATALOG_PLAYLIST, json!({"id": "p-1"})),
         (methods::CATALOG_MORE, json!({"cursor": "cur-1"})),
+        (methods::CATALOG_ALBUM_CREDITS, json!({"id": "1"})),
+        (methods::CATALOG_EXPLORE, json!({})),
+        (methods::CATALOG_VIDEO, json!({"id": "1"})),
     ] {
         let error = harness.dispatch(method, &params).unwrap_err();
         assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{method}");
@@ -1170,6 +1173,9 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
             json!({"id": "p-1", "limit": 101}),
         ),
         (methods::CATALOG_MORE, json!({"cursor": ""})),
+        (methods::CATALOG_ALBUM_CREDITS, json!({"id": " "})),
+        (methods::CATALOG_EXPLORE, json!({"limit": 101})),
+        (methods::CATALOG_VIDEO, json!({"id": "1", "limit": 0})),
         (methods::SEARCH, json!({"query": ""})),
         (methods::SUGGEST, json!({"query": ""})),
         (methods::TRACK, json!({})),
@@ -1185,7 +1191,7 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
         ),
         (methods::AUTH_LOGOUT, json!({})),
     ];
-    assert_eq!(supported.len(), 35);
+    assert_eq!(supported.len(), 38);
     for (method, params) in supported {
         match harness.dispatch(method, &params) {
             Ok(_) => {}
