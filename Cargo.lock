@@ -1659,6 +1659,7 @@ dependencies = [
  "talune-player",
  "talune-protocol",
  "tokio",
+ "url",
 ]
 
 [[package]]

@@ -84,3 +84,14 @@ só espelha favoritos v1. Esta spec separa o que tem endpoint do que é WIP.
   WIP até captura real.
 - `filter[owners.id]=me` (uploads próprios) e mixes de chegada
   (`userDailyMixes`, `docs/_reference/tidal-api.md:367`): WIP.
+
+## 8. Estado no core (2026-11-09)
+
+`collection.saveLater`, `collection.saveLaterAdd`, `collection.saveLaterRemove`
+e `collection.purchases` respondem `unsupported_method` com o motivo "sem fonte
+na API do core para save-for-later e compras". A capability
+`collection.extras` não é anunciada (R8). Motivo: `talune-api` ainda não tem
+cliente para `userCollectionSaveForLaters/me/relationships/items` nem para
+`marketplace/v1/user-purchases`; a forma da 2ª página de save-for-later e o
+corpo de compras com item real não foram medidos. Implementar exige fonte e
+fixture reais antes de anunciar a capability.

@@ -42,6 +42,22 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
     segue sem fonte v1 (`invalid_request`) e fora das abas do guest.
   - Testes com servidor HTTP local para review/créditos, explorar, vídeo e
     fallback; dispatch cobre `albumCredits`, `explore` e `video`.
+- `talune-api`, `talune-library`, `talune-engine-dispatch`: scrobble Last.fm
+  opt-in da wire 1.19. Cliente assinado (MD5 próprio, `auth.getSession`,
+  `track.updateNowPlaying`, `track.scrobble`) sem chave, token ou sessão no
+  wire. Login pelo fluxo web com callback de loopback no core: `verification_uri`
+  leva só a chave pública e o `cb`, o token chega só ao callback e vira sessão
+  com `api_sig` dentro do core; `auth.getToken` é proibido. Sessão
+  `{ key, username }` só no `SecretStore` injetado (conta `lastfm.session`);
+  fila local na tabela `scrobbles` com reenvio e backoff de 60 s a 1 h; regra
+  de 30 s, 50% ou 4 min e `now playing` no início da faixa. Capability
+  `scrobble` só com `TALUNE_LASTFM_API_KEY` e `TALUNE_LASTFM_API_SECRET`;
+  sem elas, `scrobble.*` responde `unsupported_method` com motivo.
+
+- `talune-engine-dispatch`: `collection.saveLater`, `collection.saveLaterAdd`,
+  `collection.saveLaterRemove` e `collection.purchases` respondem
+  `unsupported_method` com motivo ("sem fonte na API do core") e
+  `collection.extras` não é anunciada, conforme R8.
 
 - `talune-api`, `talune-engine-dispatch`: cache de capas com `cache.stats`,
   `cache.prune` e `cache.clear` (`scope: "covers"`) sobre o cache real de

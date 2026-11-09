@@ -66,6 +66,8 @@ o código vence: corrija o documento antes de continuar.
 | Bytes de capa (`image.get`) e ticket de mix | `talune-api/src/image_ticket.rs`, `images.rs`, `talune-engine-dispatch` | feito no core, com fetcher injetado nos testes; wire 1.19; sempre no maior degrau (1280), com `size` validado na escada e ignorado; o cliente consome por esquema de URI local ([spec](specs/2026-11-08-media-content.md) §13.3) |
 | Capa animada (`video.get`, `video_cover_id`) e preferências de capa (`settings.get`/`settings.set`) | `talune-api/src/videos.rs`, `talune-library`, `talune-engine-dispatch` | feito no core, com fetcher injetado; wire 1.19; sempre 1280 e `cover.quality` depreciada (responde `maximum` e aceita os quatro valores antigos); o composition root chama `with_images(dir)` e `with_settings(path)` ([spec](specs/2026-11-08-media-content.md) §5) |
 | Cache de capas (`cache.stats`, `cache.prune`, `cache.clear` com `scope: "covers"` e `cover.cache_budget_mb`) | `talune-api/src/cover_cache.rs`, `talune-engine-dispatch/src/cache.rs` | feito no core; imagem e clipe no diretório de `with_images` (subdiretório `video`), orçamento fechado `[256, 1024, 10240, 30720]` MiB com padrão 1024 dividido em 1/3 e 2/3; capability `cache_covers` só com capas, clipes e settings; `scope: "audio"` segue `unsupported_method` (spec do protocolo, `2026-11-09-v1-19.md` §2.2) |
+| Scrobble Last.fm opt-in (`scrobble.status`, `login`, `complete`, `logout`) | `talune-api/src/lastfm.rs`, `talune-library` (tabela `scrobbles`), `talune-engine-dispatch/src/scrobble.rs` | feito no core; cliente assinado por MD5 próprio, sessão só no `SecretStore`, fluxo web com callback de loopback (o core abre o navegador; o token chega só ao callback; `auth.getToken` proibido), fila com backoff e `now playing`, regra de 30 s/50%/4 min; capability `scrobble` só com `TALUNE_LASTFM_API_KEY` e `TALUNE_LASTFM_API_SECRET` ([spec](specs/2026-11-09-videos-lastfm-explore.md) §8) |
+| Coleção extra (`collection.saveLater*`, `collection.purchases`) | `talune-engine-dispatch/src/lib.rs` | `unsupported_method` com motivo e sem `collection.extras`; falta fonte em `talune-api` ([spec](specs/2026-11-09-collection-extra.md) §8) |
 | Contrato de mensagens | `talune-protocol` | wire 1.19 (crate 0.17.0); core consome 0.17.0 |
 
 ## 3. Não implementado
@@ -74,16 +76,16 @@ Não afirmar que existe:
 
 - Métodos da wire 1.19 fora desta fatia: `library.save`, `library.remove`,
   `library.recents`, `library.recentsRemove`, `collection.saveLater`,
-  `collection.saveLaterAdd`, `collection.saveLaterRemove`,
-  `collection.purchases` e `scrobble.*` respondem `unsupported_method`; as
-  capabilities `library.write`, `collection.extras` e `scrobble` não são
-  anunciadas. `catalog.albumCredits`, `catalog.explore` e `catalog.video`
-  (e as seções novas de `catalog.artist`) foram entregues nesta fatia e
-  constam na tabela de implementado. `cache.stats`, `cache.prune` e
-  `cache.clear` só cobrem `scope: "covers"`; `scope: "audio"` segue
-  `unsupported_method`. A aba `uploads` da home segue sem fonte v1
-  (`invalid_request`); o v2 `home/feed/*` com `client_credentials` não foi
-  medido.
+  `collection.saveLaterAdd`, `collection.saveLaterRemove` e
+  `collection.purchases` respondem `unsupported_method`; as capabilities
+  `library.write` e `collection.extras` não são anunciadas. Os métodos de
+  coleção extra levam o motivo "sem fonte na API do core". `catalog.albumCredits`,
+  `catalog.explore`, `catalog.video` (e as seções novas de `catalog.artist`)
+  e `scrobble.*` foram entregues e constam na tabela de implementado.
+  `cache.stats`, `cache.prune` e `cache.clear` só cobrem
+  `scope: "covers"`; `scope: "audio"` segue `unsupported_method`. A aba
+  `uploads` da home segue sem fonte v1 (`invalid_request`); o v2
+  `home/feed/*` com `client_credentials` não foi medido.
 
 - UI do cliente Tauri nos cinco alvos.
 - Despacho de domínio (`crates/talune-engine-dispatch`) e composition root do
