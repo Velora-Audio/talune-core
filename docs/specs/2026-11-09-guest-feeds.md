@@ -83,3 +83,16 @@ compra são catálogo; uploads do usuário exigem login).
   com `uploads`), sem erro.
 - Uploads do usuário na home logada (`filter[owners.id]`): leitura futura,
   nunca escrita nesta spec.
+
+## 8. Implementado (wire 1.19)
+
+- `CatalogPage.feeds` é preenchido a partir de `header.vibes.items` quando a
+  resposta traz o cabeçalho; `STATIC` vira `for_you`, `EDITORIAL` vira
+  `editorial`, `UPLOADS` vira `uploads` e tipo desconhecido é omitido, sem
+  duplicata.
+- Sem `vibes`, o core anuncia `for_you` e `editorial`, as duas abas que o
+  caminho v1 vigente atende sem login. `uploads` não é anunciado para guest
+  nem para usuário enquanto não houver fonte v1; `catalog.home` com
+  `feed: "uploads"` segue `invalid_request`, sem simular aba vazia.
+- `catalog.explore` foi entregue sem feed v2; a home guest continua no v1.
+  O v2 `home/feed/*` com `client_credentials` segue WIP.

@@ -75,3 +75,16 @@ em seções genéricas — a UI precisaria inferir estrutura (viola R2).
 - Créditos de vídeo (endpoint existe, dado nunca visto com conteúdo).
 - `tracks/{id}/credits` avulso no `track` (método cobre só álbum nesta fatia).
 - Link de contribuidor para artista sem `id` (sem destino; UI mostra texto).
+
+## 8. Implementado (wire 1.19)
+
+`catalog.albumCredits { id }` no core e no despacho. Review lido de
+`albums/{id}/review`; 404 vira `review` ausente. Texto passa por
+`clean_description` (teto de 2000, `<...>` e `[wimpLink ...]` removidos, `[`
+solto preservado); `source` ausente cai em `TIDAL`. Créditos do lançamento vêm
+de `albums/{id}/credits`; os de faixa, de `albums/{id}/items/credits` paginado
+de 100 em 100 com teto de 1000 faixas. `type: "video"` e `item.id` não numérico
+são descartados; papel desconhecido é preservado verbatim. Álbum inexistente
+responde `not_found`; `id` vazio ou não numérico, `invalid_request` no
+despacho. Título de faixa não cruza: o contrato só carrega `track_id` e
+papéis.

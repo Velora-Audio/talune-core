@@ -59,6 +59,10 @@ o código vence: corrija o documento antes de continuar.
 | Transporte do engine (cliente) | `crates/talune-engine-pipe` | feito; framing, cliente do named pipe, handshake, sessão, snapshot, `seq`, `Resync`, `Subscribe`, encerramento anunciado, supervisão e fake server ([spec](specs/2026-11-04-engine-pipe-session-protocol.md)); lado servidor no `talune-audio` |
 | Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; home de usuário usa `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`; adaptadores e cliente pendentes ([spec](specs/2026-10-31-catalog-guest.md), [home personalizada](specs/2026-11-01-home-personalized.md)) |
 | Feed por aba na home (wire 1.15) | `talune-api/src/catalog.rs` | feito; `feed` `for_you`/`editorial`/`uploads`, desconhecido `invalid_request`, dedupe por seção, teto de 24 e `compact` ([spec](specs/2026-11-07-home-feed.md)) |
+| Review e créditos de álbum (wire 1.19) | `talune-api/src/catalog.rs`, `talune-engine-dispatch/src/catalog.rs` | feito; `catalog.albumCredits` com review TiVo (404 = ausente, texto limpo), créditos do lançamento e por faixa (100 por página, teto de 1000), papel verbatim ([spec](specs/2026-11-09-album-review-credits.md) §8) |
+| Enriquecimento de artista (wire 1.19) | `talune-api/src/catalog.rs` | feito; `catalog.artist` com `latest_release` (álbum do último ano em UTC), `videos` e `similar_artists` (openapi, até 50); falha de fonte omite a seção ([spec](specs/2026-11-09-artist-enrichment.md) §8) |
+| Explorar e vídeo (wire 1.19) | `talune-api/src/catalog.rs`, `talune-engine-dispatch/src/catalog.rs` | feito; `catalog.explore` normaliza `pages/explore` e segue até 2 links `pages/explore_*`; `catalog.video` lê `videos/{id}` e monta `similar_videos` com fallback no artista; sem playback e sem thumbnail 16:9 ([spec](specs/2026-11-09-videos-lastfm-explore.md) §8) |
+| Feeds guest (wire 1.19) | `talune-api/src/catalog.rs` | feito; `CatalogPage.feeds` de `header.vibes` e, sem ele, `for_you` + `editorial`; `uploads` sem fonte v1 segue `invalid_request` ([spec](specs/2026-11-09-guest-feeds.md) §8) |
 | Bytes de capa (`image.get`) e ticket de mix | `talune-api/src/image_ticket.rs`, `images.rs`, `talune-engine-dispatch` | feito no core, com fetcher injetado nos testes; wire 1.19; sempre no maior degrau (1280), com `size` validado na escada e ignorado; o cliente consome por esquema de URI local ([spec](specs/2026-11-08-media-content.md) §13.3) |
 | Capa animada (`video.get`, `video_cover_id`) e preferências de capa (`settings.get`/`settings.set`) | `talune-api/src/videos.rs`, `talune-library`, `talune-engine-dispatch` | feito no core, com fetcher injetado; wire 1.19; sempre 1280 e `cover.quality` depreciada (responde `maximum` e aceita os quatro valores antigos); o composition root chama `with_images(dir)` e `with_settings(path)` ([spec](specs/2026-11-08-media-content.md) §5) |
 | Cache de capas (`cache.stats`, `cache.prune`, `cache.clear` com `scope: "covers"` e `cover.cache_budget_mb`) | `talune-api/src/cover_cache.rs`, `talune-engine-dispatch/src/cache.rs` | feito no core; imagem e clipe no diretório de `with_images` (subdiretório `video`), orçamento fechado `[256, 1024, 10240, 30720]` MiB com padrão 1024 dividido em 1/3 e 2/3; capability `cache_covers` só com capas, clipes e settings; `scope: "audio"` segue `unsupported_method` (spec do protocolo, `2026-11-09-v1-19.md` §2.2) |
@@ -69,13 +73,17 @@ o código vence: corrija o documento antes de continuar.
 Não afirmar que existe:
 
 - Métodos da wire 1.19 fora desta fatia: `library.save`, `library.remove`,
-  `library.recents`, `library.recentsRemove`, `catalog.albumCredits`,
-  `catalog.explore`, `catalog.video`, `collection.saveLater`,
+  `library.recents`, `library.recentsRemove`, `collection.saveLater`,
   `collection.saveLaterAdd`, `collection.saveLaterRemove`,
   `collection.purchases` e `scrobble.*` respondem `unsupported_method`; as
   capabilities `library.write`, `collection.extras` e `scrobble` não são
-  anunciadas. `cache.stats`, `cache.prune` e `cache.clear` só cobrem
-  `scope: "covers"`; `scope: "audio"` segue `unsupported_method`.
+  anunciadas. `catalog.albumCredits`, `catalog.explore` e `catalog.video`
+  (e as seções novas de `catalog.artist`) foram entregues nesta fatia e
+  constam na tabela de implementado. `cache.stats`, `cache.prune` e
+  `cache.clear` só cobrem `scope: "covers"`; `scope: "audio"` segue
+  `unsupported_method`. A aba `uploads` da home segue sem fonte v1
+  (`invalid_request`); o v2 `home/feed/*` com `client_credentials` não foi
+  medido.
 
 - UI do cliente Tauri nos cinco alvos.
 - Despacho de domínio (`crates/talune-engine-dispatch`) e composition root do
