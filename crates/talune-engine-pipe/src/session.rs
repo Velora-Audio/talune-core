@@ -383,6 +383,43 @@ mod tests {
     use talune_protocol::Event;
 
     #[test]
+    fn client_hello_announces_the_current_wire_version() {
+        let hello = client_hello(Peer {
+            name: "talune-core".to_owned(),
+            version: "test".to_owned(),
+            pid: None,
+        });
+        assert_eq!(hello.protocol.major, talune_protocol::PROTOCOL_MAJOR);
+        assert_eq!(hello.protocol.minor, talune_protocol::PROTOCOL_MINOR);
+        assert_eq!(hello.protocol.minor, 19);
+        assert!(hello
+            .capabilities
+            .iter()
+            .any(|value| value == CAPABILITY_SESSION));
+
+        let negotiated = Negotiated::between(
+            &CLIENT_CAPABILITIES
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect::<Vec<_>>(),
+            &CLIENT_CAPABILITIES
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect::<Vec<_>>(),
+        );
+        let params = open_params(
+            &Peer {
+                name: "talune-core".to_owned(),
+                version: "test".to_owned(),
+                pid: None,
+            },
+            &negotiated,
+        );
+        assert_eq!(params["protocol"]["major"], 1);
+        assert_eq!(params["protocol"]["minor"], 19);
+    }
+
+    #[test]
     fn parses_versioned_and_plain_capabilities() {
         assert_eq!(Capability::parse("session.v1").family(), "session");
         assert_eq!(Capability::parse("session.v1").version(), 1);
