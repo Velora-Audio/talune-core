@@ -68,15 +68,30 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS scrobbles (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  artist          TEXT NOT NULL,
+  title           TEXT NOT NULL,
+  album           TEXT,
+  duration_ms     INTEGER NOT NULL,
+  played_at       INTEGER NOT NULL,
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  sent            INTEGER NOT NULL DEFAULT 0,
+  next_attempt_ms INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE INDEX IF NOT EXISTS idx_fav_type_created ON favorites (entity_type, created_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_fav_label ON favorites (entity_type, label);
 CREATE INDEX IF NOT EXISTS idx_fav_quality ON favorites (entity_type, audio_quality);
 CREATE INDEX IF NOT EXISTS idx_hist_track ON play_history (track_id);
 CREATE INDEX IF NOT EXISTS idx_hist_played ON play_history (played_at DESC);
+CREATE INDEX IF NOT EXISTS idx_scrobble_pending ON scrobbles (sent, next_attempt_ms);
 "#;
 
 const HISTORY_LIMIT: i64 = 5000;
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
+const SCROBBLE_BACKOFF_BASE_MS: i64 = 60_000;
+const SCROBBLE_BACKOFF_MAX_MS: i64 = 3_600_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -189,6 +204,26 @@ pub struct SyncStats {
     pub albums: u64,
     pub artists: u64,
     pub playlists: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewScrobble {
+    pub artist: String,
+    pub title: String,
+    pub album: Option<String>,
+    pub duration_ms: u64,
+    pub played_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingScrobble {
+    pub id: i64,
+    pub artist: String,
+    pub title: String,
+    pub album: Option<String>,
+    pub duration_ms: u64,
+    pub played_at: u64,
+    pub attempts: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -712,6 +747,84 @@ impl Library {
         self.set_setting(cover_settings::KEY_CACHE_BUDGET_MB, &value.to_string())
     }
 
+    pub fn enqueue_scrobble(&self, entry: &NewScrobble) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO scrobbles (artist, title, album, duration_ms, played_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                entry.artist,
+                entry.title,
+                entry.album,
+                entry.duration_ms,
+                entry.played_at
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn pending_scrobbles(&self, limit: u32) -> Result<Vec<PendingScrobble>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, artist, title, album, duration_ms, played_at, attempts
+             FROM scrobbles
+             WHERE sent = 0 AND next_attempt_ms <= ?1
+             ORDER BY played_at ASC
+             LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![now_ms(), i64::from(limit)], |row| {
+            Ok(PendingScrobble {
+                id: row.get(0)?,
+                artist: row.get(1)?,
+                title: row.get(2)?,
+                album: row.get(3)?,
+                duration_ms: row.get::<_, i64>(4)?.max(0) as u64,
+                played_at: row.get::<_, i64>(5)?.max(0) as u64,
+                attempts: row.get::<_, i64>(6)?.max(0) as u32,
+            })
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
+    pub fn mark_scrobble_sent(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE scrobbles SET sent = 1, attempts = attempts + 1 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_scrobble_failed(&self, id: i64) -> Result<u32> {
+        self.conn.execute(
+            "UPDATE scrobbles SET attempts = attempts + 1 WHERE id = ?1",
+            params![id],
+        )?;
+        let attempts: i64 = self.conn.query_row(
+            "SELECT attempts FROM scrobbles WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        let backoff = SCROBBLE_BACKOFF_BASE_MS
+            .saturating_mul(1i64 << attempts.saturating_sub(1).min(16) as u32)
+            .min(SCROBBLE_BACKOFF_MAX_MS);
+        self.conn.execute(
+            "UPDATE scrobbles SET next_attempt_ms = ?2 WHERE id = ?1",
+            params![id, now_ms() + backoff],
+        )?;
+        Ok(attempts.max(0) as u32)
+    }
+
+    pub fn scrobbles_waiting(&self) -> Result<u64> {
+        let count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM scrobbles WHERE sent = 0", [], |row| {
+                    row.get(0)
+                })?;
+        Ok(count.max(0) as u64)
+    }
+
     fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO sync_meta (key, value) VALUES (?1, ?2)
@@ -724,7 +837,8 @@ impl Library {
     pub fn reset(&mut self) -> Result<()> {
         self.conn.execute_batch(
             "DELETE FROM favorites; DELETE FROM downloads; DELETE FROM play_history;
-             DELETE FROM queue_state; DELETE FROM sync_meta; DELETE FROM settings; VACUUM;",
+             DELETE FROM queue_state; DELETE FROM sync_meta; DELETE FROM settings;
+             DELETE FROM scrobbles; VACUUM;",
         )?;
         Ok(())
     }
@@ -967,7 +1081,9 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Filter, Library, LibraryError, LibraryKind, LibrarySort, QueryError, QueryPage};
+    use super::{
+        Filter, Library, LibraryError, LibraryKind, LibrarySort, NewScrobble, QueryError, QueryPage,
+    };
     use rusqlite::{params, Connection};
     use std::sync::atomic::{AtomicU64, Ordering};
     use talune_protocol::cover_settings;
@@ -1448,7 +1564,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_v3_to_v4_creates_settings_table() {
+    fn migration_v3_to_v5_creates_settings_and_scrobbles_tables() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "PRAGMA user_version = 3;
@@ -1483,11 +1599,67 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         library.set_setting("test.key", "test.val").unwrap();
         assert_eq!(
             library.get_setting("test.key").unwrap().as_deref(),
             Some("test.val")
         );
+        library
+            .enqueue_scrobble(&NewScrobble {
+                artist: "Artista".into(),
+                title: "Faixa".into(),
+                album: None,
+                duration_ms: 200_000,
+                played_at: 1,
+            })
+            .unwrap();
+        assert_eq!(library.scrobbles_waiting().unwrap(), 1);
+    }
+
+    #[test]
+    fn scrobble_queue_keeps_order_and_marks_sent() {
+        let library = memory();
+        for (title, played_at) in [("Primeira", 10u64), ("Segunda", 20u64)] {
+            library
+                .enqueue_scrobble(&NewScrobble {
+                    artist: "Artista".into(),
+                    title: title.into(),
+                    album: Some("Álbum".into()),
+                    duration_ms: 200_000,
+                    played_at,
+                })
+                .unwrap();
+        }
+        let pending = library.pending_scrobbles(10).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].title, "Primeira");
+        assert_eq!(pending[1].played_at, 20);
+        assert_eq!(pending[0].album.as_deref(), Some("Álbum"));
+
+        library.mark_scrobble_sent(pending[0].id).unwrap();
+        let pending = library.pending_scrobbles(10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].title, "Segunda");
+        assert_eq!(library.scrobbles_waiting().unwrap(), 1);
+    }
+
+    #[test]
+    fn scrobble_failure_backs_off_before_retrying() {
+        let library = memory();
+        let id = library
+            .enqueue_scrobble(&NewScrobble {
+                artist: "Artista".into(),
+                title: "Faixa".into(),
+                album: None,
+                duration_ms: 200_000,
+                played_at: 10,
+            })
+            .unwrap();
+        assert_eq!(library.mark_scrobble_failed(id).unwrap(), 1);
+        assert!(library.pending_scrobbles(10).unwrap().is_empty());
+        assert_eq!(library.scrobbles_waiting().unwrap(), 1);
+        assert_eq!(library.mark_scrobble_failed(id).unwrap(), 2);
+        assert!(library.pending_scrobbles(10).unwrap().is_empty());
     }
 }
