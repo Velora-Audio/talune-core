@@ -6,6 +6,8 @@ Contrato: wire 1.19, sem mudança. Skills: `spec-driven-development`, `rust`,
 
 ## 0. O que já existia
 
+As referências de linha abaixo descrevem o estado anterior a esta mudança.
+
 - **Fila persistida, mas sem chamador.** A tabela `queue_state` existe
   (`crates/talune-library/src/lib.rs:56-60`), com `QueueState`
   (`:295-307`), `save_queue`/`load_queue`/`clear_queue` (`:889-916`) e teste de
@@ -132,8 +134,9 @@ mudança foi feita em `talune-protocol`.
 - Fechar e reabrir o core restaura a última fila e a faixa atual, pausada, com
   posição, sem autoplay.
 - `status` no boot traz a faixa e a origem (`source.item_type`).
-- A UI consegue desenhar capa/título com o que o contrato já entrega; o cliente
-  precisa pedir `status` (e `queue.get`) no boot e não deve chamar `resume`.
+- A UI consegue desenhar capa/título com o que o contrato já entrega: o
+  cliente pede `status` (e `queue.get`) no boot e, com o `track_id`, pede
+  `track` para título/artista/capa. Não deve chamar `resume`.
 - As faixas tocadas ficam gravadas no banco, mas só serão legíveis quando a
   wire 1.20 expuser `library.recentTracks`.
 - Gate verde: `cargo fmt --all --check`, `cargo clippy --all-targets -- -D
