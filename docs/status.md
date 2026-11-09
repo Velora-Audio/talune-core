@@ -79,8 +79,12 @@ Data: 2026-11-09. Fase: core portátil na wire 1.19 para o player; áudio nativo
 - Wire 1.19 no core (protocolo 0.17.0, bump MINOR do artefato para 0.2.0):
   `cover.quality` depreciada — `settings.get` devolve sempre `maximum` e
   `settings.set` aceita os quatro valores antigos, aplica `maximum` e devolve
-  `maximum`; `image.get` e `video.get` usam sempre o maior degrau da escada
-  (1280) e o `size` explícito de `image.get` é validado na escada e ignorado.
+  `maximum`; `video.get` usa sempre o maior degrau da escada (1280) e
+  `image.get` começa em 1280 e desce a escada de `image_limits` até o maior
+  tamanho que a origem servir (403/404); erro de rede não desce e o `size`
+  explícito de `image.get` segue validado na escada e ignorado. A chave de
+  cache do molde é estável (`id:{id}:max`), então a segunda chamada não repete
+  os 403.
   `cover.cache_budget_mb` (escada `256`/`1024`/`10240`/`30720` MiB, padrão
   `1024`) persiste no SQLite. `cache.stats`, `cache.prune` e `cache.clear` com
   `scope: "covers"` operam o cache real de imagem e clipe de
