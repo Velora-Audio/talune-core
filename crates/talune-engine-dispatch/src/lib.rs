@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use talune_api::{
     parse_quality, Catalog, ImageService, LoginManager, SecretStore, V1Client, VideoService,
 };
+use talune_library::{Library, QueueState as PersistedQueue};
 use talune_player::{OutputError, PlayRequest, Player, PlayerEvent, Repeat};
 use talune_protocol::{
     capabilities, error_codes, methods,
@@ -18,6 +20,7 @@ use talune_protocol::{
 pub use talune_protocol::ProtocolError;
 
 const EVENT_CAPACITY: usize = 64;
+const QUEUE_SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
 mod auth;
 mod cache;
@@ -52,6 +55,7 @@ pub struct Dispatcher {
     scrobble: Option<Arc<ScrobbleService>>,
     country: String,
     play: Mutex<library::PlayTracker>,
+    queue_save: Mutex<Option<Instant>>,
     events: tokio::sync::broadcast::Sender<Event>,
 }
 
@@ -72,6 +76,7 @@ impl Dispatcher {
             scrobble: None,
             country: "BR".to_string(),
             play: Mutex::new(library::PlayTracker::default()),
+            queue_save: Mutex::new(None),
             events,
         }
     }
@@ -130,9 +135,12 @@ impl Dispatcher {
     }
 
     pub fn with_library(mut self, path: PathBuf) -> Self {
-        if let Ok(lib) = talune_library::Library::open(&path) {
+        if let Ok(lib) = Library::open(&path) {
             if let Ok(quality) = lib.load_requested_quality() {
                 self.player.set_quality_preference(quality.to_string());
+            }
+            if let Ok(Some(state)) = lib.load_queue() {
+                self.restore_queue(&state);
             }
         }
         if self.settings_path.is_none() {
@@ -235,6 +243,97 @@ impl Dispatcher {
         if changed {
             let _ = self.events.send(library::recents_event());
         }
+        let force = match event {
+            PlayerEvent::TrackStarted(_)
+            | PlayerEvent::TrackEnded(_)
+            | PlayerEvent::QueueChanged(_) => true,
+            PlayerEvent::State(state) => state.status != talune_protocol::playback_states::PLAYING,
+            PlayerEvent::Position(_) => false,
+            _ => return,
+        };
+        self.persist_queue(force);
+    }
+
+    fn restore_queue(&self, state: &PersistedQueue) {
+        if state.tracks.is_empty() {
+            return;
+        }
+        let original = if state.shuffle && !state.original.is_empty() {
+            Some(state.original.as_slice())
+        } else {
+            None
+        };
+        self.queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .restore(&state.tracks, original, state.seed);
+        let repeat = Repeat::parse(&state.repeat).unwrap_or(Repeat::Off);
+        self.player.restore(
+            state.tracks.clone(),
+            state.index,
+            state.source.clone(),
+            state.position_ms,
+            state.duration_ms,
+            repeat,
+        );
+    }
+
+    fn persisted_queue(&self) -> Option<PersistedQueue> {
+        let view = self.player.queue();
+        if view.tracks.is_empty() {
+            return None;
+        }
+        let status = self.player.snapshot();
+        let state = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+        let seed = state.seed();
+        Some(PersistedQueue {
+            tracks: view.tracks,
+            index: view.index,
+            position_ms: status.position_ms,
+            duration_ms: status.duration_ms,
+            seed,
+            shuffle: seed.is_some(),
+            repeat: status.repeat,
+            quality: status.quality_requested.unwrap_or_default(),
+            source: view.source,
+            original: if seed.is_some() {
+                state.original().to_vec()
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        })
+    }
+
+    fn persist_queue(&self, force: bool) {
+        let Some(path) = self.library_path.as_deref() else {
+            return;
+        };
+        {
+            let mut saved_at = self
+                .queue_save
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if !force
+                && saved_at
+                    .as_ref()
+                    .is_some_and(|saved| saved.elapsed() < QUEUE_SAVE_INTERVAL)
+            {
+                return;
+            }
+            *saved_at = Some(Instant::now());
+        }
+        let Ok(library) = Library::open(path) else {
+            return;
+        };
+        match self.persisted_queue() {
+            Some(state) => {
+                let _ = library.save_queue(&state);
+            }
+            None => {
+                let _ = library.clear_queue();
+            }
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -253,27 +352,33 @@ impl Dispatcher {
             methods::QUEUE_GET => Ok(self.queue_value()),
             methods::PAUSE => {
                 self.player.pause();
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::RESUME => {
                 self.player.resume();
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::STOP => {
                 self.player.stop();
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::SEEK => {
                 let seconds = seek_seconds(params)?;
                 self.player.seek(seconds);
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::NEXT => {
                 self.player.next();
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::PREVIOUS => {
                 self.player.previous();
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::VOLUME_SET => {
@@ -295,6 +400,7 @@ impl Dispatcher {
                     serde_json::from_value(params.clone()).map_err(|_| invalid("mode ausente"))?;
                 let repeat = Repeat::parse(&parsed.mode).ok_or_else(|| invalid("mode inválido"))?;
                 self.player.set_repeat(repeat);
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::EXCLUSIVE_SET => {
@@ -346,6 +452,7 @@ impl Dispatcher {
                     max_seconds: parsed.max_seconds,
                     source: parsed.source,
                 });
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::QUEUE_SET => {
@@ -356,6 +463,7 @@ impl Dispatcher {
                     .reset(&parsed.tracks);
                 self.player
                     .set_queue(parsed.tracks, parsed.index, parsed.source);
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::QUEUE_SHUFFLE => {
@@ -373,6 +481,7 @@ impl Dispatcher {
                 result.source = view.source.clone();
                 self.player
                     .set_queue(result.tracks.clone(), result.index, view.source.clone());
+                self.persist_queue(true);
                 serde_json::to_value(&result)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "shuffle inválido"))
             }
@@ -386,6 +495,7 @@ impl Dispatcher {
                 result.source = view.source.clone();
                 self.player
                     .set_queue(result.tracks.clone(), result.index, view.source.clone());
+                self.persist_queue(true);
                 serde_json::to_value(&result)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "unshuffle inválido"))
             }

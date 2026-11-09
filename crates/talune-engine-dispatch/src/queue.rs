@@ -19,6 +19,22 @@ impl QueueState {
         self.seed = None;
     }
 
+    pub fn restore(&mut self, tracks: &[i64], original: Option<&[i64]>, seed: Option<u32>) {
+        self.order = tracks.to_vec();
+        self.original = original
+            .map(|tracks| tracks.to_vec())
+            .unwrap_or_else(|| tracks.to_vec());
+        self.seed = seed;
+    }
+
+    pub fn seed(&self) -> Option<u32> {
+        self.seed
+    }
+
+    pub fn original(&self) -> &[i64] {
+        &self.original
+    }
+
     pub fn shuffle(
         &mut self,
         current: &[i64],
