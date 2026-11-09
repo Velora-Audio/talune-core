@@ -2,7 +2,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use talune_api::{parse_quality, Catalog, ImageService, LoginManager, V1Client, VideoService};
+use talune_api::{
+    parse_quality, Catalog, ImageService, LoginManager, SecretStore, V1Client, VideoService,
+};
 use talune_player::{OutputError, PlayRequest, Player, Repeat};
 use talune_protocol::{
     capabilities, error_codes, methods,
@@ -20,11 +22,13 @@ mod catalog;
 mod images;
 mod library;
 mod queue;
+mod scrobble;
 mod search;
 mod settings;
 mod videos;
 use catalog::CatalogApi;
 use queue::QueueState;
+pub use scrobble::ScrobbleService;
 
 pub struct Snapshot {
     pub status: Value,
@@ -42,6 +46,7 @@ pub struct Dispatcher {
     images: Option<ImageService>,
     videos: Option<VideoService>,
     settings_path: Option<PathBuf>,
+    scrobble: Option<Arc<ScrobbleService>>,
     country: String,
 }
 
@@ -58,6 +63,7 @@ impl Dispatcher {
             images: None,
             videos: None,
             settings_path: None,
+            scrobble: None,
             country: "BR".to_string(),
         }
     }
@@ -122,6 +128,34 @@ impl Dispatcher {
         self
     }
 
+    pub fn with_scrobble(mut self, store: Arc<dyn SecretStore>) -> Self {
+        let Some(client) = talune_api::LastFmClient::from_env() else {
+            return self;
+        };
+        let Some(path) = self
+            .library_path
+            .clone()
+            .or_else(|| self.settings_path.clone())
+        else {
+            return self;
+        };
+        let service = ScrobbleService::new(
+            client,
+            self.api_client.clone(),
+            store,
+            path,
+            self.player.clone(),
+            Arc::new(talune_api::SystemBrowser),
+        );
+        self.scrobble = Some(Arc::new(service));
+        self
+    }
+
+    pub fn with_scrobble_service(mut self, service: Arc<ScrobbleService>) -> Self {
+        self.scrobble = Some(service);
+        self
+    }
+
     pub fn capabilities(&self) -> Vec<String> {
         let mut names = Vec::new();
         if let Some(catalog) = self.catalog.as_ref() {
@@ -153,6 +187,9 @@ impl Dispatcher {
         if self.covers_cache_complete() {
             names.push(capabilities::CACHE_COVERS.to_owned());
         }
+        if self.scrobble.is_some() {
+            names.push(capabilities::SCROBBLE.to_owned());
+        }
         names
     }
 
@@ -164,6 +201,9 @@ impl Dispatcher {
     }
 
     pub async fn dispatch(&self, method: &str, params: &Value) -> Result<Value, ProtocolError> {
+        if let Some(service) = self.scrobble.as_ref() {
+            service.ensure_started();
+        }
         match method {
             methods::STATUS => Ok(self.status_value()),
             methods::QUEUE_GET => Ok(self.queue_value()),
@@ -446,6 +486,25 @@ impl Dispatcher {
                 let api = self.login.as_ref().ok_or_else(|| unsupported(method))?;
                 auth::dispatch(api, method, params, &self.country).await
             }
+            methods::SCROBBLE_STATUS
+            | methods::SCROBBLE_LOGIN
+            | methods::SCROBBLE_COMPLETE
+            | methods::SCROBBLE_LOGOUT => {
+                let service = self.scrobble.as_ref().ok_or_else(|| {
+                    unsupported_reason(
+                        method,
+                        "Last.fm não configurado no core: defina TALUNE_LASTFM_API_KEY e TALUNE_LASTFM_API_SECRET",
+                    )
+                })?;
+                scrobble::dispatch(service, method, params).await
+            }
+            methods::COLLECTION_SAVE_LATER
+            | methods::COLLECTION_SAVE_LATER_ADD
+            | methods::COLLECTION_SAVE_LATER_REMOVE
+            | methods::COLLECTION_PURCHASES => Err(unsupported_reason(
+                method,
+                "sem fonte na API do core para save-for-later e compras",
+            )),
             other => Err(ProtocolError::new(
                 error_codes::UNSUPPORTED_METHOD,
                 format!("método não suportado: {other}"),
@@ -495,6 +554,13 @@ fn unsupported(method: &str) -> ProtocolError {
     ProtocolError::new(
         error_codes::UNSUPPORTED_METHOD,
         format!("método não suportado: {method}"),
+    )
+}
+
+fn unsupported_reason(method: &str, reason: &str) -> ProtocolError {
+    ProtocolError::new(
+        error_codes::UNSUPPORTED_METHOD,
+        format!("método não suportado: {method} ({reason})"),
     )
 }
 
