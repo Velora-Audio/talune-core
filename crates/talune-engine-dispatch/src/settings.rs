@@ -5,6 +5,8 @@ use talune_library::Library;
 use talune_protocol::payloads::{SettingsGetParams, SettingsSetParams, SettingsValue};
 use talune_protocol::{cover_settings, error_codes, methods, ProtocolError};
 
+const MIB: u64 = 1024 * 1024;
+
 pub fn dispatch(path: &Path, method: &str, params: &Value) -> Result<Value, ProtocolError> {
     match method {
         methods::SETTINGS_GET => get(path, params),
@@ -13,10 +15,12 @@ pub fn dispatch(path: &Path, method: &str, params: &Value) -> Result<Value, Prot
     }
 }
 
-pub fn cover_quality(path: Option<&Path>) -> String {
-    path.and_then(|path| Library::open(path).ok())
-        .and_then(|library| library.load_cover_quality().ok())
-        .unwrap_or_else(|| cover_settings::DEFAULT_QUALITY.to_owned())
+pub fn cache_budget_bytes(path: &Path) -> u64 {
+    let budget_mb = Library::open(path)
+        .ok()
+        .and_then(|library| library.load_cover_cache_budget_mb().ok())
+        .unwrap_or(cover_settings::DEFAULT_CACHE_BUDGET_MB);
+    u64::from(budget_mb) * MIB
 }
 
 fn get(path: &Path, params: &Value) -> Result<Value, ProtocolError> {
@@ -36,16 +40,30 @@ fn set(path: &Path, params: &Value) -> Result<Value, ProtocolError> {
     if !cover_settings::is_key(&parsed.key) {
         return Err(unsupported(methods::SETTINGS_SET));
     }
-    let valid_quality = parsed
-        .value
-        .as_str()
-        .filter(|quality| cover_settings::is_quality(quality));
     let library = open(path)?;
     match parsed.key.as_str() {
         cover_settings::KEY_QUALITY => {
-            let quality =
-                valid_quality.ok_or_else(|| invalid("valor inválido para cover.quality"))?;
-            library.save_cover_quality(quality).map_err(unavailable)?;
+            if !parsed
+                .value
+                .as_str()
+                .is_some_and(cover_settings::is_quality)
+            {
+                return Err(invalid("valor inválido para cover.quality"));
+            }
+            library
+                .save_cover_quality(cover_settings::MAXIMUM)
+                .map_err(unavailable)?;
+        }
+        cover_settings::KEY_CACHE_BUDGET_MB => {
+            let budget = parsed
+                .value
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|value| cover_settings::is_cache_budget_mb(*value))
+                .ok_or_else(|| invalid("valor inválido para cover.cache_budget_mb"))?;
+            library
+                .save_cover_cache_budget_mb(budget)
+                .map_err(unavailable)?;
         }
         _ => {
             let enabled = parsed
@@ -60,16 +78,16 @@ fn set(path: &Path, params: &Value) -> Result<Value, ProtocolError> {
 }
 
 fn read(library: &Library, key: &str) -> Result<Value, ProtocolError> {
-    if key == cover_settings::KEY_QUALITY {
-        library
-            .load_cover_quality()
-            .map(|quality| json!(quality))
-            .map_err(unavailable)
-    } else {
-        library
+    match key {
+        cover_settings::KEY_QUALITY => Ok(json!(cover_settings::MAXIMUM)),
+        cover_settings::KEY_CACHE_BUDGET_MB => library
+            .load_cover_cache_budget_mb()
+            .map(|value| json!(value))
+            .map_err(unavailable),
+        _ => library
             .load_animated_covers()
             .map(|enabled| json!(enabled))
-            .map_err(unavailable)
+            .map_err(unavailable),
     }
 }
 

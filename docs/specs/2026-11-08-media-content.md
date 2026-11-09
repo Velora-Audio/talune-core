@@ -215,20 +215,16 @@ Desenho (wire 1.18, decisão do dono em 2026-11-08):
    `image.get` por falhar fechado e por ter mime, teto e escada próprios
    (spec do protocolo, `2026-11-08-v1-18-image-get.md`). O tamanho não é
    parâmetro.
-3. **Qualidade resolvida no core.** Preferência `cover.quality`
-   (`settings.get` e `settings.set`, persistida em SQLite no mesmo padrão de
-   `quality.requested` da `talune-library`) mapeia para o lado do clipe:
-
-   | Qualidade | Lado | Peso aproximado do clipe |
-   | --- | --- | --- |
-   | `economy` | 320 | ~240 KB |
-   | `standard` (padrão) | 640 | ~540 KB |
-   | `high` | 750 | ~700 KB |
-   | `maximum` | 1280 | ~1,9 MB |
-
-   A tabela vem do pedido do dono; os pesos são estimativa e não foram
-   medidos com rede real. Os degraus 80 e 160 existem na escada
-   (`video_limits::SIZES`) mas nenhuma qualidade os usa.
+3. **Qualidade resolvida no core.** A wire 1.19 deprecia `cover.quality`: só
+   existe a qualidade máxima, estática e animada. `settings.get` devolve sempre
+   `maximum`; `settings.set` continua aceitando os quatro valores de 1.18
+   (`economy`, `standard`, `high`, `maximum`), aplica `maximum` e devolve
+   `maximum`; valor fora do conjunto responde `invalid_request`. `video.get`
+   usa sempre `video_limits::MAX_SIZE` (1280) e `image.get` usa sempre
+   `image_limits::MAX_SIZE` (1280); o campo `size` de `image.get` continua
+   aceito na escada por compatibilidade, é validado e ignorado no efeito.
+   `cover.animated` (bool, padrão `true`) continua ligando e desligando a capa
+   animada. Spec do protocolo, `2026-11-09-v1-19.md` §2.1.
 4. **Interruptor.** `cover.animated` (bool, padrão `true`). O core só
    persiste e devolve; quem decide montar o `<video>` é o cliente, junto com
    `prefers-reduced-motion`. `video.get` não consulta o interruptor, para um
@@ -243,16 +239,25 @@ Desenho (wire 1.18, decisão do dono em 2026-11-08):
    `not_found`, 429 `rate_limited`, rede e 5xx `internal` com `retryable`).
    Nenhuma mensagem leva URL ou texto do cliente HTTP.
 6. **Cache em disco.** Separado do cache de imagens: subdiretório `video` do
-   diretório injetado em `Dispatcher::with_images`, orçamento de 512 MiB, LRU
-   por data de modificação (hit renova), nome `sha256(video:{id}:{n})` em hex
-   mais `.mp4`, só bytes. O cache de imagens ignora o subdiretório e o de
-   vídeo ignora arquivo que não é `.mp4`.
-7. **Mini player e tela cheia.** Fora de escopo do core: o core entrega o id e
+   diretório injetado em `Dispatcher::with_images`, orçamento próprio do
+   serviço, LRU por data de modificação (hit renova), nome
+   `sha256(video:{id}:{n})` em hex mais `.mp4`, só bytes. O cache de imagens
+   ignora o subdiretório e o de vídeo ignora arquivo que não é `.mp4`. A poda
+   explícita das capas aplica o orçamento de §7.
+7. **Orçamento e limpeza das capas.** `cover.cache_budget_mb` (escada fechada
+   `256`/`1024`/`10240`/`30720` MiB, padrão `1024`) mora na tabela `settings`.
+   O orçamento é dividido no core em 1/3 para imagem e 2/3 para clipe.
+   `cache.stats`, `cache.prune` e `cache.clear` com `scope: "covers"` operam os
+   dois diretórios juntos; `cache.prune` aplica o orçamento escolhido e
+   `cache.stats` devolve `max_bytes` efetivo. `scope: "audio"` mantém a
+   resposta anterior do core (`unsupported_method`). Capability `cache_covers`
+   só é anunciada com capas, clipes e settings.
+8. **Mini player e tela cheia.** Fora de escopo do core: o core entrega o id e
    os bytes; o cliente decide onde anima.
 
 Testes com fetcher injetado e diretório temporário, sem rede real, cobrindo
 `videoCover` ausente, inválido e válido, host e URL, escada, teto, mime, cache,
-LRU, erro sem URL e mapeamento qualidade para tamanho.
+LRU, erro sem URL, tamanho máximo fixo, orçamento de capas, poda e limpeza.
 
 ## 6. Texto longo
 

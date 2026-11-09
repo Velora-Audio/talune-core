@@ -1,23 +1,38 @@
 # Status
 
-Data: 2026-11-08. Fase: core portátil na wire 1.16 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
+Data: 2026-11-09. Fase: core portátil na wire 1.19 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
 
 ## Feito
 
+- Wire 1.19 no core (protocolo 0.17.0, bump MINOR do artefato para 0.2.0):
+  `cover.quality` depreciada — `settings.get` devolve sempre `maximum` e
+  `settings.set` aceita os quatro valores antigos, aplica `maximum` e devolve
+  `maximum`; `image.get` e `video.get` usam sempre o maior degrau da escada
+  (1280) e o `size` explícito de `image.get` é validado na escada e ignorado.
+  `cover.cache_budget_mb` (escada `256`/`1024`/`10240`/`30720` MiB, padrão
+  `1024`) persiste no SQLite. `cache.stats`, `cache.prune` e `cache.clear` com
+  `scope: "covers"` operam o cache real de imagem e clipe de
+  `Dispatcher::with_images` (imagem no diretório, clipe no subdiretório
+  `video`), com o orçamento dividido em 1/3 e 2/3 e LRU por data de
+  modificação; `cache_covers` só é anunciada com capas, clipes e settings.
+  `scope: "audio"` e os métodos de domínio da 1.19 fora desta fatia respondem
+  `unsupported_method`. O hello anuncia a wire 1.19. Spec do protocolo em
+  `2026-11-09-v1-19.md` §2.
+
 - Capa animada de álbum e preferências de capa (wire 1.18, protocolo 0.16.0,
-  bump MINOR aprovado pelo dono em 2026-11-08): `videoCover` de `albums/{id}`
-  vira `CatalogItem.video_cover_id` (molde, mesma validação do `image_id`;
-  ausente ou inválido vira campo vazio). Método `video.get` (capability
-  `videos`) no `talune-engine-dispatch` devolve `{ mime: "video/mp4",
-  data_base64 }` via `talune-api/src/videos.rs`: `https://resources.tidal.com/videos/{id}/{n}x{n}.mp4`,
-  host exato, HTTPS sem redirecionamento e sem autorização, teto de 4 MiB,
-  cache próprio no subdiretório `video` do diretório de `Dispatcher::with_images`
-  (512 MiB, LRU, só bytes). `settings.get` e `settings.set` (capability
-  `settings`) persistem `cover.quality` (`economy`/`standard`/`high`/`maximum`,
-  padrão `standard`) e `cover.animated` (padrão `true`) na tabela `settings` da
-  `talune-library` (`Dispatcher::with_settings(path)`; `with_library` também
-  habilita). O core resolve o lado do clipe pela qualidade (320, 640, 750,
-  1280); o cliente não escolhe. `ImageCache` e o download de `images.rs`
+  bump MINOR aprovado pelo dono em 2026-11-08; qualidade depreciada na 1.19):
+  `videoCover` de `albums/{id}` vira `CatalogItem.video_cover_id` (molde, mesma
+  validação do `image_id`; ausente ou inválido vira campo vazio). Método
+  `video.get` (capability `videos`) no `talune-engine-dispatch` devolve
+  `{ mime: "video/mp4", data_base64 }` via `talune-api/src/videos.rs`:
+  `https://resources.tidal.com/videos/{id}/{n}x{n}.mp4`, host exato, HTTPS sem
+  redirecionamento e sem autorização, teto de 4 MiB, cache próprio no
+  subdiretório `video` do diretório de `Dispatcher::with_images` (512 MiB, LRU,
+  só bytes). `settings.get` e `settings.set` (capability `settings`) persistem
+  `cover.animated` (padrão `true`) e `cover.cache_budget_mb` na tabela
+  `settings` da `talune-library` (`Dispatcher::with_settings(path)`;
+  `with_library` também habilita). O core sempre usa o maior lado do clipe
+  (1280); o cliente não escolhe. `ImageCache` e o download de `images.rs`
   viraram genéricos por formato, teto e política. Rede real e payload real do
   `videoCover` não verificados. Spec em
   `docs/specs/2026-11-08-media-content.md` §5.

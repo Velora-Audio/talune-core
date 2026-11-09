@@ -698,6 +698,20 @@ impl Library {
         )
     }
 
+    pub fn load_cover_cache_budget_mb(&self) -> Result<u32> {
+        let raw = self.get_setting(cover_settings::KEY_CACHE_BUDGET_MB)?;
+        let value = raw
+            .as_deref()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|value| cover_settings::is_cache_budget_mb(*value))
+            .unwrap_or(cover_settings::DEFAULT_CACHE_BUDGET_MB);
+        Ok(value)
+    }
+
+    pub fn save_cover_cache_budget_mb(&self, value: u32) -> Result<()> {
+        self.set_setting(cover_settings::KEY_CACHE_BUDGET_MB, &value.to_string())
+    }
+
     fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO sync_meta (key, value) VALUES (?1, ?2)
@@ -956,6 +970,7 @@ mod tests {
     use super::{Filter, Library, LibraryError, LibraryKind, LibrarySort, QueryError, QueryPage};
     use rusqlite::{params, Connection};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use talune_protocol::cover_settings;
 
     fn memory() -> Library {
         let conn = Connection::open_in_memory().unwrap();
@@ -1390,7 +1405,7 @@ mod tests {
     #[test]
     fn cover_preferences_default_persist_and_fall_back() {
         let library = temp();
-        assert_eq!(library.load_cover_quality().unwrap(), "standard");
+        assert_eq!(library.load_cover_quality().unwrap(), "maximum");
         assert!(library.load_animated_covers().unwrap());
 
         library.save_cover_quality("maximum").unwrap();
@@ -1400,11 +1415,36 @@ mod tests {
 
         library.set_setting("cover.quality", "ultra").unwrap();
         library.set_setting("cover.animated", "maybe").unwrap();
-        assert_eq!(library.load_cover_quality().unwrap(), "standard");
+        assert_eq!(library.load_cover_quality().unwrap(), "maximum");
         assert!(library.load_animated_covers().unwrap());
 
         library.save_animated_covers(true).unwrap();
         assert!(library.load_animated_covers().unwrap());
+    }
+
+    #[test]
+    fn cover_cache_budget_defaults_persists_and_falls_back() {
+        let library = temp();
+        assert_eq!(
+            library.load_cover_cache_budget_mb().unwrap(),
+            cover_settings::DEFAULT_CACHE_BUDGET_MB
+        );
+
+        for value in cover_settings::CACHE_BUDGETS_MB {
+            library.save_cover_cache_budget_mb(*value).unwrap();
+            assert_eq!(library.load_cover_cache_budget_mb().unwrap(), *value);
+        }
+
+        for raw in ["512", "0", "-1024", "many", "2048"] {
+            library
+                .set_setting(cover_settings::KEY_CACHE_BUDGET_MB, raw)
+                .unwrap();
+            assert_eq!(
+                library.load_cover_cache_budget_mb().unwrap(),
+                cover_settings::DEFAULT_CACHE_BUDGET_MB,
+                "{raw}"
+            );
+        }
     }
 
     #[test]

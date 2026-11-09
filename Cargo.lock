@@ -1605,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "talune-api"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "talune-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1648,7 +1648,7 @@ dependencies = [
 
 [[package]]
 name = "talune-engine-dispatch"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "rand 0.8.8",
@@ -1663,7 +1663,7 @@ dependencies = [
 
 [[package]]
 name = "talune-engine-pipe"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "talune-protocol",
@@ -1674,7 +1674,7 @@ dependencies = [
 
 [[package]]
 name = "talune-library"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "talune-playback"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "talune-player"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "rand 0.8.8",
@@ -1718,7 +1718,7 @@ dependencies = [
 
 [[package]]
 name = "talune-protocol"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "serde",
  "serde_json",

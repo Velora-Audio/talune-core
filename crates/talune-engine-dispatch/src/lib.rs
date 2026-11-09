@@ -15,6 +15,7 @@ use talune_protocol::{
 pub use talune_protocol::ProtocolError;
 
 mod auth;
+mod cache;
 mod catalog;
 mod images;
 mod library;
@@ -148,6 +149,9 @@ impl Dispatcher {
         }
         if self.settings_path.is_some() {
             names.push(capabilities::SETTINGS.to_owned());
+        }
+        if self.covers_cache_complete() {
+            names.push(capabilities::CACHE_COVERS.to_owned());
         }
         names
     }
@@ -339,8 +343,10 @@ impl Dispatcher {
             }
             methods::VIDEO_GET => {
                 let service = self.videos.as_ref().ok_or_else(|| unsupported(method))?;
-                let quality = settings::cover_quality(self.settings_path.as_deref());
-                videos::dispatch(service, &quality, params).await
+                videos::dispatch(service, params).await
+            }
+            methods::CACHE_STATS | methods::CACHE_PRUNE | methods::CACHE_CLEAR => {
+                self.cache_dispatch(method, params)
             }
             methods::SETTINGS_GET | methods::SETTINGS_SET => {
                 let path = self
@@ -449,6 +455,28 @@ impl Dispatcher {
 
     fn status_value(&self) -> Value {
         serde_json::to_value(self.player.snapshot()).unwrap_or(Value::Null)
+    }
+
+    fn cache_dispatch(&self, method: &str, params: &Value) -> Result<Value, ProtocolError> {
+        if cache::scope(params)? != talune_protocol::cache_scopes::COVERS {
+            return Err(unsupported(method));
+        }
+        let images = self.images.as_ref().ok_or_else(|| unsupported(method))?;
+        let videos = self.videos.as_ref().ok_or_else(|| unsupported(method))?;
+        let path = self
+            .settings_path
+            .as_deref()
+            .ok_or_else(|| unsupported(method))?;
+        cache::dispatch(
+            method,
+            images.cache(),
+            videos.cache(),
+            settings::cache_budget_bytes(path),
+        )
+    }
+
+    fn covers_cache_complete(&self) -> bool {
+        self.images.is_some() && self.videos.is_some() && self.settings_path.is_some()
     }
 
     fn queue_value(&self) -> Value {

@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod catalog;
 pub mod config;
+pub mod cover_cache;
 pub mod credential;
 #[cfg(feature = "legacy-desktop-session")]
 pub mod desktop_session;
@@ -32,4 +33,4 @@ pub use secret::SecretStore;
 pub use store::StoredTokens;
 pub use v1::{MixSummary, PlaybackError, V1Client};
 pub use v2::V2Client;
-pub use videos::{size_for_quality, VideoError, VideoService};
+pub use videos::{VideoError, VideoService};
