@@ -7,6 +7,30 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Changed
+
+- Wire 1.19 no core (`talune-protocol` 0.17.0; artefato MINOR `0.1.1` → `0.2.0`).
+  - `cover.quality` depreciada: `settings.get` devolve sempre `maximum`;
+    `settings.set` aceita `economy`, `standard`, `high` e `maximum`, aplica
+    `maximum` e devolve `maximum`. Valor fora do conjunto segue
+    `invalid_request`. O hello anuncia a wire 1.19.
+  - `image.get` e `video.get` usam sempre o maior degrau da escada (1280). O
+    `size` explícito de `image.get` continua validado na escada e é ignorado no
+    efeito; o valor salvo antigo de `cover.quality` não escolhe mais o lado.
+  - `settings` ganha `cover.cache_budget_mb` (escada `256`/`1024`/`10240`/
+    `30720` MiB, padrão `1024`) na `talune-library`.
+
+### Added
+
+- `talune-api`, `talune-engine-dispatch`: cache de capas com `cache.stats`,
+  `cache.prune` e `cache.clear` (`scope: "covers"`) sobre o cache real de
+  imagem e clipe de `Dispatcher::with_images`. Orçamento dividido em 1/3 para
+  imagem e 2/3 para clipe, LRU por data de modificação, `max_bytes` efetivo em
+  `cache.stats`, poda com o orçamento escolhido e contagem de removidos/bytes
+  liberados. Capability `cache_covers` só é anunciada com capas, clipes e
+  settings. `scope: "audio"` e os métodos de domínio da 1.19 fora desta fatia
+  respondem `unsupported_method`.
+
 ### Fixed
 
 - `talune-player`: `set_quality_preference` responde depois de aplicar. Antes era fire-and-forget e o snapshot lido logo após `with_library` às vezes mostrava `LOSSLESS` em vez da preferência gravada (teste `quality_requested_preference_persistence_and_play` instável).

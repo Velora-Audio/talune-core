@@ -1,6 +1,6 @@
 # Rota do Talune Core
 
-Atualizado em 2026-11-05. Este repositório inicia um histórico novo.
+Atualizado em 2026-11-09. Este repositório inicia um histórico novo.
 
 Leia este arquivo antes de qualquer tarefa. Se código e documento divergirem,
 o código vence: corrija o documento antes de continuar.
@@ -59,13 +59,23 @@ o código vence: corrija o documento antes de continuar.
 | Transporte do engine (cliente) | `crates/talune-engine-pipe` | feito; framing, cliente do named pipe, handshake, sessão, snapshot, `seq`, `Resync`, `Subscribe`, encerramento anunciado, supervisão e fake server ([spec](specs/2026-11-04-engine-pipe-session-protocol.md)); lado servidor no `talune-audio` |
 | Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; home de usuário usa `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`; adaptadores e cliente pendentes ([spec](specs/2026-10-31-catalog-guest.md), [home personalizada](specs/2026-11-01-home-personalized.md)) |
 | Feed por aba na home (wire 1.15) | `talune-api/src/catalog.rs` | feito; `feed` `for_you`/`editorial`/`uploads`, desconhecido `invalid_request`, dedupe por seção, teto de 24 e `compact` ([spec](specs/2026-11-07-home-feed.md)) |
-| Bytes de capa (`image.get`) e ticket de mix | `talune-api/src/image_ticket.rs`, `images.rs`, `talune-engine-dispatch` | feito no core, com fetcher injetado nos testes; wire 1.18; o cliente consome por esquema de URI local ([spec](specs/2026-11-08-media-content.md) §13.3) |
-| Capa animada (`video.get`, `video_cover_id`) e preferências de capa (`settings.get`/`settings.set`) | `talune-api/src/videos.rs`, `talune-library`, `talune-engine-dispatch` | feito no core, com fetcher injetado; wire 1.18; o composition root chama `with_images(dir)` e `with_settings(path)` ([spec](specs/2026-11-08-media-content.md) §5) |
-| Contrato de mensagens | `talune-protocol` | wire 1.18 (crate 0.16.0); core consome 0.16.0 |
+| Bytes de capa (`image.get`) e ticket de mix | `talune-api/src/image_ticket.rs`, `images.rs`, `talune-engine-dispatch` | feito no core, com fetcher injetado nos testes; wire 1.19; sempre no maior degrau (1280), com `size` validado na escada e ignorado; o cliente consome por esquema de URI local ([spec](specs/2026-11-08-media-content.md) §13.3) |
+| Capa animada (`video.get`, `video_cover_id`) e preferências de capa (`settings.get`/`settings.set`) | `talune-api/src/videos.rs`, `talune-library`, `talune-engine-dispatch` | feito no core, com fetcher injetado; wire 1.19; sempre 1280 e `cover.quality` depreciada (responde `maximum` e aceita os quatro valores antigos); o composition root chama `with_images(dir)` e `with_settings(path)` ([spec](specs/2026-11-08-media-content.md) §5) |
+| Cache de capas (`cache.stats`, `cache.prune`, `cache.clear` com `scope: "covers"` e `cover.cache_budget_mb`) | `talune-api/src/cover_cache.rs`, `talune-engine-dispatch/src/cache.rs` | feito no core; imagem e clipe no diretório de `with_images` (subdiretório `video`), orçamento fechado `[256, 1024, 10240, 30720]` MiB com padrão 1024 dividido em 1/3 e 2/3; capability `cache_covers` só com capas, clipes e settings; `scope: "audio"` segue `unsupported_method` (spec do protocolo, `2026-11-09-v1-19.md` §2.2) |
+| Contrato de mensagens | `talune-protocol` | wire 1.19 (crate 0.17.0); core consome 0.17.0 |
 
 ## 3. Não implementado
 
 Não afirmar que existe:
+
+- Métodos da wire 1.19 fora desta fatia: `library.save`, `library.remove`,
+  `library.recents`, `library.recentsRemove`, `catalog.albumCredits`,
+  `catalog.explore`, `catalog.video`, `collection.saveLater`,
+  `collection.saveLaterAdd`, `collection.saveLaterRemove`,
+  `collection.purchases` e `scrobble.*` respondem `unsupported_method`; as
+  capabilities `library.write`, `collection.extras` e `scrobble` não são
+  anunciadas. `cache.stats`, `cache.prune` e `cache.clear` só cobrem
+  `scope: "covers"`; `scope: "audio"` segue `unsupported_method`.
 
 - UI do cliente Tauri nos cinco alvos.
 - Despacho de domínio (`crates/talune-engine-dispatch`) e composition root do
