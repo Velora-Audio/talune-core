@@ -22,10 +22,6 @@ pub(crate) const VIDEO_FORMATS: Formats = &[(VIDEO_MIME, "mp4")];
 
 pub type VideoError = ImageError;
 
-pub fn size_for_quality(_quality: &str) -> u32 {
-    1280
-}
-
 pub fn is_allowed_video_url(raw: &str) -> bool {
     let Ok(url) = url::Url::parse(raw) else {
         return false;
@@ -115,11 +111,8 @@ impl VideoService {
         &self.cache
     }
 
-    pub async fn get(
-        &self,
-        params: &VideoGetParams,
-        size: u32,
-    ) -> Result<VideoGetResult, VideoError> {
+    pub async fn get(&self, params: &VideoGetParams) -> Result<VideoGetResult, VideoError> {
+        let size = video_limits::MAX_SIZE;
         if !video_limits::is_size(size) {
             return Err(ImageError::InvalidRequest("size inválido"));
         }
@@ -168,7 +161,6 @@ mod tests {
     use base64::Engine;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
-    use talune_protocol::cover_settings;
 
     const CLIP: &[u8] = b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isommp41-synthetic";
 
@@ -244,11 +236,9 @@ mod tests {
     }
 
     #[test]
-    fn quality_maps_to_the_approved_sizes() {
-        assert_eq!(size_for_quality("maximum"), 1280);
-        for quality in cover_settings::QUALITIES {
-            assert_eq!(size_for_quality(quality), 1280);
-        }
+    fn the_clip_size_is_always_the_max_of_the_ladder() {
+        assert!(video_limits::is_size(video_limits::MAX_SIZE));
+        assert_eq!(video_limits::MAX_SIZE, 1280);
     }
 
     #[test]
@@ -274,45 +264,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetches_the_template_url_for_id_and_size_and_returns_bytes() {
+    async fn fetches_the_template_url_for_id_and_max_size_and_returns_bytes() {
         let scratch = Scratch::new();
         let fetcher = Scripted::ok("video/mp4", CLIP);
         let service = service(&scratch, fetcher.clone());
-        let result = service.get(&params("aa/bb/cc"), 640).await.unwrap();
+        let result = service.get(&params("aa/bb/cc")).await.unwrap();
         assert_eq!(result.mime, "video/mp4");
         assert_eq!(STANDARD.decode(result.data_base64).unwrap(), CLIP);
         assert_eq!(
             fetcher.urls.lock().unwrap().as_slice(),
-            ["https://resources.tidal.com/videos/aa/bb/cc/640x640.mp4"]
+            ["https://resources.tidal.com/videos/aa/bb/cc/1280x1280.mp4"]
         );
     }
 
     #[tokio::test]
-    async fn cache_hit_skips_the_network_and_each_size_is_cached_apart() {
+    async fn cache_hit_skips_the_network_for_the_single_max_size_entry() {
         let scratch = Scratch::new();
         let fetcher = Scripted::ok("video/mp4", CLIP);
         let first = service(&scratch, fetcher.clone());
-        first.get(&params("aa/bb"), 640).await.unwrap();
-        first.get(&params("aa/bb"), 640).await.unwrap();
+        first.get(&params("aa/bb")).await.unwrap();
+        first.get(&params("aa/bb")).await.unwrap();
         assert_eq!(fetcher.calls(), 1);
-        first.get(&params("aa/bb"), 1280).await.unwrap();
-        assert_eq!(fetcher.calls(), 2);
 
         let second = service(&scratch, fetcher.clone());
-        let hit = second.get(&params("aa/bb"), 640).await.unwrap();
+        let hit = second.get(&params("aa/bb")).await.unwrap();
         assert_eq!(hit.mime, "video/mp4");
-        assert_eq!(fetcher.calls(), 2);
+        assert_eq!(fetcher.calls(), 1);
     }
 
     #[tokio::test]
-    async fn invalid_ids_and_sizes_never_reach_the_fetcher() {
+    async fn invalid_ids_never_reach_the_fetcher() {
         let scratch = Scratch::new();
         let fetcher = Scripted::ok("video/mp4", CLIP);
         let service = service(&scratch, fetcher.clone());
-        for size in [0, 1, 100, 480, 1080, 1500] {
-            let error = service.get(&params("aa/bb"), size).await.unwrap_err();
-            assert_eq!(error.code(), "invalid_request", "{size}");
-        }
         for id in [
             "",
             "aa//bb",
@@ -322,7 +306,7 @@ mod tests {
             "https://resources.tidal.com/videos/a/b/640x640.mp4",
             "aa/bb?token=x",
         ] {
-            let error = service.get(&params(id), 640).await.unwrap_err();
+            let error = service.get(&params(id)).await.unwrap_err();
             assert_eq!(error.code(), "invalid_request", "{id}");
         }
         assert_eq!(fetcher.calls(), 0);
@@ -358,7 +342,7 @@ mod tests {
             ),
         ] {
             let service = service(&scratch, Scripted::failing(error));
-            let got = service.get(&params("aa/bb"), 640).await.unwrap_err();
+            let got = service.get(&params("aa/bb")).await.unwrap_err();
             assert_eq!(got, expected);
             assert_eq!(got.code(), code);
             assert_eq!(got.retryable(), retryable);
@@ -378,7 +362,7 @@ mod tests {
         ];
         for (content_type, bytes) in cases {
             let service = service(&scratch, Scripted::ok(content_type, &bytes));
-            let error = service.get(&params("aa/bb"), 640).await.unwrap_err();
+            let error = service.get(&params("aa/bb")).await.unwrap_err();
             assert_eq!(error.code(), "internal", "{content_type}");
             assert!(!error.retryable());
         }
@@ -389,7 +373,7 @@ mod tests {
     async fn content_type_parameters_and_case_are_normalized() {
         let scratch = Scratch::new();
         let service = service(&scratch, Scripted::ok("Video/MP4; codecs=avc1", CLIP));
-        let result = service.get(&params("aa/bb"), 640).await.unwrap();
+        let result = service.get(&params("aa/bb")).await.unwrap();
         assert_eq!(result.mime, "video/mp4");
     }
 
@@ -397,7 +381,7 @@ mod tests {
     async fn disk_holds_only_bytes_under_hashed_mp4_names() {
         let scratch = Scratch::new();
         let service = service(&scratch, Scripted::ok("video/mp4", CLIP));
-        service.get(&params("aa/bb"), 640).await.unwrap();
+        service.get(&params("aa/bb")).await.unwrap();
         let files: Vec<_> = std::fs::read_dir(&scratch.0)
             .unwrap()
             .map(|entry| entry.unwrap().path())

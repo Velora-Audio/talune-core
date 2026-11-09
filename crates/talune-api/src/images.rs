@@ -245,6 +245,14 @@ pub(crate) fn digest_hex(key: &str) -> String {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheUsage {
+    pub files: u64,
+    pub bytes: u64,
+    pub oldest: Option<SystemTime>,
+    pub newest: Option<SystemTime>,
+}
+
 pub struct ImageCache {
     dir: PathBuf,
     budget_bytes: u64,
@@ -320,11 +328,47 @@ impl ImageCache {
             let _ = std::fs::remove_file(&temporary);
             return;
         }
-        self.prune(&target);
+        self.evict(self.budget_bytes, Some(&target));
     }
 
     pub fn total_bytes(&self) -> u64 {
         self.entries().iter().map(|entry| entry.1).sum()
+    }
+
+    pub fn usage(&self) -> CacheUsage {
+        let entries = self.entries();
+        let mut usage = CacheUsage {
+            files: entries.len() as u64,
+            ..CacheUsage::default()
+        };
+        for (_, length, modified) in entries {
+            usage.bytes += length;
+            usage.oldest = Some(match usage.oldest {
+                Some(current) if current <= modified => current,
+                _ => modified,
+            });
+            usage.newest = Some(match usage.newest {
+                Some(current) if current >= modified => current,
+                _ => modified,
+            });
+        }
+        usage
+    }
+
+    pub fn prune_to(&self, budget_bytes: u64) -> (u64, u64) {
+        let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+        self.evict(budget_bytes, None)
+    }
+
+    pub fn clear(&self) -> u64 {
+        let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+        let mut removed = 0;
+        for (path, _, _) in self.entries() {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     fn entries(&self) -> Vec<(PathBuf, u64, SystemTime)> {
@@ -343,24 +387,29 @@ impl ImageCache {
             .collect()
     }
 
-    fn prune(&self, keep: &Path) {
+    fn evict(&self, budget_bytes: u64, keep: Option<&Path>) -> (u64, u64) {
         let mut entries = self.entries();
         let mut total: u64 = entries.iter().map(|entry| entry.1).sum();
-        if total <= self.budget_bytes {
-            return;
+        if total <= budget_bytes {
+            return (0, 0);
         }
         entries.sort_by_key(|entry| entry.2);
+        let mut removed = 0;
+        let mut freed = 0;
         for (path, length, _) in entries {
-            if total <= self.budget_bytes {
+            if total <= budget_bytes {
                 break;
             }
-            if path == keep {
+            if keep == Some(path.as_path()) {
                 continue;
             }
             if std::fs::remove_file(&path).is_ok() {
                 total = total.saturating_sub(length);
+                removed += 1;
+                freed += length;
             }
         }
+        (removed, freed)
     }
 }
 
@@ -397,6 +446,9 @@ impl ImageService {
     }
 
     pub async fn get(&self, params: &ImageGetParams) -> Result<ImageGetResult, ImageError> {
+        if params.size.is_some_and(|size| !image_limits::is_size(size)) {
+            return Err(ImageError::InvalidRequest("size inválido"));
+        }
         let size = params.size();
         if !image_limits::is_size(size) {
             return Err(ImageError::InvalidRequest("size inválido"));
@@ -572,31 +624,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn template_id_builds_the_public_url_per_size_and_caches_per_size() {
+    async fn template_id_builds_the_max_url_and_ignores_the_requested_size() {
         let scratch = Scratch::new();
         let fetcher = Scripted::ok("image/jpeg", PIXEL);
         let service = service(&scratch, fetcher.clone(), registry());
         service.get(&params("aa/bb/cc", Some(320))).await.unwrap();
         service.get(&params("aa/bb/cc", Some(640))).await.unwrap();
-        service.get(&params("aa/bb/cc", Some(320))).await.unwrap();
+        service.get(&params("aa/bb/cc", None)).await.unwrap();
         assert_eq!(
             fetcher.urls.lock().unwrap().as_slice(),
-            [
-                "https://resources.tidal.com/images/aa/bb/cc/320x320.jpg",
-                "https://resources.tidal.com/images/aa/bb/cc/640x640.jpg",
-            ]
+            ["https://resources.tidal.com/images/aa/bb/cc/1280x1280.jpg"]
         );
     }
 
     #[tokio::test]
-    async fn default_size_is_320() {
+    async fn default_size_is_the_max() {
         let scratch = Scratch::new();
         let fetcher = Scripted::ok("image/jpeg", PIXEL);
         let service = service(&scratch, fetcher.clone(), registry());
         service.get(&params("aa/bb", None)).await.unwrap();
         assert_eq!(
             fetcher.urls.lock().unwrap().as_slice(),
-            ["https://resources.tidal.com/images/aa/bb/320x320.jpg"]
+            ["https://resources.tidal.com/images/aa/bb/1280x1280.jpg"]
         );
     }
 
@@ -756,6 +805,47 @@ mod tests {
         assert!(cache.read("aa").is_some());
         assert!(cache.read("bb").is_none());
         assert!(cache.read("cc").is_some());
+    }
+
+    #[test]
+    fn cache_usage_reports_files_bytes_and_modified_window() {
+        let scratch = Scratch::new();
+        let cache = scratch.cache(DEFAULT_CACHE_BUDGET_BYTES);
+        assert_eq!(cache.usage(), CacheUsage::default());
+        cache.store("aa", "image/png", &[1u8; 10]);
+        cache.store("bb", "image/png", &[2u8; 20]);
+        let usage = cache.usage();
+        assert_eq!(usage.files, 2);
+        assert_eq!(usage.bytes, 30);
+        assert!(usage.oldest.is_some() && usage.newest.is_some());
+        assert!(usage.oldest <= usage.newest);
+    }
+
+    #[test]
+    fn prune_to_the_configured_budget_removes_oldest_entries() {
+        let scratch = Scratch::new();
+        let cache = scratch.cache(DEFAULT_CACHE_BUDGET_BYTES);
+        cache.store("aa", "image/png", &[1u8; 10]);
+        std::thread::sleep(Duration::from_millis(30));
+        cache.store("bb", "image/png", &[2u8; 10]);
+        let (removed, freed) = cache.prune_to(10);
+        assert_eq!(removed, 1);
+        assert_eq!(freed, 10);
+        assert_eq!(cache.usage().files, 1);
+        assert!(cache.read("bb").is_some());
+        assert_eq!(cache.prune_to(10), (0, 0));
+    }
+
+    #[test]
+    fn clear_removes_only_known_entries() {
+        let scratch = Scratch::new();
+        let cache = scratch.cache(DEFAULT_CACHE_BUDGET_BYTES);
+        cache.store("aa", "image/png", &[1u8; 10]);
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        std::fs::write(scratch.0.join("note.txt"), b"keep").unwrap();
+        assert_eq!(cache.clear(), 1);
+        assert_eq!(cache.usage().files, 0);
+        assert!(scratch.0.join("note.txt").exists());
     }
 
     #[test]
