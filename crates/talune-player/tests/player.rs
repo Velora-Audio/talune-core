@@ -1813,7 +1813,7 @@ fn play_reports_source_and_quality_in_snapshot_and_events() {
 #[test]
 fn served_quality_from_source_drives_tier_and_codec_label() {
     let resolver = Arc::new(ServedResolver {
-        decoded: tone(1, 800, 44_100),
+        decoded: tone(1, 44_100 * 30, 44_100),
         served: Some("HIGH".to_string()),
     });
     let mut harness = harness_resolver(resolver, false);
@@ -1840,7 +1840,7 @@ fn served_quality_from_source_drives_tier_and_codec_label() {
 #[test]
 fn missing_served_quality_keeps_request_and_format_tier() {
     let resolver = Arc::new(ServedResolver {
-        decoded: tone(1, 800, 44_100),
+        decoded: tone(1, 44_100 * 30, 44_100),
         served: None,
     });
     let mut harness = harness_resolver(resolver, false);
@@ -1929,7 +1929,7 @@ fn quality_set_failure_keeps_the_previous_stream() {
 
 #[test]
 fn queue_set_replaces_and_clears_source() {
-    let mut harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    let mut harness = harness(vec![(1, tone(1, RATE as usize * 30, RATE), 0)], false);
     let album = talune_protocol::payloads::QueueSource {
         kind: "album".to_string(),
         title: "Desire".to_string(),
@@ -2291,6 +2291,11 @@ fn unknown_duration_publishes_zero() {
 fn natural_queue_end_keeps_the_final_position() {
     let mut harness = harness(vec![(1, tone(1, 400, RATE), 0)], false);
     harness.player.play(request(vec![1], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackEnded(ended) if ended.completed),
+    );
     collect_until(&mut harness.events, Duration::from_secs(2), stopped);
     let snapshot = harness.player.snapshot();
     assert_eq!(snapshot.status, playback_states::STOPPED);
@@ -2334,7 +2339,7 @@ fn position_is_silent_while_buffering_and_emitted_when_it_clears() {
 
 #[test]
 fn missing_negotiated_format_hides_output_and_clears_bit_perfect() {
-    let mut harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    let mut harness = harness(vec![(1, tone(1, RATE as usize * 30, RATE), 0)], false);
     harness.player.play(request(vec![1], true));
     collect_until(&mut harness.events, Duration::from_secs(2), |event| {
         matches!(
@@ -2381,7 +2386,7 @@ fn negotiated_format_sets_bit_perfect_only_when_exclusive_and_equal() {
 
 #[test]
 fn shared_output_is_never_bit_perfect_even_when_formats_match() {
-    let mut harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    let mut harness = harness(vec![(1, tone(1, RATE as usize * 30, RATE), 0)], false);
     harness.state.lock().unwrap().negotiated = Some(NegotiatedFormat {
         sample_rate: RATE,
         channels: 1,
@@ -2538,12 +2543,13 @@ fn repeat_all_with_shuffle_loops_in_shuffled_order() {
 #[test]
 fn repeat_off_stops_at_end() {
     let mut harness = harness(vec![(1, tone(1, 400, RATE), 0)], false);
-    harness.player.play(request(vec![1], false));
-    collect_until(&mut harness.events, Duration::from_secs(2), |event| {
-        matches!(event, PlayerEvent::TrackStarted(_))
-    });
     harness.player.set_repeat(Repeat::Off);
-    let _ = drain_events(&mut harness.events, Duration::from_millis(20));
+    harness.player.play(request(vec![1], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackEnded(ended) if ended.completed),
+    );
     collect_until(&mut harness.events, Duration::from_secs(2), stopped);
     assert_eq!(harness.player.snapshot().status, playback_states::STOPPED);
 }
