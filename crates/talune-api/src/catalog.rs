@@ -1472,27 +1472,36 @@ fn mix_image(value: &Value) -> Option<String> {
     mix_public_image(value)
         .or_else(|| field_image(value, &["squareImage", "imageId", "cover"]))
         .or_else(|| mix_signed_image(value))
+        .or_else(|| mix_graphic_image(value))
 }
 
 fn mix_public_image(value: &Value) -> Option<String> {
     mix_image_urls(value)
         .into_iter()
         .find_map(|url| any_ratio_image_id(&url))
-        .or_else(|| {
-            value
-                .get("graphic")
-                .and_then(|graphic| graphic.get("images"))
-                .and_then(Value::as_array)
-                .and_then(|images| {
-                    images.iter().find_map(|image| {
-                        image
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .filter(|id| !id.eq_ignore_ascii_case("dummy"))
-                            .and_then(image_id)
-                    })
-                })
+}
+
+fn mix_graphic_image(value: &Value) -> Option<String> {
+    value
+        .get("graphic")
+        .and_then(|graphic| graphic.get("images"))
+        .and_then(Value::as_array)
+        .and_then(|images| {
+            images.iter().find_map(|image| {
+                image
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !is_placeholder_image_id(id))
+                    .and_then(image_id)
+            })
         })
+}
+
+fn is_placeholder_image_id(id: &str) -> bool {
+    id.trim()
+        .split(['-', '/'])
+        .next()
+        .is_some_and(|head| head.eq_ignore_ascii_case("dummy"))
 }
 
 fn mix_signed_image(value: &Value) -> Option<String> {
@@ -3001,6 +3010,47 @@ mod tests {
         let placeholder: Value =
             serde_json::from_str(r#"{"graphic":{"images":[{"id":"dummy"}]}}"#).expect("json");
         assert_eq!(mix_image(&placeholder), None);
+        for id in ["dummy-placeholder", "DUMMY", "dummy/placeholder"] {
+            let value = serde_json::json!({"graphic": {"images": [{"id": id}]}});
+            assert_eq!(mix_image(&value), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn mix_image_prefers_the_signed_cover_over_the_placeholder_graphic() {
+        let value: Value = serde_json::from_str(
+            r#"{"id":"016415b1665217ceed218a8b0799db","title":"My Daily Discovery",
+                "graphic":{"type":"SQUARES_GRID","images":[{"id":"dummy-placeholder","type":"ARTIST"}]},
+                "images":{
+                  "SMALL":{"width":320,"height":320,"url":"https://images.tidal.com/0/SMALL/fixture?token=SYNTHETIC-S"},
+                  "MEDIUM":{"width":640,"height":640,"url":"https://images.tidal.com/0/MEDIUM/fixture?token=SYNTHETIC-M"},
+                  "LARGE":{"width":1500,"height":1500,"url":"https://images.tidal.com/0/LARGE/fixture?token=SYNTHETIC-L"}
+                },
+                "mixType":"DISCOVERY_MIX"}"#,
+        )
+        .expect("json");
+        let ticket = mix_image(&value).expect("ticket");
+        assert!(
+            talune_protocol::image_limits::is_ticket(&ticket),
+            "{ticket}"
+        );
+        assert_eq!(
+            crate::image_ticket::global().resolve(&ticket).as_deref(),
+            Some("https://images.tidal.com/0/MEDIUM/fixture?token=SYNTHETIC-M")
+        );
+    }
+
+    #[test]
+    fn mix_image_uses_a_real_graphic_id_only_without_a_signed_cover() {
+        let value = serde_json::json!({
+            "graphic": {"images": [{"id": "ee-ff"}]},
+            "images": {"MEDIUM": {"url": "https://images.tidal.com/0/a?token=SYNTHETIC"}}
+        });
+        let ticket = mix_image(&value).expect("ticket");
+        assert!(
+            talune_protocol::image_limits::is_ticket(&ticket),
+            "{ticket}"
+        );
     }
 
     fn mix_page(header_count: Option<u64>, total: Option<u64>, tracks: usize) -> Value {

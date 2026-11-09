@@ -10,6 +10,7 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 ### Fixed
 
 - `talune-player`: `set_quality_preference` responde depois de aplicar. Antes era fire-and-forget e o snapshot lido logo após `with_library` às vezes mostrava `LOSSLESS` em vez da preferência gravada (teste `quality_requested_preference_persistence_and_play` instável).
+- `talune-api`: capa de mix, rádio e daily não aparecia. O id `dummy-placeholder` de `graphic.images` escapava do filtro, virava o molde `dummy/placeholder` (403 no CDN) e ganhava da URL assinada. Agora placeholder com primeiro segmento `dummy` é ignorado e `graphic.images[].id` fica por último, depois do ticket.
 
 ### Added
 
