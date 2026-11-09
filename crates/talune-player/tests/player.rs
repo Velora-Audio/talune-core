@@ -1964,6 +1964,50 @@ fn queue_set_replaces_and_clears_source() {
 }
 
 #[test]
+fn queue_view_reflects_changes_after_state_and_position_events() {
+    let mut harness = harness(
+        vec![
+            (1, tone(1, RATE as usize * 30, RATE), 0),
+            (2, tone(2, RATE as usize * 30, RATE), 0),
+        ],
+        false,
+    );
+    harness.player.play(request(vec![1, 2], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(event, PlayerEvent::Position(_))
+    });
+    let queue = harness.player.queue();
+    assert_eq!(queue.tracks, vec![1, 2]);
+    assert_eq!(queue.index, 0);
+    assert_eq!(harness.player.snapshot().index, 0);
+
+    harness.player.append(vec![2]);
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::QueueChanged(changed) if changed.length == 3),
+    );
+    let queue = harness.player.queue();
+    assert_eq!(queue.tracks, vec![1, 2, 2]);
+    assert_eq!(queue.index, 0);
+    assert_eq!(harness.player.snapshot().index, 0);
+
+    harness.player.next();
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::QueueChanged(changed) if changed.index == 1),
+    );
+    assert_eq!(harness.player.queue().index, 1);
+    assert_eq!(harness.player.snapshot().index, 1);
+}
+
+#[test]
 fn forced_volume_locks_shared_output_at_full_scale() {
     let harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
     harness.player.set_volume(0.5, true);
