@@ -2,8 +2,10 @@
 
 Data: 2026-11-01. Branch: `feat/library-query`. Repositório: `talune-core`.
 
-> **Status: planejado, não implementado.** Esta spec só desenha o contrato.
-> Nenhum código muda por causa dela. Sem token, segredo ou URL assinada.
+> **Status: fases 1 e 2 implementadas no core em 2026-11-09.** Payload `v: 1`
+> com posição, repeat, origem e original; `Dispatcher` persiste e
+> `Player::restore` sobe pausado. A UI ainda depende de pedir `status` no boot.
+> Detalhes em [histórico de faixas](2026-11-09-historico-faixas.md).
 
 ## 1. Problema e impacto
 
