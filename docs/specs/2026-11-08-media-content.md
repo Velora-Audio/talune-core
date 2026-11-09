@@ -246,10 +246,13 @@ Desenho (wire 1.18, decisão do dono em 2026-11-08):
    explícita das capas aplica o orçamento de §7.
 7. **Orçamento e limpeza das capas.** `cover.cache_budget_mb` (escada fechada
    `256`/`1024`/`10240`/`30720` MiB, padrão `1024`) mora na tabela `settings`.
-   O orçamento é dividido no core em 1/3 para imagem e 2/3 para clipe.
-   `cache.stats`, `cache.prune` e `cache.clear` com `scope: "covers"` operam os
-   dois diretórios juntos; `cache.prune` aplica o orçamento escolhido e
-   `cache.stats` devolve `max_bytes` efetivo. `scope: "audio"` mantém a
+   O orçamento é dividido no core em 1/3 para imagem e 2/3 para clipe. O mesmo
+   teto vale na gravação: cada `store` poda com a fração do serviço, e o teto é
+   reaplicado na inicialização e a cada `settings.set` de
+   `cover.cache_budget_mb`. `cache.stats`, `cache.prune` e `cache.clear` com
+   `scope: "covers"` operam os dois diretórios juntos; `cache.prune` aplica o
+   orçamento escolhido e `cache.stats` devolve `max_bytes` efetivo.
+   `scope: "audio"` mantém a
    resposta anterior do core (`unsupported_method`). Capability `cache_covers`
    só é anunciada com capas, clipes e settings.
 8. **Mini player e tela cheia.** Fora de escopo do core: o core entrega o id e
