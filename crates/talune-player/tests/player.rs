@@ -2558,3 +2558,61 @@ fn repeat_off_stops_at_end() {
     collect_until(&mut harness.events, Duration::from_secs(2), stopped);
     assert_eq!(harness.player.snapshot().status, playback_states::STOPPED);
 }
+
+#[test]
+fn restore_reports_a_paused_track_without_opening_output() {
+    let harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    let source = talune_protocol::payloads::QueueSource {
+        kind: "album".to_string(),
+        title: "Álbum".to_string(),
+        item_type: Some("album".to_string()),
+        item_id: Some("10".to_string()),
+    };
+    harness
+        .player
+        .restore(vec![1, 2], 1, Some(source), 41_200, 200_000, Repeat::All);
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.status, playback_states::PAUSED);
+    assert_eq!(snapshot.track_id, Some(2));
+    assert_eq!(snapshot.index, 1);
+    assert_eq!(snapshot.position_ms, 41_200);
+    assert_eq!(snapshot.duration_ms, 200_000);
+    assert_eq!(snapshot.repeat, "All");
+    assert_eq!(snapshot.source.unwrap().item_id.as_deref(), Some("10"));
+    assert!(harness.state.lock().unwrap().opens.is_empty());
+    let queue = harness.player.queue();
+    assert_eq!(queue.tracks, vec![1, 2]);
+    assert_eq!(queue.index, 1);
+}
+
+#[test]
+fn resume_after_restore_starts_at_the_saved_position() {
+    let harness = harness(vec![(1, tone(1, 8_000, RATE), 0)], false);
+    harness
+        .player
+        .restore(vec![1], 0, None, 400, 1_000, Repeat::Off);
+    harness.player.resume();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if harness.player.snapshot().position_ms >= 400 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let snapshot = harness.player.snapshot();
+    assert_eq!(snapshot.status, playback_states::PLAYING);
+    assert_eq!(snapshot.track_id, Some(1));
+    assert!(snapshot.position_ms >= 400, "{snapshot:?}");
+    assert!(snapshot.position_ms < 1_000, "{snapshot:?}");
+    harness.player.stop();
+}
+
+#[test]
+fn seek_before_play_moves_the_restored_position() {
+    let harness = harness(Vec::new(), false);
+    harness
+        .player
+        .restore(vec![1], 0, None, 0, 1_000, Repeat::Off);
+    harness.player.seek(0.5);
+    assert_eq!(harness.player.snapshot().position_ms, 500);
+}

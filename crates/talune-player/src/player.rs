@@ -133,6 +133,15 @@ enum Command {
         source: Option<QueueSource>,
         reply: Option<mpsc::Sender<()>>,
     },
+    Restore {
+        tracks: Vec<i64>,
+        index: usize,
+        source: Option<QueueSource>,
+        position_ms: u64,
+        duration_ms: u64,
+        repeat: Repeat,
+        reply: Option<mpsc::Sender<()>>,
+    },
     SetRepeat {
         repeat: Repeat,
         reply: Option<mpsc::Sender<()>>,
@@ -284,6 +293,28 @@ impl Player {
             tracks,
             index,
             source,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
+    }
+
+    pub fn restore(
+        &self,
+        tracks: Vec<i64>,
+        index: usize,
+        source: Option<QueueSource>,
+        position_ms: u64,
+        duration_ms: u64,
+        repeat: Repeat,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Restore {
+            tracks,
+            index,
+            source,
+            position_ms,
+            duration_ms,
+            repeat,
             reply: Some(tx),
         });
         let _ = rx.recv();
@@ -748,6 +779,21 @@ impl Engine {
                 reply,
             } => {
                 self.set_queue(tracks, index, source);
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Restore {
+                tracks,
+                index,
+                source,
+                position_ms,
+                duration_ms,
+                repeat,
+                reply,
+            } => {
+                self.restore(tracks, index, source, position_ms, duration_ms, repeat);
                 self.publish();
                 if let Some(reply) = reply {
                     let _ = reply.send(());
@@ -1634,7 +1680,15 @@ impl Engine {
             return;
         }
         self.set_status(Status::Playing);
-        if self.loading_current || self.segments.is_empty() {
+        if self.loading_current {
+            return;
+        }
+        if self.segments.is_empty() {
+            if !self.queue.is_empty() {
+                let index = self.index.min(self.queue.len().saturating_sub(1));
+                let seconds = self.position().position_ms as f64 / 1000.0;
+                self.start_track(index, seconds);
+            }
             return;
         }
         if let Some(output) = self.output.as_mut() {
@@ -1749,6 +1803,14 @@ impl Engine {
 
     fn seek(&mut self, seconds: f64) {
         let Some(front) = self.segments.front() else {
+            if let Some(retained) = self.retained.as_mut() {
+                let limit = if retained.duration_ms > 0 {
+                    retained.duration_ms as f64
+                } else {
+                    f64::MAX
+                };
+                retained.position_ms = (seconds.max(0.0) * 1000.0).min(limit) as u64;
+            }
             return;
         };
         let sample_rate = front.format.sample_rate;
@@ -1785,6 +1847,34 @@ impl Engine {
         } else {
             self.paused_frame = Some(frame);
         }
+    }
+
+    fn restore(
+        &mut self,
+        tracks: Vec<i64>,
+        index: usize,
+        source: Option<QueueSource>,
+        position_ms: u64,
+        duration_ms: u64,
+        repeat: Repeat,
+    ) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.clear_playback();
+        self.queue = tracks;
+        self.index = index.min(self.queue.len().saturating_sub(1));
+        self.source = source;
+        self.repeat = repeat;
+        self.autoplay = false;
+        self.error = None;
+        self.retained = Some(Position {
+            position_ms,
+            duration_ms,
+        });
+        self.mark_queue_dirty();
+        self.set_status(Status::Paused);
+        self.emit_queue();
     }
 
     fn set_queue(&mut self, tracks: Vec<i64>, index: usize, source: Option<QueueSource>) {
