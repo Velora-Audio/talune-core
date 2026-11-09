@@ -144,7 +144,10 @@ enum Command {
         quality: String,
         reply: Option<mpsc::Sender<StatusSnapshot>>,
     },
-    SetQualityPreference(String),
+    SetQualityPreference {
+        quality: String,
+        reply: Option<mpsc::Sender<StatusSnapshot>>,
+    },
     SetMute {
         muted: bool,
         reply: Option<mpsc::Sender<StatusSnapshot>>,
@@ -316,8 +319,13 @@ impl Player {
         rx.recv().unwrap_or_else(|_| self.snapshot())
     }
 
-    pub fn set_quality_preference(&self, quality: impl Into<String>) {
-        self.send(Command::SetQualityPreference(quality.into()));
+    pub fn set_quality_preference(&self, quality: impl Into<String>) -> StatusSnapshot {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetQualityPreference {
+            quality: quality.into(),
+            reply: Some(tx),
+        });
+        rx.recv().unwrap_or_else(|_| self.snapshot())
     }
 
     pub fn set_mute(&self, muted: bool) -> StatusSnapshot {
@@ -766,9 +774,12 @@ impl Engine {
                     let _ = reply.send(self.current_snapshot());
                 }
             }
-            Command::SetQualityPreference(quality) => {
+            Command::SetQualityPreference { quality, reply } => {
                 self.quality_requested = quality;
                 self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(self.current_snapshot());
+                }
             }
             Command::SetMute { muted, reply } => {
                 self.muted = muted;
