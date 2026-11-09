@@ -463,39 +463,30 @@ impl ImageService {
         if params.size.is_some_and(|size| !image_limits::is_size(size)) {
             return Err(ImageError::InvalidRequest("size inválido"));
         }
-        let size = params.size();
         let image_id = params.image_id.as_str();
-        let is_ticket = image_limits::is_ticket(image_id);
-        let (url, key) = if is_ticket {
-            let url = self
-                .tickets
-                .resolve(image_id)
-                .ok_or(ImageError::TicketExpired)?;
-            let key = format!("url:{url}");
-            (url, key)
-        } else if image_limits::is_template_id(image_id) {
-            (
-                TEMPLATE_URL
-                    .replace("{id}", image_id)
-                    .replace("{size}", &size.to_string()),
-                format!("id:{image_id}:{size}"),
+        let ticket_url = if image_limits::is_ticket(image_id) {
+            Some(
+                self.tickets
+                    .resolve(image_id)
+                    .ok_or(ImageError::TicketExpired)?,
             )
+        } else if image_limits::is_template_id(image_id) {
+            None
         } else {
             return Err(ImageError::InvalidRequest("image_id inválido"));
+        };
+        let key = match &ticket_url {
+            Some(url) => format!("url:{url}"),
+            None => format!("id:{image_id}:max"),
         };
         let name = digest_hex(&key);
         if let Some((mime, bytes)) = self.cache.read(&name) {
             return Ok(encode(mime, &bytes));
         }
-        let fetched = self.fetcher.fetch(&url).await.map_err(|error| {
-            if is_ticket && error == ImageError::Rejected {
-                ImageError::TicketExpired
-            } else if error == ImageError::Rejected {
-                ImageError::NotFound
-            } else {
-                error
-            }
-        })?;
+        let fetched = match &ticket_url {
+            Some(url) => self.fetch_ticket(url).await?,
+            None => self.fetch_template(image_id).await?,
+        };
         let mime = normalize_mime(&fetched.content_type);
         if extension_for(&mime).is_none() {
             return Err(ImageError::Invalid("tipo de imagem não suportado"));
@@ -505,6 +496,32 @@ impl ImageService {
         }
         self.cache.store(&name, &mime, &fetched.bytes);
         Ok(encode(&mime, &fetched.bytes))
+    }
+
+    async fn fetch_ticket(&self, url: &str) -> Result<FetchedImage, ImageError> {
+        self.fetcher.fetch(url).await.map_err(|error| match error {
+            ImageError::Rejected => ImageError::TicketExpired,
+            error => error,
+        })
+    }
+
+    async fn fetch_template(&self, image_id: &str) -> Result<FetchedImage, ImageError> {
+        for size in image_limits::SIZES
+            .iter()
+            .rev()
+            .copied()
+            .filter(|size| *size <= image_limits::MAX_SIZE)
+        {
+            let url = TEMPLATE_URL
+                .replace("{id}", image_id)
+                .replace("{size}", &size.to_string());
+            match self.fetcher.fetch(&url).await {
+                Ok(fetched) => return Ok(fetched),
+                Err(ImageError::Rejected | ImageError::NotFound) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(ImageError::NotFound)
     }
 }
 
@@ -585,15 +602,57 @@ mod tests {
         }
     }
 
+    struct Ladder {
+        calls: AtomicUsize,
+        urls: Mutex<Vec<String>>,
+        available: Vec<u32>,
+    }
+
+    impl Ladder {
+        fn serving(available: &[u32]) -> Arc<Self> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+                urls: Mutex::new(Vec::new()),
+                available: available.to_vec(),
+            })
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl ImageFetcher for Ladder {
+        fn fetch<'a>(&'a self, url: &'a str) -> FetchFuture<'a> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.urls.lock().unwrap().push(url.to_owned());
+            let size = url
+                .rsplit('/')
+                .next()
+                .and_then(|file| file.split('x').next())
+                .and_then(|value| value.parse::<u32>().ok());
+            let served = size.is_some_and(|size| self.available.contains(&size));
+            Box::pin(async move {
+                if served {
+                    Ok(FetchedImage {
+                        content_type: "image/jpeg".to_owned(),
+                        bytes: PIXEL.to_vec(),
+                    })
+                } else {
+                    Err(ImageError::Rejected)
+                }
+            })
+        }
+    }
+
     fn registry() -> Arc<TicketRegistry> {
         Arc::new(TicketRegistry::new(Duration::from_secs(600), 16))
     }
 
-    fn service(
-        scratch: &Scratch,
-        fetcher: Arc<Scripted>,
-        tickets: Arc<TicketRegistry>,
-    ) -> ImageService {
+    fn service<F>(scratch: &Scratch, fetcher: Arc<F>, tickets: Arc<TicketRegistry>) -> ImageService
+    where
+        F: ImageFetcher + 'static,
+    {
         ImageService::with_parts(fetcher, tickets, scratch.cache(DEFAULT_CACHE_BUDGET_BYTES))
     }
 
@@ -646,6 +705,47 @@ mod tests {
             fetcher.urls.lock().unwrap().as_slice(),
             ["https://resources.tidal.com/images/aa/bb/cc/1280x1280.jpg"]
         );
+    }
+
+    #[tokio::test]
+    async fn template_id_falls_back_to_the_largest_size_the_origin_serves() {
+        let scratch = Scratch::new();
+        let fetcher = Ladder::serving(&[750]);
+        let service = service(&scratch, fetcher.clone(), registry());
+        let result = service.get(&params("aa/bb", None)).await.unwrap();
+        assert_eq!(result.mime, "image/jpeg");
+        assert_eq!(STANDARD.decode(result.data_base64).unwrap(), PIXEL);
+        assert_eq!(
+            fetcher.urls.lock().unwrap().as_slice(),
+            [
+                "https://resources.tidal.com/images/aa/bb/1280x1280.jpg",
+                "https://resources.tidal.com/images/aa/bb/1080x1080.jpg",
+                "https://resources.tidal.com/images/aa/bb/750x750.jpg",
+            ]
+        );
+        let cached = service.get(&params("aa/bb", Some(320))).await.unwrap();
+        assert_eq!(cached.mime, "image/jpeg");
+        assert_eq!(fetcher.calls(), 3);
+    }
+
+    #[tokio::test]
+    async fn template_id_rejected_at_every_size_is_not_found() {
+        let scratch = Scratch::new();
+        let fetcher = Ladder::serving(&[]);
+        let service = service(&scratch, fetcher.clone(), registry());
+        let error = service.get(&params("aa/bb", None)).await.unwrap_err();
+        assert_eq!(error, ImageError::NotFound);
+        assert_eq!(fetcher.calls(), image_limits::SIZES.len());
+    }
+
+    #[tokio::test]
+    async fn template_id_network_failure_does_not_descend() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::failing(ImageError::Upstream("falha de rede na imagem"));
+        let service = service(&scratch, fetcher.clone(), registry());
+        let error = service.get(&params("aa/bb", None)).await.unwrap_err();
+        assert_eq!(error, ImageError::Upstream("falha de rede na imagem"));
+        assert_eq!(fetcher.calls(), 1);
     }
 
     #[tokio::test]
