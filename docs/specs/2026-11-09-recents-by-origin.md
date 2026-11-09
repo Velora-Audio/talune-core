@@ -1,8 +1,8 @@
 # Recentes por origem (recents-by-origin)
 
-Data: 2026-11-09. Branch: `docs/specs-fase-10`. Repo: `talune-core`.
-Contrato atual: wire 1.18. Base: `docs/specs/library.md`. Skill:
-`spec-driven-development`.
+Data: 2026-11-09, rev. sidebar em 2026-11-09. Branch: `docs/recentes-sidebar`.
+Repo: `talune-core`. Contrato: wire 1.19 (`library.recents`, aprovado).
+Base: `docs/specs/library.md`. Skill: `spec-driven-development`.
 
 ## 1. Problema
 
@@ -13,6 +13,11 @@ Estilo Spotify: "Recentes" agrupado por dia; cada linha = origem
 leitor, `record_play` não tem chamador no core (o root registra), e
 `track.started` não carrega origem (`talune-protocol/src/lib.rs:1476-1509`
 sem campo de origem; origem vive no snapshot `status` e na fila).
+
+A sidebar do cliente precisa de uma lista plana ordenada pela última vez que
+tocou, com miniatura, título, subtítulo (tipo e dono) e contagem de
+reproduções por origem. O core decide ordem e contagem (R1/R2); o cliente só
+exibe.
 
 ## 2. Endpoints TIDAL (v1/v2) com evidência
 
@@ -29,9 +34,9 @@ os cinco alvos mora no core). Evidência de apoio:
   este método é histórico local, não reporting: sem rede, sem JWT, sem
   `ec.tidal.com`.
 
-## 3. Mudança de contrato proposta (MINOR, wire 1.19, sem bump nesta spec)
+## 3. Contrato usado (wire 1.19, sem bump nesta spec)
 
-Novo método `library.recents { day_limit?, entry_limit? }` (limites 1–100,
+Método `library.recents { day_limit?, entry_limit? }` (limites 1–100,
 padrão 7 dias / 50 entradas) com resultado:
 
 ```json
@@ -45,7 +50,7 @@ padrão 7 dias / 50 entradas) com resultado:
   `mix`, `radio`, `video`; desconhecido preservado.
 - `owner`: dono da origem (criador da playlist) quando conhecido; `null`
   nos demais. Sem lookup de perfil nesta fatia (ver §7).
-- `plays` = execuções com ≥30 s ou `completed`; `tracks` = ids distintos
+- `plays` = execuções elegíveis (§9); `tracks` = ids distintos
   ("N músicas ouvidas" = `tracks.length`).
 
 ## 4. Regra no core
@@ -54,18 +59,13 @@ padrão 7 dias / 50 entradas) com resultado:
   `last_played_at` decrescente (R1: ordenação no core, nunca no cliente).
 - Chave de origem = `(kind, item_id)` quando há `item_id`; senão
   `(kind, title)`. `QueueSource` ausente → `kind: "unknown"`, título vazio,
-  nunca descartado.
-- Elegibilidade de play: `completed == true` OU duração ouvida ≥30 s (o
-  `track.ended { seconds, completed }` decide; `track.started` sem `ended`
-  conta se a próxima faixa começou >30 s depois — mesma tolerância do
-  reporting, aplicada localmente).
-- Persistência: migração v4 aditiva em `play_history`
-  (`origin_kind`, `origin_title`, `origin_item_type`, `origin_item_id`,
-  `track_title`, `image_id`, `owner`, tudo NULL); linhas antigas continuam
-  válidas (campos NULL = origem desconhecida). `record_play` ganha origem e
-  snapshot da faixa; o root a chama em `track.started` com a `QueueSource`
-  vigente.
-- Poda mantém 5000 linhas (`lib.rs:602-604`); `library.reset` apaga junto.
+  nunca descartado no bruto.
+- Elegibilidade de play: ver §9.
+- Persistência: migração v4 aditiva (§11); linhas antigas continuam válidas.
+  `record_play` ganha origem e snapshot da faixa; o root a chama em
+  `track.started` com a `QueueSource` vigente.
+- Poda mantém 5000 linhas no bruto (`lib.rs:602-604`); agregado limitado a
+  100 origens (§11). `library.reset` apaga bruto e agregado juntos.
 
 ## 5. Fixtures e testes
 
@@ -94,3 +94,113 @@ padrão 7 dias / 50 entradas) com resultado:
   decisão de quem preenche `item_id` do mix/rádio).
 - Semente de ordenação estável entre reinícios (pendência análoga à do
   shuffle por escopo).
+
+## 8. Tabela agregada `recent_origins`
+
+O bruto (`play_history`) continua sendo o registro por execução. A sidebar
+lê um agregado por origem, atualizado por upsert a cada play elegível:
+
+```sql
+CREATE TABLE recent_origins (
+  origin_key     TEXT PRIMARY KEY,
+  kind           TEXT NOT NULL,
+  title          TEXT NOT NULL DEFAULT '',
+  subtitle       TEXT,
+  item_type      TEXT,
+  item_id        TEXT,
+  image_id       TEXT,
+  owner          TEXT,
+  play_count     INTEGER NOT NULL DEFAULT 0,
+  last_played_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_recent_origins_recency ON recent_origins (last_played_at DESC);
+```
+
+- `origin_key` = `kind || '\x1f' || item_id` quando há `item_id`; senão
+  `kind || '\x1f' || title`.
+- `subtitle`: dono/artista da origem como veio no snapshot (o cliente monta
+  "Tipo • Dono" a partir de `kind` + `owner`/`subtitle`, nunca deriva).
+- `image_id`: identificador de capa do snapshot da faixa (mesma semântica de
+  `favorites.cover_path`: identificador, nunca URL nem caminho). Só preenche
+  ou atualiza quando o snapshot traz valor não vazio; valor vazio nunca
+  apaga o existente. Sem `image_id` a linha continua válida; o cliente
+  mostra o espaço de capa (R8).
+- Upsert: `play_count = play_count + 1`,
+  `last_played_at = max(anterior, played_at)`; `title`, `subtitle`,
+  `image_id` e `owner` só sobrescrevem quando o valor novo não é vazio.
+- Só origens elegíveis (§10) entram no agregado. O bruto guarda todas.
+
+## 9. Quando conta (limiar)
+
+Uma reprodução conta quando `completed == true` OU segundos ouvidos ≥ 30.
+
+Justificativa: mesma tolerância do reporting do TIDAL (~30 s), aplicada
+localmente sem rede. Pular faixa, trocar de origem em segundos ou ouvir
+preview não gera linha; faixa curta (<30 s) ouvida até o fim conta via
+`completed`. Fonte: `track.ended { seconds, completed }`; `track.started`
+sem `ended` conta se a próxima faixa começou >30 s depois.
+
+## 10. Quais origens viram linha
+
+Só entram no agregado — e portanto em `library.recents` — kinds com
+identidade estável e página de destino no cliente: `album`, `artist`,
+`playlist` (mix salvo viaja como `playlist` com `subtype = "mix"`, wire
+1.19 §9.3). Exige `item_id` não vazio.
+
+Excluídos do agregado (mas preservados no bruto):
+
+| Kind | Motivo |
+| --- | --- |
+| `search` | sem identidade estável nem página de destino (`item_id` ausente) |
+| `library` ("Músicas") | é a própria Coleção; a linha seria auto-referência sem destino distinto |
+| `section` | trilho efêmero da home, sem página própria |
+| `unknown` | sem `QueueSource`; sem título nem destino |
+| `mix`, `radio`, `video` | sem página de destino nesta fatia (ver §7) |
+
+Decisão sobre busca e "Músicas": não viram linha. Busca é intenção
+transitória — registrar cada termo ouvido criaria linhas sem destino e com
+título de termo de pesquisa, não de catálogo. "Músicas" é a biblioteca
+inteira — a linha apontaria para a própria Coleção. R1/R2: o filtro mora no
+core; o cliente não filtra nem decide.
+
+## 11. Limites, poda, privacidade, migração
+
+- Agregado limitado a 100 linhas; acima disso, poda pela menor
+  `last_played_at`. A sidebar pede `entry_limit: 6`; a página `/recents`
+  pede `entry_limit: 50`.
+- Bruto mantém a poda de 5000 linhas. `library.reset` apaga bruto e
+  agregado.
+- Privacidade: banco local por dispositivo, sem rede, sem sync, sem
+  exportação. Apagar o banco apaga o histórico (sem backup; mesmo regime do
+  `library.md` §6).
+- Migração v4, aditiva: cria `recent_origins` + índice e faz backfill
+  agregando o bruto elegível (`GROUP BY` chave de origem, `COUNT(*)`,
+  `MAX(played_at)`); só plays que passam o §9 entram na contagem do
+  backfill. Linhas antigas sem origem ficam fora do agregado, preservadas
+  no bruto.
+
+## 12. Evento e remoção (pendem de wire; ver "Pedido ao protocolo" na spec do cliente)
+
+- O core expõe gancho interno `recents_changed` (in-process) a cada upsert
+  ou poda do agregado; o dispatch o publica como `library.recentsChanged`
+  quando o protocolo o aprovar.
+- Remoção: `RecentStore::remove_origin(origin_key)` apaga a linha do
+  agregado sem tocar o bruto; o wire a expõe como `library.recentsRemove`
+  quando aprovado.
+
+## 13. Testes de aceitação
+
+- 29 s sem `completed` não conta; 30 s conta; faixa de 12 s com
+  `completed` conta.
+- Pular faixa (<30 s, sem `completed`) não cria nem incrementa linha.
+- Mesma origem em dois dias agrega numa linha com `play_count = 2` e
+  `last_played_at` do mais recente.
+- `search`, `library`, `section` e `unknown` ficam no bruto e fora de
+  `library.recents`.
+- Origem sem `item_id` nunca entra no agregado.
+- `image_id` vazio no snapshot novo não apaga `image_id` existente.
+- Acima de 100 origens, a mais antiga cai.
+- Migração v3→v4 preserva o bruto e preenche o agregado só com plays
+  elegíveis.
+- `library.reset` limpa bruto e agregado.
+- Ordem: `last_played_at` decrescente dentro do dia e entre dias.
