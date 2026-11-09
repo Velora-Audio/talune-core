@@ -1789,6 +1789,7 @@ impl Engine {
 
     fn set_queue(&mut self, tracks: Vec<i64>, index: usize, source: Option<QueueSource>) {
         self.source = source;
+        self.mark_queue_dirty();
         if tracks.is_empty() {
             self.queue.clear();
             self.index = 0;

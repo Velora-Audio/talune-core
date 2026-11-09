@@ -2005,6 +2005,11 @@ fn queue_view_reflects_changes_after_state_and_position_events() {
     );
     assert_eq!(harness.player.queue().index, 1);
     assert_eq!(harness.player.snapshot().index, 1);
+
+    harness.player.set_queue(Vec::new(), 0, None);
+    collect_until(&mut harness.events, Duration::from_secs(2), stopped);
+    assert!(harness.player.queue().tracks.is_empty());
+    assert_eq!(harness.player.snapshot().index, 0);
 }
 
 #[test]
