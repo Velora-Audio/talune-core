@@ -2695,6 +2695,15 @@ fn recents_count_completed_plays_and_publish_the_change_event() {
 
     let library = talune_library::Library::open(&path).unwrap();
     assert_eq!(library.stats().unwrap().history, 1);
+    let tracks = library.played_tracks(1).unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].track_id, 1);
+    assert_eq!(tracks[0].title.as_deref(), Some("Faixa"));
+    assert_eq!(tracks[0].artist.as_deref(), Some("Artista"));
+    assert_eq!(tracks[0].album.as_deref(), Some("Álbum"));
+    assert_eq!(tracks[0].image_id.as_deref(), Some("alb/1"));
+    assert_eq!(tracks[0].duration_ms, Some(200_000));
+    assert_eq!(tracks[0].seconds, 45.0);
     drop(library);
     let _ = std::fs::remove_file(path);
 }
@@ -2795,4 +2804,74 @@ fn library_query_filters_downloaded_in_the_local_database() {
     assert_eq!(downloaded["items"][0]["id"], "2");
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn boot_restores_the_persisted_queue_paused_with_position_and_source() {
+    let path = temp_library_path("boot-restore");
+    {
+        let library = talune_library::Library::open(&path).unwrap();
+        library
+            .save_queue(&talune_library::QueueState {
+                tracks: vec![7, 8],
+                index: 1,
+                position_ms: 41_200,
+                duration_ms: 200_000,
+                repeat: "All".to_string(),
+                source: Some(album_source()),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let harness = dispatcher_with_library(path.clone());
+
+    let status = harness.dispatch(methods::STATUS, &Value::Null).unwrap();
+    assert_eq!(status["status"], "Paused");
+    assert_eq!(status["track_id"], 8);
+    assert_eq!(status["index"], 1);
+    assert_eq!(status["position_ms"], 41_200);
+    assert_eq!(status["duration_ms"], 200_000);
+    assert_eq!(status["repeat"], "All");
+    assert_eq!(status["source"]["kind"], "album");
+    assert_eq!(status["source"]["item_type"], "album");
+    assert_eq!(status["source"]["item_id"], "10");
+    assert!(status["error"].is_null());
+
+    let queue = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+    assert_eq!(queue["tracks"], json!([7, 8]));
+    assert_eq!(queue["index"], 1);
+    assert_eq!(queue["source"]["item_id"], "10");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn queue_set_is_persisted_and_restored_by_a_new_dispatcher() {
+    let path = temp_library_path("queue-restore");
+    {
+        let harness = dispatcher_with_library(path.clone());
+        harness
+            .dispatch(
+                methods::QUEUE_SET,
+                &json!({"tracks": [3, 4], "index": 1, "source": album_source()}),
+            )
+            .unwrap();
+    }
+    {
+        let library = talune_library::Library::open(&path).unwrap();
+        let state = library.load_queue().unwrap().expect("fila persistida");
+        assert_eq!(state.tracks, vec![3, 4]);
+        assert_eq!(state.index, 1);
+        assert_eq!(
+            state.source.as_ref().unwrap().item_id.as_deref(),
+            Some("10")
+        );
+    }
+
+    let reloaded = dispatcher_with_library(path.clone());
+    let snapshot = reloaded.player.snapshot();
+    assert_eq!(snapshot.status, "Paused");
+    assert_eq!(snapshot.track_id, Some(4));
+    assert_eq!(snapshot.index, 1);
+    assert_eq!(snapshot.source.unwrap().kind, "album");
+    let _ = std::fs::remove_file(path);
 }

@@ -70,6 +70,8 @@ o código vence: corrija o documento antes de continuar.
 | Contrato de mensagens | `talune-protocol` | wire 1.19 (crate 0.17.0); core consome 0.17.0 |
 | Escrita de biblioteca (`library.save`, `library.remove`, capability `library.write`) | `talune-api/src/v1.rs`, `talune-library`, `talune-engine-dispatch/src/library.rs` | feito no core; API primeiro, espelho SQLite depois; playlist/mix na coleção v2; `CatalogItem.saved` sai do espelho local ([spec](specs/2026-11-09-artist-enrichment.md)) |
 | Recentes por origem (`library.recents`, `library.recentsRemove`, evento `library.recentsChanged`) | `talune-library` (schema 6), `talune-engine-dispatch` | feito no core; `Dispatcher::observe_player_event` conta fim de faixa ou 30 s, poda em 100 e exclui origens sem destino ([spec](specs/2026-11-09-recents-by-origin.md)) |
+| Faixas no histórico (schema 7) | `talune-library`, `talune-engine-dispatch` | armazenamento feito no core; `play_history` guarda título, artista, álbum, capa, duração, segundos e origem; leitura depende de wire 1.20 (`library.recentTracks`) ([spec](specs/2026-11-09-historico-faixas.md)) |
+| Fila persistida e boot pausado | `talune-library` (payload v1), `talune-player`, `talune-engine-dispatch` | feito no core; `Dispatcher` salva a fila, restaura no boot com faixa, posição, repeat e origem em `Paused`, sem abrir áudio ([spec](specs/2026-11-01-queue-persistence.md)) |
 | Filtro `downloaded` de `library.query` | `talune-library`, `talune-engine-dispatch/src/library.rs` | feito no SQLite local; playlist devolve vazio (sem tabela de faixas) ([spec](specs/library.md) §7) |
 
 ## 3. Não implementado

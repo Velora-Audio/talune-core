@@ -6,7 +6,7 @@ use std::time::Instant;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use talune_api::{FavoriteError, V1Client};
-use talune_library::{Library, PlayOrigin, QueryError, QueryPage, SavedState};
+use talune_library::{Library, PlayOrigin, PlayedTrack, QueryError, QueryPage, SavedState};
 use talune_player::PlayerEvent;
 use talune_protocol::events;
 use talune_protocol::payloads::{
@@ -176,7 +176,9 @@ struct StartedPlay {
     started_at: Instant,
     title: Option<String>,
     artist: Option<String>,
+    album: Option<String>,
     image_id: Option<String>,
+    duration_ms: Option<u64>,
     source: Option<QueueSource>,
 }
 
@@ -217,7 +219,9 @@ impl PlayTracker {
             started_at: Instant::now(),
             title: started.title.clone(),
             artist: started.artist.clone(),
+            album: started.album.clone(),
             image_id: started.image_id.clone(),
+            duration_ms: started.duration_ms,
             source: source.cloned(),
         });
         changed
@@ -274,8 +278,15 @@ fn record(
     let origin = origin
         .as_ref()
         .map(|origin| with_title(origin, started.and_then(|play| play.title.clone())));
+    let track = started.map(|play| PlayedTrack {
+        title: play.title.clone(),
+        artist: play.artist.clone(),
+        album: play.album.clone(),
+        image_id: play.image_id.clone(),
+        duration_ms: play.duration_ms,
+    });
     library
-        .record_play_with(
+        .record_play_with_metadata(
             track_id,
             completed,
             seconds,
@@ -283,6 +294,7 @@ fn record(
                 .map(|source| source.kind.as_str())
                 .unwrap_or("unknown"),
             origin.as_ref(),
+            track.as_ref(),
         )
         .unwrap_or(false)
 }

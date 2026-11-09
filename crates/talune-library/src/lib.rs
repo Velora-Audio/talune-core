@@ -5,13 +5,15 @@ pub use search::{SearchFilter, SearchRequest, SearchSort};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Local, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::Path;
 use talune_api::{V1Client, V2Client};
-use talune_protocol::payloads::{CatalogItem, Quality, RecentsDay, RecentsEntry};
-use talune_protocol::{cover_settings, item_types, library_kinds, library_limits, library_sorts};
+use talune_protocol::payloads::{CatalogItem, Quality, QueueSource, RecentsDay, RecentsEntry};
+use talune_protocol::{
+    cover_settings, item_types, library_kinds, library_limits, library_sorts, repeat_modes,
+};
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -46,11 +48,20 @@ CREATE TABLE IF NOT EXISTS downloads (
 );
 
 CREATE TABLE IF NOT EXISTS play_history (
-  id        INTEGER PRIMARY KEY AUTOINCREMENT,
-  track_id  TEXT NOT NULL,
-  played_at INTEGER NOT NULL,
-  completed INTEGER NOT NULL DEFAULT 0,
-  source    TEXT
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  track_id        TEXT NOT NULL,
+  played_at       INTEGER NOT NULL,
+  completed       INTEGER NOT NULL DEFAULT 0,
+  source          TEXT,
+  seconds         REAL NOT NULL DEFAULT 0,
+  title           TEXT,
+  artist          TEXT,
+  album           TEXT,
+  image_id        TEXT,
+  duration_ms     INTEGER,
+  origin_title    TEXT,
+  origin_item_type TEXT,
+  origin_item_id  TEXT
 );
 
 CREATE TABLE IF NOT EXISTS queue_state (
@@ -105,7 +116,8 @@ CREATE INDEX IF NOT EXISTS idx_recent_origins_recency ON recent_origins (last_pl
 
 const HISTORY_LIMIT: i64 = 5000;
 const RECENT_ORIGINS_LIMIT: i64 = 100;
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
+const QUEUE_STATE_VERSION: u32 = 1;
 const SCROBBLE_BACKOFF_BASE_MS: i64 = 60_000;
 const SCROBBLE_BACKOFF_MAX_MS: i64 = 3_600_000;
 pub const PLAY_SECONDS_THRESHOLD: f64 = 30.0;
@@ -292,18 +304,104 @@ pub struct PendingScrobble {
     pub attempts: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueueState {
+    #[serde(default)]
+    pub v: u32,
+    #[serde(default)]
     pub tracks: Vec<i64>,
+    #[serde(default, deserialize_with = "clamped_usize")]
     pub index: usize,
+    #[serde(default, deserialize_with = "clamped_u64")]
+    pub position_ms: u64,
+    #[serde(default, deserialize_with = "clamped_u64")]
+    pub duration_ms: u64,
     #[serde(default)]
     pub seed: Option<u32>,
     #[serde(default)]
     pub shuffle: bool,
     #[serde(default)]
+    pub repeat: String,
+    #[serde(default)]
     pub scope: String,
     #[serde(default)]
     pub quality: String,
+    #[serde(default)]
+    pub source: Option<QueueSource>,
+    #[serde(default)]
+    pub original: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayedTrack {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub image_id: Option<String>,
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayedTrackRecord {
+    pub track_id: i64,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub image_id: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub played_at: u64,
+    pub completed: bool,
+    pub seconds: f64,
+    pub source: Option<String>,
+    pub origin_title: Option<String>,
+    pub origin_item_type: Option<String>,
+    pub origin_item_id: Option<String>,
+}
+
+fn clamped_u64<'de, D>(deserializer: D) -> std::result::Result<u64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = i64::deserialize(deserializer).unwrap_or(0);
+    Ok(value.max(0) as u64)
+}
+
+fn clamped_usize<'de, D>(deserializer: D) -> std::result::Result<usize, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = i64::deserialize(deserializer).unwrap_or(0);
+    Ok(value.max(0) as usize)
+}
+
+impl QueueState {
+    fn normalize(&mut self) {
+        self.v = QUEUE_STATE_VERSION;
+        if self.tracks.is_empty() {
+            self.index = 0;
+            self.position_ms = 0;
+            self.duration_ms = 0;
+        } else {
+            self.index = self.index.min(self.tracks.len() - 1);
+        }
+        if self.duration_ms > 0 && self.position_ms > self.duration_ms {
+            self.position_ms = 0;
+        }
+        if !matches!(
+            self.repeat.as_str(),
+            repeat_modes::OFF | repeat_modes::ALL | repeat_modes::ONE
+        ) {
+            self.repeat = repeat_modes::OFF.to_string();
+        }
+        if self.shuffle {
+            if self.original.is_empty() {
+                self.original.clone_from(&self.tracks);
+            }
+        } else {
+            self.seed = None;
+            self.original.clear();
+        }
+    }
 }
 
 pub struct Library {
@@ -339,7 +437,20 @@ impl Library {
             ("description", "TEXT"),
             ("item_count", "INTEGER"),
         ] {
-            self.ensure_column(name, definition)?;
+            self.ensure_column("favorites", name, definition)?;
+        }
+        for (name, definition) in [
+            ("seconds", "REAL NOT NULL DEFAULT 0"),
+            ("title", "TEXT"),
+            ("artist", "TEXT"),
+            ("album", "TEXT"),
+            ("image_id", "TEXT"),
+            ("duration_ms", "INTEGER"),
+            ("origin_title", "TEXT"),
+            ("origin_item_type", "TEXT"),
+            ("origin_item_id", "TEXT"),
+        ] {
+            self.ensure_column("play_history", name, definition)?;
         }
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_fav_album ON favorites (album_id);
@@ -351,8 +462,8 @@ impl Library {
         Ok(())
     }
 
-    fn ensure_column(&self, name: &str, definition: &str) -> rusqlite::Result<()> {
-        let mut statement = self.conn.prepare("PRAGMA table_info(favorites)")?;
+    fn ensure_column(&self, table: &str, name: &str, definition: &str) -> rusqlite::Result<()> {
+        let mut statement = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             if row.get::<_, String>(1)? == name {
@@ -360,7 +471,7 @@ impl Library {
             }
         }
         self.conn.execute_batch(&format!(
-            "ALTER TABLE favorites ADD COLUMN {name} {definition};"
+            "ALTER TABLE {table} ADD COLUMN {name} {definition};"
         ))
     }
 
@@ -728,15 +839,40 @@ impl Library {
         source: &str,
         origin: Option<&PlayOrigin>,
     ) -> Result<bool> {
+        self.record_play_with_metadata(track_id, completed, seconds, source, origin, None)
+    }
+
+    pub fn record_play_with_metadata(
+        &self,
+        track_id: i64,
+        completed: bool,
+        seconds: f64,
+        source: &str,
+        origin: Option<&PlayOrigin>,
+        track: Option<&PlayedTrack>,
+    ) -> Result<bool> {
         let played_at = now_ms();
         self.conn.execute(
-            "INSERT INTO play_history (track_id, played_at, completed, source)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO play_history
+               (track_id, played_at, completed, source, seconds, title, artist, album,
+                image_id, duration_ms, origin_title, origin_item_type, origin_item_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 track_id.to_string(),
                 played_at,
                 i64::from(completed),
-                source
+                source,
+                seconds,
+                track.and_then(|track| track.title.as_deref()),
+                track.and_then(|track| track.artist.as_deref()),
+                track.and_then(|track| track.album.as_deref()),
+                track.and_then(|track| track.image_id.as_deref()),
+                track
+                    .and_then(|track| track.duration_ms)
+                    .map(|value| value as i64),
+                origin.map(|origin| origin.title.as_str()),
+                origin.and_then(|origin| origin.item_type.as_deref()),
+                origin.and_then(|origin| origin.item_id.as_deref()),
             ],
         )?;
         self.conn.execute(
@@ -788,6 +924,40 @@ impl Library {
             params![RECENT_ORIGINS_LIMIT],
         )?;
         Ok(())
+    }
+
+    pub fn played_tracks(&self, limit: u32) -> Result<Vec<PlayedTrackRecord>> {
+        let mut statement = self.conn.prepare(
+            "SELECT track_id, title, artist, album, image_id, duration_ms, played_at,
+                    completed, seconds, source, origin_title, origin_item_type, origin_item_id
+             FROM play_history
+             ORDER BY played_at DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![i64::from(limit)], |row| {
+            Ok(PlayedTrackRecord {
+                track_id: row.get::<_, String>(0)?.parse().unwrap_or_default(),
+                title: row.get(1)?,
+                artist: row.get(2)?,
+                album: row.get(3)?,
+                image_id: row.get(4)?,
+                duration_ms: row
+                    .get::<_, Option<i64>>(5)?
+                    .map(|value| value.max(0) as u64),
+                played_at: row.get::<_, i64>(6)?.max(0) as u64,
+                completed: row.get::<_, i64>(7)? != 0,
+                seconds: row.get(8)?,
+                source: row.get(9)?,
+                origin_title: row.get(10)?,
+                origin_item_type: row.get(11)?,
+                origin_item_id: row.get(12)?,
+            })
+        })?;
+        let mut tracks = Vec::new();
+        for row in rows {
+            tracks.push(row?);
+        }
+        Ok(tracks)
     }
 
     pub fn recents(&self, day_limit: u32, entry_limit: u32) -> Result<Vec<RecentsDay>> {
@@ -887,7 +1057,9 @@ impl Library {
     }
 
     pub fn save_queue(&self, state: &QueueState) -> Result<()> {
-        let payload = serde_json::to_string(state)?;
+        let mut state = state.clone();
+        state.normalize();
+        let payload = serde_json::to_string(&state)?;
         self.conn.execute(
             "INSERT INTO queue_state (id, payload, updated_at) VALUES (1, ?1, ?2)
              ON CONFLICT(id) DO UPDATE SET payload = excluded.payload,
@@ -904,10 +1076,23 @@ impl Library {
                 row.get::<_, String>(0)
             })
             .optional()?;
-        match payload {
-            Some(payload) => Ok(Some(serde_json::from_str(&payload)?)),
-            None => Ok(None),
+        let Some(payload) = payload else {
+            return Ok(None);
+        };
+        let version = serde_json::from_str::<Value>(&payload)
+            .ok()
+            .and_then(|value| value.get("v").and_then(Value::as_u64))
+            .unwrap_or(0);
+        if version > u64::from(QUEUE_STATE_VERSION) {
+            self.clear_queue()?;
+            return Ok(None);
         }
+        let Ok(mut state) = serde_json::from_str::<QueueState>(&payload) else {
+            self.clear_queue()?;
+            return Ok(None);
+        };
+        state.normalize();
+        Ok(Some(state))
     }
 
     pub fn clear_queue(&self) -> Result<()> {
@@ -1476,18 +1661,146 @@ mod tests {
         let state = super::QueueState {
             tracks: vec![1, 2, 3],
             index: 1,
+            position_ms: 41_200,
+            duration_ms: 200_000,
             seed: Some(7),
             shuffle: true,
+            repeat: "All".into(),
             scope: "test".into(),
             quality: "LOSSLESS".into(),
+            source: Some(talune_protocol::payloads::QueueSource {
+                kind: "playlist".into(),
+                title: "Mix".into(),
+                item_type: Some("playlist".into()),
+                item_id: Some("p-1".into()),
+            }),
+            original: vec![1, 2, 3],
+            ..Default::default()
         };
         library.save_queue(&state).unwrap();
         let loaded = library.load_queue().unwrap().unwrap();
+        assert_eq!(loaded.v, super::QUEUE_STATE_VERSION);
         assert_eq!(loaded.tracks, vec![1, 2, 3]);
         assert_eq!(loaded.index, 1);
+        assert_eq!(loaded.position_ms, 41_200);
+        assert_eq!(loaded.duration_ms, 200_000);
         assert_eq!(loaded.seed, Some(7));
+        assert_eq!(loaded.repeat, "All");
+        assert_eq!(
+            loaded.source.as_ref().unwrap().item_id.as_deref(),
+            Some("p-1")
+        );
+        assert_eq!(loaded.original, vec![1, 2, 3]);
         library.clear_queue().unwrap();
         assert!(library.load_queue().unwrap().is_none());
+    }
+
+    #[test]
+    fn queue_load_accepts_the_legacy_payload() {
+        let library = memory();
+        library
+            .conn
+            .execute(
+                "INSERT INTO queue_state (id, payload, updated_at) VALUES (1, ?1, 1)",
+                params![
+                    r#"{"tracks":[4,5],"index":1,"seed":null,"shuffle":false,"scope":"","quality":"LOW"}"#
+                ],
+            )
+            .unwrap();
+        let loaded = library.load_queue().unwrap().unwrap();
+        assert_eq!(loaded.v, super::QUEUE_STATE_VERSION);
+        assert_eq!(loaded.tracks, vec![4, 5]);
+        assert_eq!(loaded.index, 1);
+        assert_eq!(loaded.position_ms, 0);
+        assert_eq!(loaded.repeat, "Off");
+    }
+
+    #[test]
+    fn queue_load_clamps_invalid_values_and_clears_unknown_payloads() {
+        let library = memory();
+        library
+            .conn
+            .execute(
+                "INSERT INTO queue_state (id, payload, updated_at) VALUES (1, ?1, 1)",
+                params![
+                    r#"{"v":1,"tracks":[4,5],"index":9,"position_ms":-3,"duration_ms":1000,"repeat":"?"}"#
+                ],
+            )
+            .unwrap();
+        let loaded = library.load_queue().unwrap().unwrap();
+        assert_eq!(loaded.index, 1);
+        assert_eq!(loaded.position_ms, 0);
+        assert_eq!(loaded.repeat, "Off");
+
+        library
+            .conn
+            .execute(
+                "UPDATE queue_state SET payload = ?1 WHERE id = 1",
+                params![r#"{"v":99,"tracks":[1]}"#],
+            )
+            .unwrap();
+        assert!(library.load_queue().unwrap().is_none());
+        assert!(library.load_queue().unwrap().is_none());
+
+        library
+            .conn
+            .execute(
+                "INSERT INTO queue_state (id, payload, updated_at) VALUES (1, 'not json', 1)",
+                [],
+            )
+            .unwrap();
+        assert!(library.load_queue().unwrap().is_none());
+    }
+
+    #[test]
+    fn queue_load_resets_a_position_beyond_the_duration() {
+        let library = memory();
+        library
+            .conn
+            .execute(
+                "INSERT INTO queue_state (id, payload, updated_at) VALUES (1, ?1, 1)",
+                params![r#"{"v":1,"tracks":[1],"index":0,"position_ms":5000,"duration_ms":4000}"#],
+            )
+            .unwrap();
+        assert_eq!(library.load_queue().unwrap().unwrap().position_ms, 0);
+    }
+
+    #[test]
+    fn play_history_keeps_track_metadata() {
+        let library = memory();
+        let track = super::PlayedTrack {
+            title: Some("Faixa".into()),
+            artist: Some("Artista".into()),
+            album: Some("Álbum".into()),
+            image_id: Some("alb/1".into()),
+            duration_ms: Some(200_000),
+        };
+        let origin = super::PlayOrigin {
+            kind: "album".into(),
+            title: "Álbum".into(),
+            subtitle: None,
+            item_type: Some("album".into()),
+            item_id: Some("10".into()),
+            image_id: Some("alb/1".into()),
+            owner: None,
+        };
+        assert!(library
+            .record_play_with_metadata(1, true, 45.0, "album", Some(&origin), Some(&track))
+            .unwrap());
+        let rows = library.played_tracks(10).unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.track_id, 1);
+        assert_eq!(row.seconds, 45.0);
+        assert_eq!(row.title.as_deref(), Some("Faixa"));
+        assert_eq!(row.artist.as_deref(), Some("Artista"));
+        assert_eq!(row.album.as_deref(), Some("Álbum"));
+        assert_eq!(row.image_id.as_deref(), Some("alb/1"));
+        assert_eq!(row.duration_ms, Some(200_000));
+        assert!(row.completed);
+        assert_eq!(row.source.as_deref(), Some("album"));
+        assert_eq!(row.origin_item_type.as_deref(), Some("album"));
+        assert_eq!(row.origin_item_id.as_deref(), Some("10"));
     }
 
     #[test]
@@ -1829,7 +2142,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_v3_to_v6_creates_settings_and_scrobbles_tables() {
+    fn migration_v3_to_current_creates_settings_and_scrobbles_tables() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "PRAGMA user_version = 3;
@@ -1864,7 +2177,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         library.set_setting("test.key", "test.val").unwrap();
         assert_eq!(
             library.get_setting("test.key").unwrap().as_deref(),
@@ -2147,7 +2460,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_v4_to_v6_keeps_history_and_creates_recent_origins() {
+    fn migration_v4_to_current_keeps_history_and_creates_recent_origins() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "PRAGMA user_version = 4;
@@ -2167,7 +2480,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert_eq!(library.stats().unwrap().history, 1);
         assert!(library.recents(7, 50).unwrap().is_empty());
         library.mark_saved("video", "9", true).unwrap();
@@ -2199,8 +2512,46 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert_eq!(library.scrobbles_waiting().unwrap(), 1);
         assert!(library.recents(7, 50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn migration_v6_to_v7_adds_track_metadata_to_history() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 6;
+             CREATE TABLE favorites (entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT, album_id TEXT, artist_id TEXT, created_ms INTEGER NOT NULL, audio_quality TEXT, label TEXT, cover_path TEXT, release_date TEXT, duration_ms INTEGER, explicit INTEGER, description TEXT, item_count INTEGER, synced_at INTEGER NOT NULL, PRIMARY KEY (entity_type, entity_id));
+             CREATE TABLE downloads (track_id TEXT PRIMARY KEY, path TEXT NOT NULL, quality TEXT, size_bytes INTEGER NOT NULL, downloaded_at INTEGER NOT NULL);
+             CREATE TABLE play_history (id INTEGER PRIMARY KEY AUTOINCREMENT, track_id TEXT NOT NULL, played_at INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0, source TEXT);
+             CREATE TABLE queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE scrobbles (id INTEGER PRIMARY KEY AUTOINCREMENT, artist TEXT NOT NULL, title TEXT NOT NULL, album TEXT, duration_ms INTEGER NOT NULL, played_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0, next_attempt_ms INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE recent_origins (origin_key TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', subtitle TEXT, item_type TEXT, item_id TEXT, image_id TEXT, owner TEXT, play_count INTEGER NOT NULL DEFAULT 0, last_played_at INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO play_history (track_id, played_at, completed, source)
+               VALUES ('1', 1000, 1, 'album');
+             INSERT INTO recent_origins (origin_key, kind, title, item_id, play_count, last_played_at)
+               VALUES ('album' || char(31) || '10', 'album', 'Álbum', '10', 3, 1000);",
+        )
+        .unwrap();
+        let library = Library { conn };
+        library.migrate().unwrap();
+        let version: i64 = library
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 7);
+        assert_eq!(library.stats().unwrap().history, 1);
+        let (seconds, title): (f64, Option<String>) = library
+            .conn
+            .query_row("SELECT seconds, title FROM play_history", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(seconds, 0.0);
+        assert_eq!(title, None);
+        assert_eq!(library.recents(7, 50).unwrap()[0].entries[0].play_count, 3);
     }
 }

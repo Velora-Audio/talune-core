@@ -543,6 +543,7 @@ async fn main() -> Result<()> {
                 shuffle: true,
                 scope: format!("shuffle:{scope}"),
                 quality: quality.clone(),
+                ..Default::default()
             })?;
             daemon_play(&order, &quality, device, false, 0.0, seconds).await?;
         }
@@ -723,6 +724,7 @@ async fn main() -> Result<()> {
                 shuffle: false,
                 scope: "mix".to_string(),
                 quality: quality.clone(),
+                ..Default::default()
             })?;
             daemon_play(&tracks, &quality, device, false, 0.0, seconds).await?;
         }
@@ -758,6 +760,7 @@ async fn main() -> Result<()> {
                 shuffle: false,
                 scope: "radio".to_string(),
                 quality: quality.clone(),
+                ..Default::default()
             })?;
             daemon_play(&tracks, &quality, device, false, 0.0, seconds).await?;
         }
@@ -852,6 +855,7 @@ async fn main() -> Result<()> {
                 shuffle: false,
                 scope: "play".to_string(),
                 quality: quality.clone(),
+                ..Default::default()
             })?;
             daemon_play(&[id], &quality, device, exclusive, start, seconds).await?;
         }
@@ -929,6 +933,7 @@ async fn main() -> Result<()> {
                 shuffle,
                 scope: "queue".to_string(),
                 quality: quality.clone(),
+                ..Default::default()
             })?;
             daemon_play(&tracks, &quality, device, false, start, seconds).await?;
         }
