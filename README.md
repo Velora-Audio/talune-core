@@ -76,8 +76,8 @@ cargo build --release -p talune-cli
 | `talune-design` | tokens, tipografia e assets |
 | `talune-client` | cliente Svelte 5 + Tauri 2: shell, UI e composition root |
 
-`talune-windows`, `talune-apple` e `talune-android` estão arquivados e servem de
-referência de comportamento.
+As antigas plataformas nativas foram aposentadas e não fazem parte do
+workspace.
 
 A raiz `Velora Audio/` é um repo meta; só versiona configuração e skills.
 `workspace/bootstrap.ps1` clona os irmãos nos

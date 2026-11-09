@@ -17,8 +17,8 @@ Velora Audio/               repo meta: config e skills
   talune-client/            shell Tauri, UI Svelte e composition root
 ```
 
-`talune-windows`, `talune-apple` e `talune-android` estão arquivados e servem
-de referência de comportamento.
+As antigas plataformas nativas foram aposentadas e não fazem parte do
+workspace.
 
 ## 2. Fronteira do core
 
