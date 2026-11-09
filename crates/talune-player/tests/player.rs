@@ -1,3 +1,16 @@
+#[test]
+fn resume_on_stopped_starts_current_track_when_queue_exists() {
+    let mut harness = harness(vec![(1, tone(1, 400, RATE), 0)], false);
+    harness.player.set_queue(vec![1], 0, None);
+    assert_eq!(harness.player.snapshot().status, "Stopped");
+    harness.player.resume();
+    let events = collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(event, PlayerEvent::TrackStarted(_))
+    });
+    assert!(!events.is_empty(), "deve emitir TrackStarted");
+    collect_until(&mut harness.events, Duration::from_secs(2), stopped);
+}
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -768,7 +781,8 @@ fn harness_resolver(resolver: Arc<dyn Resolver>, busy: bool) -> Harness {
 fn request(tracks: Vec<i64>, exclusive: bool) -> PlayRequest {
     PlayRequest {
         tracks,
-        quality: "LOSSLESS".to_string(),
+        index: 0,
+        quality: Some("LOSSLESS".to_string()),
         device: None,
         autoplay: false,
         exclusive,
@@ -1797,14 +1811,14 @@ fn play_reports_source_and_quality_in_snapshot_and_events() {
 }
 
 #[test]
-fn served_quality_from_source_drives_tier_and_keeps_label() {
+fn served_quality_from_source_drives_tier_and_codec_label() {
     let resolver = Arc::new(ServedResolver {
         decoded: tone(1, 800, 44_100),
         served: Some("HIGH".to_string()),
     });
     let mut harness = harness_resolver(resolver, false);
     harness.player.play(PlayRequest {
-        quality: "HI_RES_LOSSLESS".to_string(),
+        quality: Some("HI_RES_LOSSLESS".to_string()),
         ..request(vec![1], false)
     });
     let events = collect_until(
@@ -1816,11 +1830,11 @@ fn served_quality_from_source_drives_tier_and_keeps_label() {
         panic!("track.started ausente");
     };
     assert_eq!(started.quality_tier.as_deref(), Some("lossy"));
-    assert_eq!(started.quality_label.as_deref(), Some("16-BIT 44.1KHZ"));
+    assert_eq!(started.quality_label.as_deref(), Some("AAC 320 kbps"));
 
     let snapshot = harness.player.snapshot();
     assert_eq!(snapshot.quality_tier.as_deref(), Some("lossy"));
-    assert_eq!(snapshot.quality_label.as_deref(), Some("16-BIT 44.1KHZ"));
+    assert_eq!(snapshot.quality_label.as_deref(), Some("AAC 320 kbps"));
 }
 
 #[test]
@@ -1831,7 +1845,7 @@ fn missing_served_quality_keeps_request_and_format_tier() {
     });
     let mut harness = harness_resolver(resolver, false);
     harness.player.play(PlayRequest {
-        quality: "HI_RES_LOSSLESS".to_string(),
+        quality: Some("HI_RES_LOSSLESS".to_string()),
         ..request(vec![1], false)
     });
     let events = collect_until(
@@ -2358,4 +2372,134 @@ fn track_started_omits_url_image_id_and_keeps_optional_meta() {
     assert_eq!(started.album.as_deref(), Some("Álbum"));
     assert_eq!(started.image_id, None);
     assert_eq!(started.duration_ms, Some(1_000));
+}
+
+#[test]
+fn mute_toggles_and_preserves_volume() {
+    let mut harness = harness(vec![(1, tone(1, 44_100 * 2, 44_100), 0)], false);
+    harness.player.play(request(vec![1], false));
+    harness.player.set_volume(0.7, false);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!((harness.player.snapshot().volume - 0.7).abs() < f32::EPSILON);
+    assert_eq!(harness.player.snapshot().muted, Some(false));
+
+    let snap = harness.player.set_mute(true);
+    assert_eq!(snap.muted, Some(true));
+    assert!((snap.volume - 0.7).abs() < f32::EPSILON);
+    assert_eq!(harness.player.snapshot().muted, Some(true));
+    assert!((harness.player.snapshot().volume - 0.7).abs() < f32::EPSILON);
+
+    let event = collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::State(state) if state.muted == Some(true)),
+    );
+    assert!(!event.is_empty());
+
+    let snap2 = harness.player.set_volume(0.5, false);
+    assert_eq!(snap2.muted, Some(true));
+    assert!((snap2.volume - 0.5).abs() < f32::EPSILON);
+    assert_eq!(harness.player.snapshot().muted, Some(true));
+
+    let snap3 = harness.player.set_mute(false);
+    assert_eq!(snap3.muted, Some(false));
+    assert!((snap3.volume - 0.5).abs() < f32::EPSILON);
+    assert_eq!(harness.player.snapshot().muted, Some(false));
+}
+
+#[test]
+fn mute_in_exclusive_mode_silences_without_error() {
+    let harness = harness(vec![(1, tone(1, 44_100 * 2, 44_100), 0)], false);
+    harness.player.set_exclusive(true);
+    harness.player.play(request(vec![1], true));
+    std::thread::sleep(Duration::from_millis(50));
+    let snap = harness.player.snapshot();
+    assert_eq!(snap.volume_locked, Some(true));
+    assert_eq!(snap.volume_lock_reason.as_deref(), Some("exclusive"));
+
+    let snap_mute = harness.player.set_mute(true);
+    assert_eq!(snap_mute.muted, Some(true));
+    assert_eq!(snap_mute.volume_locked, Some(true));
+
+    let snap_unmute = harness.player.set_mute(false);
+    assert_eq!(snap_unmute.muted, Some(false));
+}
+
+#[test]
+fn volume_set_immediately_reflects_in_snapshot() {
+    let harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    let snap = harness.player.set_volume(0.42, false);
+    assert!((snap.volume - 0.42).abs() < f32::EPSILON);
+    let current = harness.player.snapshot();
+    assert!((current.volume - 0.42).abs() < f32::EPSILON);
+}
+
+#[test]
+fn repeat_all_loops_to_start_at_end_of_queue() {
+    let mut harness = harness(
+        vec![(1, tone(1, 10, RATE), 0), (2, tone(2, 10, RATE), 0)],
+        false,
+    );
+    harness.player.set_repeat(Repeat::All);
+    harness.player.play(request(vec![1, 2], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 2),
+    );
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.stop();
+}
+
+#[test]
+fn repeat_all_with_shuffle_loops_in_shuffled_order() {
+    let mut harness = harness(
+        vec![(1, tone(1, 400, RATE), 0), (2, tone(2, 400, RATE), 0)],
+        false,
+    );
+    harness.player.set_repeat(Repeat::All);
+    harness.player.play(request(vec![1, 2], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.set_shuffle(42);
+    std::thread::sleep(Duration::from_millis(50));
+    let tracks = harness.player.queue().tracks;
+    assert_eq!(tracks.len(), 2);
+    let second_track = tracks[1];
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == second_track),
+    );
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.stop();
+}
+
+#[test]
+fn repeat_off_stops_at_end() {
+    let mut harness = harness(vec![(1, tone(1, 400, RATE), 0)], false);
+    harness.player.play(request(vec![1], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), |event| {
+        matches!(event, PlayerEvent::TrackStarted(_))
+    });
+    harness.player.set_repeat(Repeat::Off);
+    let _ = drain_events(&mut harness.events, Duration::from_millis(20));
+    collect_until(&mut harness.events, Duration::from_secs(2), stopped);
+    assert_eq!(harness.player.snapshot().status, playback_states::STOPPED);
 }

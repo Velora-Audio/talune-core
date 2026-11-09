@@ -40,7 +40,27 @@ fn scale(value: u64, numerator: u32, denominator: u32) -> u64 {
 pub fn trim_from_path(path: &Path) -> Option<Trim> {
     let mut file = File::open(path).ok()?;
     let moov = read_moov(&mut file)?;
-    trim_from_moov(&moov)
+    let mut trim = trim_from_moov(&moov).or_else(|| {
+        let trak = sound_track(&moov)?;
+        let timescale = mdhd_timescale(trak)?;
+        Some(Trim {
+            timescale,
+            priming: 0,
+            length: fragment_length(&moov, timescale, 0),
+        })
+    })?;
+    if trim.length.is_none() {
+        let default_sample_duration = trex_default_duration(&moov).unwrap_or(0);
+        if let Some(fragments) = read_fragments_duration(&mut file, default_sample_duration) {
+            if fragments > trim.priming {
+                trim.length = Some(fragments - trim.priming);
+            }
+        }
+    }
+    if trim.priming == 0 && trim.length.is_none() {
+        return None;
+    }
+    Some(trim)
 }
 
 pub fn trim_from_init(init: &[u8]) -> Option<Trim> {
@@ -237,6 +257,126 @@ fn itunes_trim(moov: &[u8], media: u32) -> Option<Trim> {
         priming,
         length: (frames > 0).then_some(frames),
     })
+}
+
+fn trex_default_duration(moov: &[u8]) -> Option<u64> {
+    let trex = child(child(moov, b"mvex")?, b"trex")?;
+    let duration = u32::from_be_bytes(trex.get(12..16)?.try_into().ok()?);
+    (duration > 0).then_some(u64::from(duration))
+}
+
+fn read_fragments_duration(reader: &mut (impl Read + Seek), trex_default: u64) -> Option<u64> {
+    let mut total = 0u64;
+    loop {
+        let mut header = [0u8; 8];
+        if reader.read_exact(&mut header).is_err() {
+            break;
+        }
+        let kind = &header[4..8];
+        let size = u64::from(u32::from_be_bytes(header[..4].try_into().ok()?));
+        if size < 8 && size != 1 {
+            break;
+        }
+        let body_len = if size == 1 {
+            let mut large = [0u8; 8];
+            if reader.read_exact(&mut large).is_err() {
+                break;
+            }
+            match u64::from_be_bytes(large).checked_sub(16) {
+                Some(len) => len,
+                None => break,
+            }
+        } else {
+            size - 8
+        };
+        if kind == b"moof" && body_len <= MAX_MOOV_BYTES {
+            let mut body = vec![0u8; body_len as usize];
+            if reader.read_exact(&mut body).is_err() {
+                break;
+            }
+            total = total.saturating_add(moof_duration(&body, trex_default));
+        } else if reader.seek(SeekFrom::Current(body_len as i64)).is_err() {
+            break;
+        }
+    }
+    (total > 0).then_some(total)
+}
+
+fn moof_duration(moof: &[u8], trex_default: u64) -> u64 {
+    let mut total = 0u64;
+    for (kind, traf) in children(moof) {
+        if &kind != b"traf" {
+            continue;
+        }
+        let default_duration = child(traf, b"tfhd")
+            .and_then(tfhd_default_duration)
+            .unwrap_or(trex_default);
+        for (sub_kind, trun) in children(traf) {
+            if &sub_kind == b"trun" {
+                total = total.saturating_add(trun_duration(trun, default_duration));
+            }
+        }
+    }
+    total
+}
+
+fn tfhd_default_duration(tfhd: &[u8]) -> Option<u64> {
+    if tfhd.len() < 8 {
+        return None;
+    }
+    let flags = u32::from_be_bytes([0, tfhd[1], tfhd[2], tfhd[3]]);
+    let mut at = 8usize;
+    if flags & 0x01 != 0 {
+        at += 8;
+    }
+    if flags & 0x02 != 0 {
+        at += 4;
+    }
+    if flags & 0x08 != 0 {
+        let duration = u32::from_be_bytes(tfhd.get(at..at + 4)?.try_into().ok()?);
+        return Some(u64::from(duration));
+    }
+    None
+}
+
+fn trun_duration(trun: &[u8], default_duration: u64) -> u64 {
+    if trun.len() < 8 {
+        return 0;
+    }
+    let flags = u32::from_be_bytes([0, trun[1], trun[2], trun[3]]);
+    let Some(count_bytes) = trun.get(4..8).and_then(|s| s.try_into().ok()) else {
+        return 0;
+    };
+    let sample_count = u32::from_be_bytes(count_bytes) as usize;
+    let mut at = 8usize;
+    if flags & 0x01 != 0 {
+        at += 4;
+    }
+    if flags & 0x04 != 0 {
+        at += 4;
+    }
+    if flags & 0x100 == 0 {
+        return (sample_count as u64).saturating_mul(default_duration);
+    }
+    let mut stride = 4usize;
+    if flags & 0x200 != 0 {
+        stride += 4;
+    }
+    if flags & 0x400 != 0 {
+        stride += 4;
+    }
+    if flags & 0x800 != 0 {
+        stride += 4;
+    }
+    let mut total = 0u64;
+    for index in 0..sample_count {
+        let offset = at + index * stride;
+        let Some(dur_bytes) = trun.get(offset..offset + 4).and_then(|s| s.try_into().ok()) else {
+            break;
+        };
+        total = total.saturating_add(u64::from(u32::from_be_bytes(dur_bytes)));
+    }
+    total
 }
 
 #[cfg(test)]

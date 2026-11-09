@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use talune_api::{parse_quality, Catalog, LoginManager, V1Client};
+use talune_api::{parse_quality, Catalog, ImageService, LoginManager, V1Client, VideoService};
 use talune_player::{OutputError, PlayRequest, Player, Repeat};
 use talune_protocol::{
     capabilities, error_codes, methods,
@@ -16,9 +16,12 @@ pub use talune_protocol::ProtocolError;
 
 mod auth;
 mod catalog;
+mod images;
 mod library;
 mod queue;
 mod search;
+mod settings;
+mod videos;
 use catalog::CatalogApi;
 use queue::QueueState;
 
@@ -35,6 +38,9 @@ pub struct Dispatcher {
     api_user: Option<String>,
     library_path: Option<PathBuf>,
     login: Option<LoginManager>,
+    images: Option<ImageService>,
+    videos: Option<VideoService>,
+    settings_path: Option<PathBuf>,
     country: String,
 }
 
@@ -48,8 +54,37 @@ impl Dispatcher {
             api_user: None,
             library_path: None,
             login: None,
+            images: None,
+            videos: None,
+            settings_path: None,
             country: "BR".to_string(),
         }
+    }
+
+    pub fn with_images(self, cache_dir: PathBuf) -> Self {
+        let videos = VideoService::new(cache_dir.join(talune_api::videos::VIDEO_CACHE_DIR));
+        self.with_image_service(ImageService::new(cache_dir))
+            .with_video_service(videos)
+    }
+
+    pub fn with_image_service(mut self, service: ImageService) -> Self {
+        self.images = Some(service);
+        self
+    }
+
+    pub fn with_video_service(mut self, service: VideoService) -> Self {
+        self.videos = Some(service);
+        self
+    }
+
+    pub fn with_settings(mut self, path: PathBuf) -> Self {
+        if let Ok(lib) = talune_library::Library::open(&path) {
+            if let Ok(quality) = lib.load_requested_quality() {
+                self.player.set_quality_preference(quality.to_string());
+            }
+        }
+        self.settings_path = Some(path);
+        self
     }
 
     pub fn with_catalog(mut self, catalog: Catalog) -> Self {
@@ -64,6 +99,14 @@ impl Dispatcher {
     }
 
     pub fn with_library(mut self, path: PathBuf) -> Self {
+        if let Ok(lib) = talune_library::Library::open(&path) {
+            if let Ok(quality) = lib.load_requested_quality() {
+                self.player.set_quality_preference(quality.to_string());
+            }
+        }
+        if self.settings_path.is_none() {
+            self.settings_path = Some(path.clone());
+        }
         self.library_path = Some(path);
         self
     }
@@ -96,6 +139,15 @@ impl Dispatcher {
             names.push(capabilities::AUTH.to_owned());
             names.push(capabilities::AUTH_DEVICE.to_owned());
             names.push(capabilities::AUTH_EXTERNAL.to_owned());
+        }
+        if self.images.is_some() {
+            names.push(capabilities::IMAGES.to_owned());
+        }
+        if self.videos.is_some() {
+            names.push(capabilities::VIDEOS.to_owned());
+        }
+        if self.settings_path.is_some() {
+            names.push(capabilities::SETTINGS.to_owned());
         }
         names
     }
@@ -143,6 +195,13 @@ impl Dispatcher {
                     .set_volume(parsed.volume, parsed.force.unwrap_or(false));
                 Ok(json!({}))
             }
+            methods::MUTE_SET => {
+                let parsed: talune_protocol::payloads::MuteSetParams =
+                    serde_json::from_value(params.clone()).map_err(|_| invalid("muted ausente"))?;
+                let snapshot = self.player.set_mute(parsed.muted);
+                serde_json::to_value(snapshot)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "snapshot inválido"))
+            }
             methods::REPEAT_SET => {
                 let parsed: RepeatSetParams =
                     serde_json::from_value(params.clone()).map_err(|_| invalid("mode ausente"))?;
@@ -167,13 +226,31 @@ impl Dispatcher {
                 if parsed.tracks.is_empty() {
                     return Err(ProtocolError::new(error_codes::QUEUE_EMPTY, "tracks vazio"));
                 }
-                self.queue
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .reset(&parsed.tracks);
+                let (tracks, index) = if parsed.shuffle == Some(true) {
+                    let result = queue::play_shuffled(
+                        &mut self.queue.lock().unwrap_or_else(|error| error.into_inner()),
+                        &parsed.tracks,
+                        rand::random::<u32>(),
+                    );
+                    (result.tracks, 0)
+                } else {
+                    let index = parsed.index.unwrap_or(0);
+                    if index >= parsed.tracks.len() {
+                        return Err(ProtocolError::new(
+                            error_codes::INVALID_REQUEST,
+                            "index fora da fila",
+                        ));
+                    }
+                    self.queue
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .reset(&parsed.tracks);
+                    (parsed.tracks, index)
+                };
                 self.player.play(PlayRequest {
-                    tracks: parsed.tracks,
-                    quality: parsed.quality.unwrap_or_else(|| "LOSSLESS".to_string()),
+                    tracks,
+                    index,
+                    quality: parsed.quality,
                     device: parsed.device,
                     autoplay: parsed.autoplay.unwrap_or(false),
                     exclusive: parsed.exclusive.unwrap_or(false),
@@ -195,10 +272,14 @@ impl Dispatcher {
             }
             methods::QUEUE_SHUFFLE => {
                 let view = self.player.queue();
+                let status = self.player.snapshot();
+                let is_playing = status.track_id.is_some()
+                    && status.status != talune_protocol::playback_states::STOPPED;
                 let mut result = queue::shuffle(
                     &mut self.queue.lock().unwrap_or_else(|error| error.into_inner()),
                     &view.tracks,
                     view.index,
+                    is_playing,
                     params,
                 )?;
                 result.source = view.source.clone();
@@ -231,6 +312,15 @@ impl Dispatcher {
                 let quality =
                     parse_quality(&parsed.quality).ok_or_else(|| invalid("quality inválida"))?;
                 self.player.set_quality(quality.to_string());
+                if let Some(path) = self
+                    .library_path
+                    .as_deref()
+                    .or(self.settings_path.as_deref())
+                {
+                    if let Ok(lib) = talune_library::Library::open(path) {
+                        let _ = lib.save_requested_quality(&quality);
+                    }
+                }
                 Ok(json!({}))
             }
             methods::CATALOG_HOME
@@ -242,6 +332,22 @@ impl Dispatcher {
                 let page = catalog::dispatch(api, method, params).await?;
                 serde_json::to_value(page)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "catalog inválido"))
+            }
+            methods::IMAGE_GET => {
+                let service = self.images.as_ref().ok_or_else(|| unsupported(method))?;
+                images::dispatch(service, params).await
+            }
+            methods::VIDEO_GET => {
+                let service = self.videos.as_ref().ok_or_else(|| unsupported(method))?;
+                let quality = settings::cover_quality(self.settings_path.as_deref());
+                videos::dispatch(service, &quality, params).await
+            }
+            methods::SETTINGS_GET | methods::SETTINGS_SET => {
+                let path = self
+                    .settings_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                settings::dispatch(path, method, params)
             }
             methods::SEARCH => {
                 let client = self

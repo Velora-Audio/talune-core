@@ -6,7 +6,10 @@ pub fn tier(format: Option<&AudioFormat>, requested: &str) -> Option<&'static st
     if !has_format(format) {
         return None;
     }
-    if requested.trim().eq_ignore_ascii_case("LOW") {
+    if matches!(
+        Quality::parse(requested),
+        Some(Quality::Low | Quality::High)
+    ) {
         return Some(quality_tiers::LOSSY);
     }
     if is_hi_res(format) {
@@ -21,9 +24,15 @@ pub fn resolved_tier(
     format: Option<&AudioFormat>,
     requested: &str,
 ) -> Option<&'static str> {
-    served
+    let resolved = served
         .and_then(served_tier)
-        .or_else(|| tier(format, requested))
+        .or_else(|| tier(format, requested));
+    match (resolved, format) {
+        (Some(quality_tiers::HI_RES), Some(format)) if is_hi_res_192(format) => {
+            Some(quality_tiers::HI_RES_192)
+        }
+        _ => resolved,
+    }
 }
 
 pub fn served_tier(served: &str) -> Option<&'static str> {
@@ -32,6 +41,21 @@ pub fn served_tier(served: &str) -> Option<&'static str> {
         Quality::Lossless => Some(quality_tiers::LOSSLESS),
         Quality::HiResLossless => Some(quality_tiers::HI_RES),
         Quality::Unknown(_) => None,
+    }
+}
+
+pub fn resolved_label(
+    served: Option<&str>,
+    format: &AudioFormat,
+    requested: &str,
+) -> Option<String> {
+    let quality = served
+        .and_then(Quality::parse)
+        .or_else(|| Quality::parse(requested));
+    match quality {
+        Some(Quality::Low) => Some("AAC 96 kbps".to_owned()),
+        Some(Quality::High) => Some("AAC 320 kbps".to_owned()),
+        _ => label(format),
     }
 }
 
@@ -57,6 +81,10 @@ fn effective_bits(format: &AudioFormat) -> Option<u16> {
 
 fn is_hi_res(format: &AudioFormat) -> bool {
     effective_bits(format).is_some_and(|bits| bits > 16) || format.sample_rate > 48_000
+}
+
+fn is_hi_res_192(format: &AudioFormat) -> bool {
+    effective_bits(format).is_some_and(|bits| bits >= 24) && format.sample_rate >= 176_400
 }
 
 fn sample_rate_label(sample_rate: u32) -> Option<String> {
@@ -89,6 +117,71 @@ mod tests {
             bits,
             valid_bits,
         }
+    }
+
+    #[test]
+    fn max_format_resolves_to_the_192_tier() {
+        let max = format(192_000, 24, 24);
+        assert_eq!(
+            tier(Some(&max), "HI_RES_LOSSLESS"),
+            Some(quality_tiers::HI_RES)
+        );
+        assert_eq!(
+            resolved_tier(Some("HI_RES_LOSSLESS"), Some(&max), "HI_RES_LOSSLESS"),
+            Some(quality_tiers::HI_RES_192)
+        );
+        let quad = format(176_400, 24, 24);
+        assert_eq!(
+            resolved_tier(Some("HI_RES_LOSSLESS"), Some(&quad), "HI_RES_LOSSLESS"),
+            Some(quality_tiers::HI_RES_192)
+        );
+        let mid = format(96_000, 24, 24);
+        assert_eq!(
+            resolved_tier(Some("HI_RES_LOSSLESS"), Some(&mid), "HI_RES_LOSSLESS"),
+            Some(quality_tiers::HI_RES)
+        );
+        let cd = format(44_100, 16, 16);
+        assert_eq!(
+            resolved_tier(Some("LOSSLESS"), Some(&cd), "LOSSLESS"),
+            Some(quality_tiers::LOSSLESS)
+        );
+    }
+
+    #[test]
+    fn high_requested_without_served_code_is_lossy() {
+        let aac = format(44_100, 16, 16);
+        assert_eq!(tier(Some(&aac), "HIGH"), Some(quality_tiers::LOSSY));
+    }
+
+    #[test]
+    fn lossy_tiers_are_labeled_with_codec_and_bitrate() {
+        let aac = format(44_100, 16, 16);
+        assert_eq!(
+            resolved_label(Some("HIGH"), &aac, "HIGH").as_deref(),
+            Some("AAC 320 kbps")
+        );
+        assert_eq!(
+            resolved_label(Some("LOW"), &aac, "HIGH").as_deref(),
+            Some("AAC 96 kbps")
+        );
+        assert_eq!(
+            resolved_label(None, &aac, "LOW").as_deref(),
+            Some("AAC 96 kbps")
+        );
+    }
+
+    #[test]
+    fn lossless_label_keeps_the_format_text() {
+        let cd = format(44_100, 16, 16);
+        assert_eq!(
+            resolved_label(Some("LOSSLESS"), &cd, "LOSSLESS").as_deref(),
+            Some("16-BIT 44.1KHZ")
+        );
+        let max = format(192_000, 24, 24);
+        assert_eq!(
+            resolved_label(None, &max, "HI_RES_LOSSLESS").as_deref(),
+            Some("24-BIT 192KHZ")
+        );
     }
 
     #[test]

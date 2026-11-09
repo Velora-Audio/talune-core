@@ -1,0 +1,811 @@
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use sha2::{Digest, Sha256};
+use talune_protocol::image_limits;
+use talune_protocol::payloads::{ImageGetParams, ImageGetResult};
+
+use crate::image_ticket::{self, TicketRegistry};
+
+pub const DEFAULT_CACHE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_RETRY_AFTER_SECS: u64 = 30;
+const TEMPLATE_URL: &str = "https://resources.tidal.com/images/{id}/{size}x{size}.jpg";
+
+pub(crate) type Formats = &'static [(&'static str, &'static str)];
+
+pub(crate) const IMAGE_FORMATS: Formats = &[
+    ("image/jpeg", "jpg"),
+    ("image/png", "png"),
+    ("image/webp", "webp"),
+    ("image/avif", "avif"),
+    ("image/gif", "gif"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageError {
+    InvalidRequest(&'static str),
+    TicketExpired,
+    NotFound,
+    Rejected,
+    RateLimited(Option<u64>),
+    Upstream(&'static str),
+    Invalid(&'static str),
+}
+
+impl ImageError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidRequest(_) => "invalid_request",
+            Self::TicketExpired | Self::NotFound => "not_found",
+            Self::RateLimited(_) => "rate_limited",
+            Self::Rejected | Self::Upstream(_) | Self::Invalid(_) => "internal",
+        }
+    }
+
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::RateLimited(_) | Self::Upstream(_))
+    }
+
+    pub fn retry_after_seconds(&self) -> Option<u64> {
+        match self {
+            Self::RateLimited(value) => *value,
+            _ => None,
+        }
+    }
+
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::InvalidRequest(text) | Self::Upstream(text) | Self::Invalid(text) => text,
+            Self::TicketExpired => "ticket de imagem expirado",
+            Self::NotFound => "imagem não encontrada",
+            Self::RateLimited(_) => "limite do serviço",
+            Self::Rejected => "origem recusou a imagem",
+        }
+    }
+}
+
+impl std::fmt::Display for ImageError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for ImageError {}
+
+pub struct FetchedImage {
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
+pub type FetchFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<FetchedImage, ImageError>> + Send + 'a>>;
+
+pub trait ImageFetcher: Send + Sync {
+    fn fetch<'a>(&'a self, url: &'a str) -> FetchFuture<'a>;
+}
+
+const USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+pub(crate) fn build_http_client(total_timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .user_agent(USER_AGENT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(total_timeout)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+pub(crate) struct DownloadPolicy {
+    pub formats: Formats,
+    pub max_bytes: usize,
+    pub unsupported_type: &'static str,
+    pub over_limit: &'static str,
+    pub network: &'static str,
+    pub unavailable: &'static str,
+}
+
+pub(crate) async fn download_bytes(
+    http: &reqwest::Client,
+    url: &str,
+    policy: &DownloadPolicy,
+) -> Result<FetchedImage, ImageError> {
+    let mut response = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| ImageError::Upstream(policy.network))?;
+    let status = response.status().as_u16();
+    match status {
+        200..=299 => {}
+        401 | 403 => return Err(ImageError::Rejected),
+        404 => return Err(ImageError::NotFound),
+        429 => {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .map(|value| value.min(MAX_RETRY_AFTER_SECS));
+            return Err(ImageError::RateLimited(retry_after));
+        }
+        _ => return Err(ImageError::Upstream(policy.unavailable)),
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(normalize_mime)
+        .unwrap_or_default();
+    if extension_in(policy.formats, &content_type).is_none() {
+        return Err(ImageError::Invalid(policy.unsupported_type));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > policy.max_bytes as u64)
+    {
+        return Err(ImageError::Invalid(policy.over_limit));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ImageError::Upstream(policy.network))?
+    {
+        if bytes.len() + chunk.len() > policy.max_bytes {
+            return Err(ImageError::Invalid(policy.over_limit));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(FetchedImage {
+        content_type,
+        bytes,
+    })
+}
+
+const IMAGE_POLICY: DownloadPolicy = DownloadPolicy {
+    formats: IMAGE_FORMATS,
+    max_bytes: image_limits::MAX_BYTES,
+    unsupported_type: "tipo de imagem não suportado",
+    over_limit: "imagem acima do limite",
+    network: "falha de rede na imagem",
+    unavailable: "origem de imagem indisponível",
+};
+
+pub struct HttpImageFetcher {
+    http: reqwest::Client,
+}
+
+impl HttpImageFetcher {
+    pub fn new() -> Self {
+        Self {
+            http: build_http_client(TOTAL_TIMEOUT),
+        }
+    }
+
+    async fn download(&self, url: &str) -> Result<FetchedImage, ImageError> {
+        if image_ticket::allowed_source_url(url).is_none() {
+            return Err(ImageError::Invalid("origem de imagem inválida"));
+        }
+        download_bytes(&self.http, url, &IMAGE_POLICY).await
+    }
+}
+
+impl Default for HttpImageFetcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ImageFetcher for HttpImageFetcher {
+    fn fetch<'a>(&'a self, url: &'a str) -> FetchFuture<'a> {
+        Box::pin(self.download(url))
+    }
+}
+
+pub(crate) fn normalize_mime(raw: &str) -> String {
+    raw.split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+pub(crate) fn extension_in(formats: Formats, mime: &str) -> Option<&'static str> {
+    formats
+        .iter()
+        .find(|(known, _)| *known == mime)
+        .map(|(_, extension)| *extension)
+}
+
+fn extension_for(mime: &str) -> Option<&'static str> {
+    extension_in(IMAGE_FORMATS, mime)
+}
+
+fn mime_in(formats: Formats, extension: &str) -> Option<&'static str> {
+    formats
+        .iter()
+        .find(|(_, known)| *known == extension)
+        .map(|(mime, _)| *mime)
+}
+
+pub(crate) fn digest_hex(key: &str) -> String {
+    Sha256::digest(key.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub struct ImageCache {
+    dir: PathBuf,
+    budget_bytes: u64,
+    formats: Formats,
+    max_entry_bytes: u64,
+    gate: Mutex<()>,
+}
+
+impl ImageCache {
+    pub fn new(dir: PathBuf, budget_bytes: u64) -> Self {
+        Self::with_formats(
+            dir,
+            budget_bytes,
+            IMAGE_FORMATS,
+            image_limits::MAX_BYTES as u64,
+        )
+    }
+
+    pub(crate) fn with_formats(
+        dir: PathBuf,
+        budget_bytes: u64,
+        formats: Formats,
+        max_entry_bytes: u64,
+    ) -> Self {
+        Self {
+            dir,
+            budget_bytes,
+            formats,
+            max_entry_bytes,
+            gate: Mutex::new(()),
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn read(&self, name: &str) -> Option<(&'static str, Vec<u8>)> {
+        let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+        for (mime, extension) in self.formats.iter().copied() {
+            let path = self.dir.join(format!("{name}.{extension}"));
+            let Ok(metadata) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if metadata.len() == 0 || metadata.len() > self.max_entry_bytes {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+                let _ = file.set_modified(SystemTime::now());
+            }
+            return Some((mime, bytes));
+        }
+        None
+    }
+
+    pub fn store(&self, name: &str, mime: &str, bytes: &[u8]) {
+        let Some(extension) = extension_in(self.formats, mime) else {
+            return;
+        };
+        let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+        if std::fs::create_dir_all(&self.dir).is_err() {
+            return;
+        }
+        let temporary = self.dir.join(format!("{name}.part"));
+        let target = self.dir.join(format!("{name}.{extension}"));
+        if std::fs::write(&temporary, bytes).is_err()
+            || std::fs::rename(&temporary, &target).is_err()
+        {
+            let _ = std::fs::remove_file(&temporary);
+            return;
+        }
+        self.prune(&target);
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.entries().iter().map(|entry| entry.1).sum()
+    }
+
+    fn entries(&self) -> Vec<(PathBuf, u64, SystemTime)> {
+        let Ok(read) = std::fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        read.filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                let extension = path.extension()?.to_str()?;
+                mime_in(self.formats, extension)?;
+                let metadata = entry.metadata().ok()?;
+                let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                Some((path, metadata.len(), modified))
+            })
+            .collect()
+    }
+
+    fn prune(&self, keep: &Path) {
+        let mut entries = self.entries();
+        let mut total: u64 = entries.iter().map(|entry| entry.1).sum();
+        if total <= self.budget_bytes {
+            return;
+        }
+        entries.sort_by_key(|entry| entry.2);
+        for (path, length, _) in entries {
+            if total <= self.budget_bytes {
+                break;
+            }
+            if path == keep {
+                continue;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(length);
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ImageService {
+    fetcher: Arc<dyn ImageFetcher>,
+    tickets: Arc<TicketRegistry>,
+    cache: Arc<ImageCache>,
+}
+
+impl ImageService {
+    pub fn new(cache_dir: PathBuf) -> Self {
+        Self::with_parts(
+            Arc::new(HttpImageFetcher::new()),
+            image_ticket::global(),
+            ImageCache::new(cache_dir, DEFAULT_CACHE_BUDGET_BYTES),
+        )
+    }
+
+    pub fn with_parts(
+        fetcher: Arc<dyn ImageFetcher>,
+        tickets: Arc<TicketRegistry>,
+        cache: ImageCache,
+    ) -> Self {
+        Self {
+            fetcher,
+            tickets,
+            cache: Arc::new(cache),
+        }
+    }
+
+    pub fn cache(&self) -> &ImageCache {
+        &self.cache
+    }
+
+    pub async fn get(&self, params: &ImageGetParams) -> Result<ImageGetResult, ImageError> {
+        let size = params.size();
+        if !image_limits::is_size(size) {
+            return Err(ImageError::InvalidRequest("size inválido"));
+        }
+        let image_id = params.image_id.as_str();
+        let is_ticket = image_limits::is_ticket(image_id);
+        let (url, key) = if is_ticket {
+            let url = self
+                .tickets
+                .resolve(image_id)
+                .ok_or(ImageError::TicketExpired)?;
+            let key = format!("url:{url}");
+            (url, key)
+        } else if image_limits::is_template_id(image_id) {
+            (
+                TEMPLATE_URL
+                    .replace("{id}", image_id)
+                    .replace("{size}", &size.to_string()),
+                format!("id:{image_id}:{size}"),
+            )
+        } else {
+            return Err(ImageError::InvalidRequest("image_id inválido"));
+        };
+        let name = digest_hex(&key);
+        if let Some((mime, bytes)) = self.cache.read(&name) {
+            return Ok(encode(mime, &bytes));
+        }
+        let fetched = self.fetcher.fetch(&url).await.map_err(|error| {
+            if is_ticket && error == ImageError::Rejected {
+                ImageError::TicketExpired
+            } else if error == ImageError::Rejected {
+                ImageError::NotFound
+            } else {
+                error
+            }
+        })?;
+        let mime = normalize_mime(&fetched.content_type);
+        if extension_for(&mime).is_none() {
+            return Err(ImageError::Invalid("tipo de imagem não suportado"));
+        }
+        if fetched.bytes.is_empty() || fetched.bytes.len() > image_limits::MAX_BYTES {
+            return Err(ImageError::Invalid("imagem fora do limite"));
+        }
+        self.cache.store(&name, &mime, &fetched.bytes);
+        Ok(encode(&mime, &fetched.bytes))
+    }
+}
+
+pub(crate) fn encode(mime: &str, bytes: &[u8]) -> ImageGetResult {
+    ImageGetResult {
+        mime: mime.to_owned(),
+        data_base64: STANDARD.encode(bytes),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const SIGNED: &str = "https://images.tidal.com/0/fixture/path.jpg?token=SYNTHETIC-TOKEN";
+    const PIXEL: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic-image-bytes";
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let id = rand::random::<u64>();
+            let dir = std::env::temp_dir().join(format!("talune-images-{id:016x}"));
+            Self(dir)
+        }
+
+        fn cache(&self, budget: u64) -> ImageCache {
+            ImageCache::new(self.0.clone(), budget)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Scripted {
+        calls: AtomicUsize,
+        urls: Mutex<Vec<String>>,
+        reply: Mutex<Result<(String, Vec<u8>), ImageError>>,
+    }
+
+    impl Scripted {
+        fn ok(content_type: &str, bytes: &[u8]) -> Arc<Self> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+                urls: Mutex::new(Vec::new()),
+                reply: Mutex::new(Ok((content_type.to_owned(), bytes.to_vec()))),
+            })
+        }
+
+        fn failing(error: ImageError) -> Arc<Self> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+                urls: Mutex::new(Vec::new()),
+                reply: Mutex::new(Err(error)),
+            })
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl ImageFetcher for Scripted {
+        fn fetch<'a>(&'a self, url: &'a str) -> FetchFuture<'a> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.urls.lock().unwrap().push(url.to_owned());
+            let reply = self.reply.lock().unwrap().clone();
+            Box::pin(async move {
+                reply.map(|(content_type, bytes)| FetchedImage {
+                    content_type,
+                    bytes,
+                })
+            })
+        }
+    }
+
+    fn registry() -> Arc<TicketRegistry> {
+        Arc::new(TicketRegistry::new(Duration::from_secs(600), 16))
+    }
+
+    fn service(
+        scratch: &Scratch,
+        fetcher: Arc<Scripted>,
+        tickets: Arc<TicketRegistry>,
+    ) -> ImageService {
+        ImageService::with_parts(fetcher, tickets, scratch.cache(DEFAULT_CACHE_BUDGET_BYTES))
+    }
+
+    fn params(image_id: &str, size: Option<u32>) -> ImageGetParams {
+        ImageGetParams {
+            image_id: image_id.to_owned(),
+            size,
+        }
+    }
+
+    #[tokio::test]
+    async fn ticket_fetches_the_registered_url_and_returns_bytes() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::ok("image/png", PIXEL);
+        let tickets = registry();
+        let ticket = tickets.issue(SIGNED);
+        let service = service(&scratch, fetcher.clone(), tickets);
+        let result = service.get(&params(&ticket, None)).await.unwrap();
+        assert_eq!(result.mime, "image/png");
+        assert_eq!(STANDARD.decode(result.data_base64).unwrap(), PIXEL);
+        assert_eq!(fetcher.urls.lock().unwrap().as_slice(), [SIGNED]);
+    }
+
+    #[tokio::test]
+    async fn cache_hit_does_not_fetch_again_and_survives_a_new_service() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::ok("image/jpeg", PIXEL);
+        let tickets = registry();
+        let ticket = tickets.issue(SIGNED);
+        let first = service(&scratch, fetcher.clone(), tickets.clone());
+        first.get(&params(&ticket, Some(320))).await.unwrap();
+        first.get(&params(&ticket, Some(320))).await.unwrap();
+        assert_eq!(fetcher.calls(), 1);
+
+        let second = service(&scratch, fetcher.clone(), tickets);
+        let hit = second.get(&params(&ticket, Some(640))).await.unwrap();
+        assert_eq!(hit.mime, "image/jpeg");
+        assert_eq!(fetcher.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn template_id_builds_the_public_url_per_size_and_caches_per_size() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::ok("image/jpeg", PIXEL);
+        let service = service(&scratch, fetcher.clone(), registry());
+        service.get(&params("aa/bb/cc", Some(320))).await.unwrap();
+        service.get(&params("aa/bb/cc", Some(640))).await.unwrap();
+        service.get(&params("aa/bb/cc", Some(320))).await.unwrap();
+        assert_eq!(
+            fetcher.urls.lock().unwrap().as_slice(),
+            [
+                "https://resources.tidal.com/images/aa/bb/cc/320x320.jpg",
+                "https://resources.tidal.com/images/aa/bb/cc/640x640.jpg",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn default_size_is_320() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::ok("image/jpeg", PIXEL);
+        let service = service(&scratch, fetcher.clone(), registry());
+        service.get(&params("aa/bb", None)).await.unwrap();
+        assert_eq!(
+            fetcher.urls.lock().unwrap().as_slice(),
+            ["https://resources.tidal.com/images/aa/bb/320x320.jpg"]
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_size_and_ids_never_reach_the_fetcher() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::ok("image/png", PIXEL);
+        let tickets = registry();
+        let ticket = tickets.issue(SIGNED);
+        let service = service(&scratch, fetcher.clone(), tickets);
+        for size in [0, 1, 100, 1500, 99999] {
+            let error = service.get(&params("aa/bb", Some(size))).await.unwrap_err();
+            assert_eq!(error.code(), "invalid_request", "{size}");
+            let error = service.get(&params(&ticket, Some(size))).await.unwrap_err();
+            assert_eq!(error.code(), "invalid_request", "{size}");
+        }
+        for id in [
+            "",
+            "aa//bb",
+            "../etc/passwd",
+            "aa/bb.jpg",
+            "https://resources.tidal.com/images/a/b/1x1.jpg",
+            "https://images.tidal.com/0/a.jpg?token=x",
+            "t:short",
+            "t:ZZ112233445566778899aabbccddeeff",
+        ] {
+            let error = service.get(&params(id, None)).await.unwrap_err();
+            assert_eq!(error.code(), "invalid_request", "{id}");
+        }
+        assert_eq!(fetcher.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn unknown_ticket_is_expired_without_fetching() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::ok("image/png", PIXEL);
+        let service = service(&scratch, fetcher.clone(), registry());
+        let error = service
+            .get(&params("t:00112233445566778899aabbccddeeff", None))
+            .await
+            .unwrap_err();
+        assert_eq!(error, ImageError::TicketExpired);
+        assert_eq!(error.code(), "not_found");
+        assert!(!error.retryable());
+        assert_eq!(fetcher.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn expired_ticket_is_refused_even_with_bytes_on_disk() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::ok("image/png", PIXEL);
+        let tickets = Arc::new(TicketRegistry::new(Duration::ZERO, 16));
+        let ticket = tickets.issue(SIGNED);
+        let service = service(&scratch, fetcher.clone(), tickets);
+        let error = service.get(&params(&ticket, None)).await.unwrap_err();
+        assert_eq!(error, ImageError::TicketExpired);
+        assert_eq!(fetcher.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn origin_rejection_maps_by_kind_of_id() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::failing(ImageError::Rejected);
+        let tickets = registry();
+        let ticket = tickets.issue(SIGNED);
+        let service = service(&scratch, fetcher, tickets);
+        assert_eq!(
+            service.get(&params(&ticket, None)).await.unwrap_err(),
+            ImageError::TicketExpired
+        );
+        assert_eq!(
+            service.get(&params("aa/bb", None)).await.unwrap_err(),
+            ImageError::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn upstream_failures_keep_their_class() {
+        let scratch = Scratch::new();
+        for (error, code, retryable) in [
+            (ImageError::NotFound, "not_found", false),
+            (ImageError::RateLimited(Some(7)), "rate_limited", true),
+            (ImageError::Upstream("falha"), "internal", true),
+        ] {
+            let service = service(&scratch, Scripted::failing(error.clone()), registry());
+            let got = service.get(&params("aa/bb", None)).await.unwrap_err();
+            assert_eq!(got, error);
+            assert_eq!(got.code(), code);
+            assert_eq!(got.retryable(), retryable);
+        }
+    }
+
+    #[tokio::test]
+    async fn oversize_empty_and_wrong_type_are_refused_and_not_cached() {
+        let scratch = Scratch::new();
+        let oversize = vec![7u8; image_limits::MAX_BYTES + 1];
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("image/png", oversize),
+            ("image/png", Vec::new()),
+            ("text/html", b"<html></html>".to_vec()),
+            ("image/svg+xml", b"<svg></svg>".to_vec()),
+            ("", PIXEL.to_vec()),
+        ];
+        for (content_type, bytes) in cases {
+            let fetcher = Scripted::ok(content_type, &bytes);
+            let service = service(&scratch, fetcher, registry());
+            let error = service.get(&params("aa/bb", None)).await.unwrap_err();
+            assert_eq!(error.code(), "internal", "{content_type}");
+            assert!(!error.retryable());
+        }
+        assert_eq!(scratch.cache(1).total_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn content_type_parameters_and_case_are_normalized() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::ok("Image/JPEG; charset=binary", PIXEL);
+        let service = service(&scratch, fetcher, registry());
+        let result = service.get(&params("aa/bb", None)).await.unwrap();
+        assert_eq!(result.mime, "image/jpeg");
+    }
+
+    #[tokio::test]
+    async fn disk_holds_only_bytes_under_hashed_names() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::ok("image/png", PIXEL);
+        let tickets = registry();
+        let ticket = tickets.issue(SIGNED);
+        let service = service(&scratch, fetcher, tickets);
+        service.get(&params(&ticket, None)).await.unwrap();
+        let files: Vec<_> = std::fs::read_dir(&scratch.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1);
+        let name = files[0].file_name().unwrap().to_str().unwrap().to_owned();
+        assert!(name.ends_with(".png"));
+        assert!(!name.contains("tidal") && !name.contains("SYNTHETIC") && !name.contains("token"));
+        let stem = name.trim_end_matches(".png");
+        assert_eq!(stem.len(), 64);
+        assert!(stem.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(std::fs::read(&files[0]).unwrap(), PIXEL);
+    }
+
+    #[test]
+    fn cache_prunes_least_recently_used_over_budget() {
+        let scratch = Scratch::new();
+        let cache = scratch.cache(25);
+        cache.store("aa", "image/png", &[1u8; 10]);
+        std::thread::sleep(Duration::from_millis(30));
+        cache.store("bb", "image/png", &[2u8; 10]);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(cache.read("aa").is_some());
+        std::thread::sleep(Duration::from_millis(30));
+        cache.store("cc", "image/png", &[3u8; 10]);
+        assert!(cache.total_bytes() <= 25);
+        assert!(cache.read("aa").is_some());
+        assert!(cache.read("bb").is_none());
+        assert!(cache.read("cc").is_some());
+    }
+
+    #[test]
+    fn cache_never_evicts_the_entry_it_just_wrote() {
+        let scratch = Scratch::new();
+        let cache = scratch.cache(1);
+        cache.store("aa", "image/png", &[1u8; 10]);
+        assert!(cache.read("aa").is_some());
+    }
+
+    #[test]
+    fn cache_ignores_foreign_files_and_unknown_mime() {
+        let scratch = Scratch::new();
+        let cache = scratch.cache(DEFAULT_CACHE_BUDGET_BYTES);
+        cache.store("aa", "text/html", b"x");
+        assert!(cache.read("aa").is_none());
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        std::fs::write(scratch.0.join("note.txt"), b"keep").unwrap();
+        assert_eq!(cache.total_bytes(), 0);
+        assert!(scratch.0.join("note.txt").exists());
+    }
+
+    #[test]
+    fn error_messages_never_carry_urls_or_tokens() {
+        for error in [
+            ImageError::InvalidRequest("size inválido"),
+            ImageError::TicketExpired,
+            ImageError::NotFound,
+            ImageError::Rejected,
+            ImageError::RateLimited(None),
+            ImageError::Upstream("falha de rede na imagem"),
+            ImageError::Invalid("imagem acima do limite"),
+        ] {
+            let text = format!("{error} {error:?}");
+            assert!(!text.contains("http"));
+            assert!(!text.contains("token"));
+        }
+    }
+
+    #[tokio::test]
+    async fn real_fetcher_refuses_origins_outside_the_allowlist_before_any_io() {
+        let fetcher = HttpImageFetcher::new();
+        for url in [
+            "http://images.tidal.com/0/a.jpg?token=x",
+            "https://evil.example/a.jpg?token=x",
+            "https://127.0.0.1:1/a.jpg",
+            "file:///etc/passwd",
+        ] {
+            let error = fetcher.fetch(url).await.err().expect(url);
+            assert_eq!(error, ImageError::Invalid("origem de imagem inválida"));
+        }
+    }
+}

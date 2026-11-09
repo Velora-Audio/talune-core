@@ -1,7 +1,7 @@
 use crate::audio::{apply_volume, frame_bytes, AudioFormat};
 use crate::event::PlayerEvent;
 use crate::output::{Output, OutputError, OutputFactory, OutputMode};
-use crate::quality::{label, resolved_tier};
+use crate::quality::{resolved_label, resolved_tier};
 use crate::resolver::Resolver;
 use crate::source::{Pull, Source, SourceError, SourceHandle};
 use std::collections::VecDeque;
@@ -93,7 +93,8 @@ impl Status {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayRequest {
     pub tracks: Vec<i64>,
-    pub quality: String,
+    pub index: usize,
+    pub quality: Option<String>,
     pub device: Option<String>,
     pub autoplay: bool,
     pub exclusive: bool,
@@ -110,26 +111,48 @@ pub struct QueueView {
 }
 
 enum Command {
-    Play(PlayRequest),
-    Pause,
-    Resume,
-    Stop,
-    Seek(f64),
-    Next,
-    Previous,
+    Play {
+        request: PlayRequest,
+        reply: Option<mpsc::Sender<()>>,
+    },
+    Pause(Option<mpsc::Sender<()>>),
+    Resume(Option<mpsc::Sender<()>>),
+    Stop(Option<mpsc::Sender<()>>),
+    Seek {
+        seconds: f64,
+        reply: Option<mpsc::Sender<()>>,
+    },
+    Next(Option<mpsc::Sender<()>>),
+    Previous(Option<mpsc::Sender<()>>),
     Jump(usize),
     Append(Vec<i64>),
     SetQueue {
         tracks: Vec<i64>,
         index: usize,
         source: Option<QueueSource>,
+        reply: Option<mpsc::Sender<()>>,
     },
-    SetRepeat(Repeat),
-    SetShuffle(u32),
-    SetQuality(String),
+    SetRepeat {
+        repeat: Repeat,
+        reply: Option<mpsc::Sender<()>>,
+    },
+    SetShuffle {
+        seed: u32,
+        reply: Option<mpsc::Sender<()>>,
+    },
+    SetQuality {
+        quality: String,
+        reply: Option<mpsc::Sender<StatusSnapshot>>,
+    },
+    SetQualityPreference(String),
+    SetMute {
+        muted: bool,
+        reply: Option<mpsc::Sender<StatusSnapshot>>,
+    },
     SetVolume {
         volume: f32,
         force: bool,
+        reply: Option<mpsc::Sender<StatusSnapshot>>,
     },
     SetDevice(Option<String>),
     SetExclusive(bool),
@@ -196,31 +219,51 @@ impl Player {
     }
 
     pub fn play(&self, request: PlayRequest) {
-        self.send(Command::Play(request));
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Play {
+            request,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
     }
 
     pub fn pause(&self) {
-        self.send(Command::Pause);
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Pause(Some(tx)));
+        let _ = rx.recv();
     }
 
     pub fn resume(&self) {
-        self.send(Command::Resume);
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Resume(Some(tx)));
+        let _ = rx.recv();
     }
 
     pub fn stop(&self) {
-        self.send(Command::Stop);
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Stop(Some(tx)));
+        let _ = rx.recv();
     }
 
     pub fn seek(&self, seconds: f64) {
-        self.send(Command::Seek(seconds));
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Seek {
+            seconds,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
     }
 
     pub fn next(&self) {
-        self.send(Command::Next);
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Next(Some(tx)));
+        let _ = rx.recv();
     }
 
     pub fn previous(&self) {
-        self.send(Command::Previous);
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Previous(Some(tx)));
+        let _ = rx.recv();
     }
 
     pub fn jump(&self, index: usize) {
@@ -232,15 +275,23 @@ impl Player {
     }
 
     pub fn set_queue(&self, tracks: Vec<i64>, index: usize, source: Option<QueueSource>) {
+        let (tx, rx) = mpsc::channel();
         self.send(Command::SetQueue {
             tracks,
             index,
             source,
+            reply: Some(tx),
         });
+        let _ = rx.recv();
     }
 
     pub fn set_repeat(&self, repeat: Repeat) {
-        self.send(Command::SetRepeat(repeat));
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetRepeat {
+            repeat,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
     }
 
     pub fn set_track_metadata(&self, metadata: Arc<dyn TrackMetadata>) {
@@ -248,18 +299,44 @@ impl Player {
     }
 
     pub fn set_shuffle(&self, seed: u32) {
-        self.send(Command::SetShuffle(seed));
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetShuffle {
+            seed,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
     }
 
-    pub fn set_quality(&self, quality: impl Into<String>) {
-        self.send(Command::SetQuality(quality.into()));
+    pub fn set_quality(&self, quality: impl Into<String>) -> StatusSnapshot {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetQuality {
+            quality: quality.into(),
+            reply: Some(tx),
+        });
+        rx.recv().unwrap_or_else(|_| self.snapshot())
     }
 
-    pub fn set_volume(&self, volume: f32, force: bool) {
+    pub fn set_quality_preference(&self, quality: impl Into<String>) {
+        self.send(Command::SetQualityPreference(quality.into()));
+    }
+
+    pub fn set_mute(&self, muted: bool) -> StatusSnapshot {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetMute {
+            muted,
+            reply: Some(tx),
+        });
+        rx.recv().unwrap_or_else(|_| self.snapshot())
+    }
+
+    pub fn set_volume(&self, volume: f32, force: bool) -> StatusSnapshot {
+        let (tx, rx) = mpsc::channel();
         self.send(Command::SetVolume {
             volume: volume.clamp(0.0, 1.0),
             force,
+            reply: Some(tx),
         });
+        rx.recv().unwrap_or_else(|_| self.snapshot())
     }
 
     pub fn set_device(&self, device: Option<String>) {
@@ -329,6 +406,7 @@ fn empty_snapshot() -> StatusSnapshot {
         autoplay: false,
         repeat: repeat_modes::OFF.to_string(),
         volume: 1.0,
+        muted: Some(false),
         error: None,
         finished: Vec::new(),
         device_id: None,
@@ -339,6 +417,9 @@ fn empty_snapshot() -> StatusSnapshot {
         source: None,
         quality_tier: None,
         quality_label: None,
+        quality_requested: Some("LOSSLESS".to_string()),
+        volume_locked: Some(false),
+        volume_lock_reason: None,
         volume_forced: None,
         output: None,
         converted: None,
@@ -439,6 +520,8 @@ struct Engine {
     repeat: Repeat,
     volume: f32,
     volume_forced: bool,
+    muted: bool,
+    quality_requested: String,
     status: Status,
     output: Option<Box<dyn Output>>,
     segments: VecDeque<Segment>,
@@ -505,6 +588,8 @@ impl Engine {
             repeat: Repeat::Off,
             volume: 1.0,
             volume_forced: false,
+            muted: false,
+            quality_requested: "LOSSLESS".to_string(),
             status: Status::Stopped,
             output: None,
             segments: VecDeque::new(),
@@ -582,13 +667,55 @@ impl Engine {
 
     fn handle(&mut self, command: Command) {
         match command {
-            Command::Play(request) => self.play(request),
-            Command::Pause => self.pause(),
-            Command::Resume => self.resume(),
-            Command::Stop => self.stop(),
-            Command::Seek(seconds) => self.seek(seconds),
-            Command::Next => self.skip(),
-            Command::Previous => self.previous(),
+            Command::Play { request, reply } => {
+                self.play(request);
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Pause(reply) => {
+                self.pause();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Resume(reply) => {
+                self.resume();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Stop(reply) => {
+                self.stop();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Seek { seconds, reply } => {
+                self.seek(seconds);
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Next(reply) => {
+                self.skip();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::Previous(reply) => {
+                self.previous();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
             Command::Jump(index) => {
                 if index < self.queue.len() {
                     self.start_track(index, 0.0);
@@ -607,20 +734,62 @@ impl Engine {
                 tracks,
                 index,
                 source,
-            } => self.set_queue(tracks, index, source),
-            Command::SetRepeat(repeat) => {
+                reply,
+            } => {
+                self.set_queue(tracks, index, source);
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::SetRepeat { repeat, reply } => {
                 self.repeat = repeat;
                 self.reset_next();
                 self.emit_state();
                 self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
             }
-            Command::SetShuffle(seed) => self.shuffle_tail(seed),
-            Command::SetQuality(quality) => self.set_quality(quality),
-            Command::SetVolume { volume, force } => {
+            Command::SetShuffle { seed, reply } => {
+                self.shuffle_tail(seed);
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::SetQuality { quality, reply } => {
+                self.quality_requested = quality.clone();
+                self.set_quality(quality);
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(self.current_snapshot());
+                }
+            }
+            Command::SetQualityPreference(quality) => {
+                self.quality_requested = quality;
+                self.publish();
+            }
+            Command::SetMute { muted, reply } => {
+                self.muted = muted;
+                self.emit_state();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(self.current_snapshot());
+                }
+            }
+            Command::SetVolume {
+                volume,
+                force,
+                reply,
+            } => {
                 self.volume_forced = force;
                 self.volume = if self.volume_locked() { 1.0 } else { volume };
                 self.emit_state();
                 self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(self.current_snapshot());
+                }
             }
             Command::SetDevice(device) => {
                 self.device = device;
@@ -645,9 +814,16 @@ impl Engine {
             self.report(error_codes::QUEUE_EMPTY, "fila vazia");
             return;
         }
+        let index = request.index;
+        if index >= request.tracks.len() {
+            self.report(error_codes::INVALID_REQUEST, "index fora da fila");
+            return;
+        }
         self.reset_buffering();
         self.queue = request.tracks;
-        self.quality = request.quality;
+        self.quality = request
+            .quality
+            .unwrap_or_else(|| self.quality_requested.clone());
         self.reload = None;
         self.source = request.source;
         self.device = request.device;
@@ -664,7 +840,7 @@ impl Engine {
             .map(|seconds| seconds * 1000);
         self.heard_ms = 0;
         self.reset_next();
-        self.start_track(0, request.start_seconds);
+        self.start_track(index, request.start_seconds);
         self.emit_queue();
     }
 
@@ -1101,9 +1277,15 @@ impl Engine {
             Pull::Frames(frames) => {
                 self.pending
                     .extend_from_slice(&self.scratch[..frames * frame_bytes]);
-                if self.mode == Some(OutputMode::Shared) && (self.volume - 1.0).abs() > f32::EPSILON
-                {
-                    apply_volume(&mut self.pending, back.format.bits, self.volume);
+                let effective_volume = if self.muted {
+                    0.0
+                } else if self.mode == Some(OutputMode::Shared) && !self.volume_locked() {
+                    self.volume
+                } else {
+                    1.0
+                };
+                if (effective_volume - 1.0).abs() > f32::EPSILON {
+                    apply_volume(&mut self.pending, back.format.bits, effective_volume);
                 }
                 self.write_pending(back)
             }
@@ -1195,6 +1377,9 @@ impl Engine {
             }
             self.reset_buffering();
             self.emit_started();
+            if self.status == Status::Playing && self.buffering != Some(true) {
+                self.emit_position_now();
+            }
         }
         if let Some(limit) = self.limit_ms {
             if self.heard_ms >= limit {
@@ -1252,6 +1437,9 @@ impl Engine {
                 self.write_frame = 0;
                 if self.open_for_front() {
                     self.emit_started();
+                    if self.status == Status::Playing && self.buffering != Some(true) {
+                        self.emit_position_now();
+                    }
                     self.maybe_preload();
                 }
             }
@@ -1414,6 +1602,13 @@ impl Engine {
     }
 
     fn resume(&mut self) {
+        if self.status == Status::Stopped {
+            if !self.queue.is_empty() {
+                let index = self.index.min(self.queue.len().saturating_sub(1));
+                self.start_track(index, 0.0);
+            }
+            return;
+        }
         if self.status != Status::Paused {
             return;
         }
@@ -1954,6 +2149,8 @@ impl Engine {
             duration_ms: Some(position.duration_ms),
             repeat: Some(self.repeat.as_str().to_string()),
             source: self.source.clone(),
+            volume: Some(self.volume),
+            muted: Some(self.muted),
         }));
     }
 
@@ -1965,6 +2162,10 @@ impl Engine {
             .metadata
             .as_ref()
             .and_then(|metadata| metadata.lookup(front.track_id));
+        let segment_duration_ms = front.total_frames.map(|total| {
+            let rate = u64::from(front.format.sample_rate.max(1));
+            total * 1000 / rate
+        });
         let open = self.output.is_some();
         self.emit(PlayerEvent::TrackStarted(TrackStarted {
             track_id: front.track_id,
@@ -1980,12 +2181,19 @@ impl Engine {
                 &self.quality,
             )
             .map(str::to_owned),
-            quality_label: label(&front.format),
+            quality_label: resolved_label(
+                front.served_quality.as_deref(),
+                &front.format,
+                &self.quality,
+            ),
             title: present(meta.as_ref().and_then(|meta| meta.title.clone())),
             artist: present(meta.as_ref().and_then(|meta| meta.artist.clone())),
             album: present(meta.as_ref().and_then(|meta| meta.album.clone())),
             image_id: opaque_image_id(meta.as_ref().and_then(|meta| meta.image_id.clone())),
-            duration_ms: meta.as_ref().and_then(|meta| meta.duration_ms),
+            duration_ms: meta
+                .as_ref()
+                .and_then(|meta| meta.duration_ms)
+                .or(segment_duration_ms),
             output: self.negotiated.clone().filter(|_| open),
             converted: self.converted.filter(|_| open),
             fallback: self.fallback.clone(),
@@ -2052,9 +2260,28 @@ impl Engine {
     }
 
     fn publish(&self) {
+        let snapshot = self.current_snapshot();
+        if let Ok(mut shared) = self.shared.snapshot.lock() {
+            *shared = snapshot;
+        }
+        if let Ok(mut queue) = self.shared.queue.lock() {
+            queue.tracks.clone_from(&self.queue);
+            queue.index = self.index;
+            queue.source = self.source.clone();
+        }
+    }
+
+    fn current_snapshot(&self) -> StatusSnapshot {
         let position = self.position();
         let front = self.segments.front();
-        let snapshot = StatusSnapshot {
+        let (volume_locked, volume_lock_reason) = if self.exclusive {
+            (Some(true), Some("exclusive".to_string()))
+        } else if self.volume_forced {
+            (Some(true), Some("forced".to_string()))
+        } else {
+            (Some(false), None)
+        };
+        StatusSnapshot {
             status: self.status.as_str().to_string(),
             track_id: self.queue.get(self.index).copied(),
             index: self.index,
@@ -2066,6 +2293,7 @@ impl Engine {
             autoplay: self.autoplay,
             repeat: self.repeat.as_str().to_string(),
             volume: self.volume,
+            muted: Some(self.muted),
             error: self.error.clone(),
             finished: Vec::new(),
             device_id: self.device_id.clone(),
@@ -2083,19 +2311,20 @@ impl Engine {
                     )
                 })
                 .map(str::to_owned),
-            quality_label: front.and_then(|front| label(&front.format)),
+            quality_label: front.and_then(|front| {
+                resolved_label(
+                    front.served_quality.as_deref(),
+                    &front.format,
+                    &self.quality,
+                )
+            }),
+            quality_requested: Some(self.quality_requested.clone()),
+            volume_locked,
+            volume_lock_reason,
             volume_forced: Some(self.volume_forced),
             output: self.negotiated.clone().filter(|_| self.output.is_some()),
             converted: self.converted.filter(|_| self.output.is_some()),
             fallback: self.fallback.clone(),
-        };
-        if let Ok(mut shared) = self.shared.snapshot.lock() {
-            *shared = snapshot;
-        }
-        if let Ok(mut queue) = self.shared.queue.lock() {
-            queue.tracks.clone_from(&self.queue);
-            queue.index = self.index;
-            queue.source = self.source.clone();
         }
     }
 }

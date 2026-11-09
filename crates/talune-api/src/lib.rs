@@ -4,6 +4,8 @@ pub mod config;
 pub mod credential;
 #[cfg(feature = "legacy-desktop-session")]
 pub mod desktop_session;
+pub mod image_ticket;
+pub mod images;
 pub mod manifest;
 pub mod quality;
 pub mod search;
@@ -11,6 +13,7 @@ pub mod secret;
 pub mod store;
 pub mod v1;
 pub mod v2;
+pub mod videos;
 
 pub use auth::token_user_id;
 pub use auth::TokenSource;
@@ -21,6 +24,7 @@ pub use auth::{
 pub use catalog::{Catalog, CatalogError, CatalogSource};
 pub use config::Config;
 pub use credential::{Candidates, Credential, Flow};
+pub use images::{ImageError, ImageService};
 pub use manifest::{BtsManifest, PlaybackInfo};
 pub use quality::{from_playback_info, parse_quality, Ceiling};
 pub use search::{EntityKind, SearchEntry, SearchResults, Suggestion};
@@ -28,3 +32,4 @@ pub use secret::SecretStore;
 pub use store::StoredTokens;
 pub use v1::{MixSummary, PlaybackError, V1Client};
 pub use v2::V2Client;
+pub use videos::{size_for_quality, VideoError, VideoService};

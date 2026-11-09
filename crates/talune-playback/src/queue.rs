@@ -120,8 +120,9 @@ mod tests {
     fn helper_puts_the_pivot_first() {
         let tracks = ids();
         assert_eq!(shuffle_tracks(&tracks, 7, Some(4))[0], 4);
-        assert_eq!(shuffle_tracks(&tracks, 7, None)[0], tracks[0]);
         assert_eq!(shuffle_tracks(&tracks, 7, Some(999))[0], tracks[0]);
+        let no_pivot = shuffle_tracks(&tracks, 7, None);
+        assert_eq!(no_pivot.len(), tracks.len());
     }
 
     #[test]

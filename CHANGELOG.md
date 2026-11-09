@@ -9,6 +9,26 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `talune-engine-dispatch`, `talune-player`, `talune-api`, `talune-library`: wire 1.17 (shuffle sem pivô, tiers e capas).
+  - `queue.shuffle` com `pivot: null` explícito não ancora na faixa atual, mesmo tocando; a primeira faixa varia com a seed. Ausente mantém a âncora.
+  - `quality_tier` ganha `hi_res_192` (24 bits e 176,4 kHz ou mais). `quality_label` de `HIGH` vira `AAC 320 kbps` e de `LOW`, `AAC 96 kbps`; lossless mantém o rótulo de formato. `HIGH` pedido sem código servido classifica como `lossy`.
+  - `CatalogItem.quality_tier` derivado de `quality` (`catalog_quality_tier`) em álbum, faixa e itens da biblioteca.
+  - Capa de mix e rádio: `mix_image` aceita URL pública não quadrada, `imageLinks[].href` e `graphic.images[]` (id `dummy` ignorado). URL assinada continua recusada.
+  - Contagem de faixas do mix: `item_count` usa o total real da lista, depois as faixas entregues (lista completa) e só então `numberOfTracks` do cabeçalho.
+  - `play` com `shuffle: true`: embaralha `tracks` com seed nova e sem pivô, começa na primeira da ordem, ignora `index` e marca a fila como embaralhada (`queue.unshuffle` restaura a ordem original). Substitui `queue.set` + `queue.shuffle` + `play`.
+  - `track` devolve `artists` (`[{ id, name }]`, na ordem da API; fallback no `artist` único; entradas sem id ou nome são descartadas) e `album_id`.
+  - Dependência `talune-protocol` 0.15.0. Spec em `docs/specs/2026-11-08-v1-17-core-shuffle-tiers-covers.md`.
+
+- `talune-player`, `talune-engine-dispatch`, `talune-library`: lacunas do player da wire 1.16.
+  - Mute: `SetMute`, `apply_volume` aplica 0.0 quando mudo em qualquer saída inclusive exclusiva, volume preservado ao desmutar, snapshot e eventos com `muted`.
+  - Respostas síncronas: `volume.set`, `mute.set` e `quality.set` aplicam antes de responder e devolvem snapshot atualizado; `queue.set` bloqueia até aplicação na thread.
+  - Trava de volume: snapshot expõe `volume_locked` (`exclusive || volume_forced`) e `volume_lock_reason` (`exclusive`, `forced`).
+  - Play com índice: início direto na faixa N, validação de limite (`invalid_request` fora do intervalo); ausência de `quality` preserva a preferência pedida.
+  - Preferência de qualidade: persistida no SQLite em `talune-library` (`settings.quality.requested`), schema v4; `quality.set` atualiza preferência; `play` com qualidade explícita não altera a preferência gravada.
+  - Normalização de qualidade da API: `talune-api` normaliza `HIRES_LOSSLESS`/`HIRES`/`MAX` no catálogo; `MQA` é rejeitado.
+  - Shuffle sem âncora: fila nova sem pivot nem faixa tocando sorteia primeira faixa variando com a seed.
+  - Spec em `talune-protocol/docs/specs/2026-11-08-v1-16-player-gaps.md`.
+
 - `talune-api`: `Catalog::home` roteia por `feed` da wire 1.15. `for_you`
   (ausente ou explícito) mantém `pages/for_you` como fonte primária logada,
   com fallback `pages/my_collection_my_mixes` e base `pages/home`; `editorial`

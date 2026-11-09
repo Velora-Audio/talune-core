@@ -38,6 +38,18 @@ pub struct SearchEntry {
     pub title: String,
     pub subtitle: String,
     pub popularity: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<String>,
 }
 
 impl SearchEntry {
@@ -96,6 +108,8 @@ pub struct SearchResults {
     pub total_albums: u64,
     pub total_artists: u64,
     pub total_playlists: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<talune_protocol::payloads::ImageTemplate>,
 }
 
 impl SearchResults {
@@ -127,6 +141,7 @@ impl SearchResults {
             total_albums,
             total_artists,
             total_playlists,
+            images: Some(search_image_template()),
         }
     }
 
@@ -220,6 +235,7 @@ impl SearchResults {
             artists,
             playlists,
             top,
+            images: Some(search_image_template()),
         }
     }
 }
@@ -309,6 +325,67 @@ fn total(value: &Value, name: &str) -> u64 {
         .unwrap_or(0)
 }
 
+fn search_image_template() -> talune_protocol::payloads::ImageTemplate {
+    talune_protocol::payloads::ImageTemplate {
+        url: "https://resources.tidal.com/images/{id}/{size}x{size}.jpg".to_string(),
+        sizes: vec![80, 160, 320, 480, 640, 750, 1080, 1280],
+    }
+}
+
+fn clean_image_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains("://") {
+        return None;
+    }
+    Some(trimmed.replace('-', "/"))
+}
+
+fn field_image_id(item: &Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(id) = item
+            .get(*key)
+            .and_then(Value::as_str)
+            .and_then(clean_image_id)
+        {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn entry_quality(item: &Value) -> Option<String> {
+    if let Some(max) = item
+        .get("mediaMetadata")
+        .and_then(|meta| meta.get("tags"))
+        .and_then(Value::as_array)
+        .and_then(|tags| {
+            tags.iter()
+                .filter_map(Value::as_str)
+                .filter_map(crate::parse_quality)
+                .max()
+        })
+    {
+        return Some(max.as_str().to_string());
+    }
+    item.get("audioQuality")
+        .and_then(Value::as_str)
+        .and_then(crate::parse_quality)
+        .map(|q| q.as_str().to_string())
+}
+
+fn entry_artist_id(item: &Value) -> Option<String> {
+    item.get("artist")
+        .map(id_of)
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            item.get("artists")
+                .and_then(Value::as_array)
+                .and_then(|artists| artists.first())
+                .map(id_of)
+                .filter(|id| !id.is_empty())
+        })
+}
+
 fn track_entry(item: &Value, kind: EntityKind) -> SearchEntry {
     let artist = artist_name(item);
     let album = item
@@ -322,12 +399,26 @@ fn track_entry(item: &Value, kind: EntityKind) -> SearchEntry {
         (true, false) => album.to_string(),
         (true, true) => String::new(),
     };
+    let image_id = field_image_id(item, &["cover"]).or_else(|| {
+        item.get("album")
+            .and_then(|alb| field_image_id(alb, &["cover"]))
+    });
+    let album_id = item.get("album").map(id_of).filter(|id| !id.is_empty());
     SearchEntry {
         kind,
         id: id_of(item),
         title: text(item, "title"),
         subtitle,
         popularity: popularity(item),
+        image_id,
+        duration_ms: item
+            .get("duration")
+            .and_then(Value::as_u64)
+            .map(|seconds| seconds * 1000),
+        quality: entry_quality(item),
+        explicit: item.get("explicit").and_then(Value::as_bool),
+        artist_id: entry_artist_id(item),
+        album_id,
     }
 }
 
@@ -338,6 +429,15 @@ fn album_entry(item: &Value, kind: EntityKind) -> SearchEntry {
         title: text(item, "title"),
         subtitle: artist_name(item),
         popularity: popularity(item),
+        image_id: field_image_id(item, &["cover"]),
+        duration_ms: item
+            .get("duration")
+            .and_then(Value::as_u64)
+            .map(|seconds| seconds * 1000),
+        quality: entry_quality(item),
+        explicit: item.get("explicit").and_then(Value::as_bool),
+        artist_id: entry_artist_id(item),
+        album_id: None,
     }
 }
 
@@ -364,6 +464,12 @@ fn artist_entry(item: &Value, kind: EntityKind) -> SearchEntry {
         title: text(item, "name"),
         subtitle: "artist".to_string(),
         popularity: popularity(item),
+        image_id: field_image_id(item, &["picture", "selectedAlbumCoverFallback"]),
+        duration_ms: None,
+        quality: None,
+        explicit: None,
+        artist_id: None,
+        album_id: None,
     }
 }
 
@@ -373,12 +479,27 @@ fn playlist_entry(item: &Value, kind: EntityKind) -> SearchEntry {
         .and_then(|uuid| uuid.as_str())
         .map(str::to_string)
         .unwrap_or_else(|| id_of(item));
+    let subtitle = item
+        .get("creator")
+        .and_then(|creator| creator.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_default();
     SearchEntry {
         kind,
         id,
         title: text(item, "title"),
-        subtitle: String::new(),
+        subtitle,
         popularity: popularity(item),
+        image_id: field_image_id(item, &["squareImage", "imageId", "cover"]),
+        duration_ms: item
+            .get("duration")
+            .and_then(Value::as_u64)
+            .map(|seconds| seconds * 1000),
+        quality: None,
+        explicit: item.get("explicit").and_then(Value::as_bool),
+        artist_id: None,
+        album_id: None,
     }
 }
 
@@ -542,6 +663,12 @@ mod tests {
             title: title.into(),
             subtitle: String::new(),
             popularity: 0.0,
+            image_id: None,
+            duration_ms: None,
+            quality: None,
+            explicit: None,
+            artist_id: None,
+            album_id: None,
         }
     }
 

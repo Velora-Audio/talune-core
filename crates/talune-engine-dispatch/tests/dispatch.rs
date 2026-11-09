@@ -279,6 +279,7 @@ fn probe_params(method: &str) -> Value {
     match method {
         methods::SEEK => json!({"seconds": 0.0}),
         methods::VOLUME_SET => json!({"volume": 0.5}),
+        methods::MUTE_SET => json!({"muted": true}),
         methods::REPEAT_SET => json!({"mode": "Off"}),
         methods::EXCLUSIVE_SET => json!({"enabled": false}),
         methods::DEVICE_SELECT => json!({}),
@@ -382,6 +383,7 @@ fn every_wire_method_is_classified() {
             methods::DEVICE_SELECT,
             methods::EXCLUSIVE_SET,
             methods::VOLUME_SET,
+            methods::MUTE_SET,
             methods::REPEAT_SET,
             methods::QUALITY_SET,
         ]
@@ -1157,6 +1159,7 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
         (methods::DEVICE_SELECT, json!({})),
         (methods::EXCLUSIVE_SET, json!({"enabled": false})),
         (methods::VOLUME_SET, json!({"volume": 0.5})),
+        (methods::MUTE_SET, json!({"muted": true})),
         (methods::REPEAT_SET, json!({"mode": "Off"})),
         (methods::QUALITY_SET, json!({"quality": "LOSSLESS"})),
         (methods::CATALOG_HOME, json!({"limit": 101})),
@@ -1182,7 +1185,7 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
         ),
         (methods::AUTH_LOGOUT, json!({})),
     ];
-    assert_eq!(supported.len(), 34);
+    assert_eq!(supported.len(), 35);
     for (method, params) in supported {
         match harness.dispatch(method, &params) {
             Ok(_) => {}
@@ -1194,4 +1197,581 @@ fn full_dispatcher_supports_s6_s9_without_unsupported() {
         }
     }
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn mute_set_dispatches_and_returns_snapshot() {
+    let harness = Harness::stopped();
+    let res = harness
+        .dispatch(methods::MUTE_SET, &json!({"muted": true}))
+        .unwrap();
+    assert_eq!(res.get("muted"), Some(&json!(true)));
+    assert_eq!(harness.player.snapshot().muted, Some(true));
+
+    let res2 = harness
+        .dispatch(methods::MUTE_SET, &json!({"muted": false}))
+        .unwrap();
+    assert_eq!(res2.get("muted"), Some(&json!(false)));
+    assert_eq!(harness.player.snapshot().muted, Some(false));
+}
+
+#[test]
+fn play_with_index_and_bounds() {
+    let harness = Harness::stopped();
+    harness
+        .dispatch(
+            methods::PLAY,
+            &json!({"tracks": [10, 20, 30, 40], "index": 3}),
+        )
+        .unwrap();
+    harness.poll(|| harness.player.snapshot().index == 3);
+    assert_eq!(harness.player.snapshot().index, 3);
+    assert_eq!(harness.player.snapshot().track_id, Some(40));
+
+    let err = harness
+        .dispatch(methods::PLAY, &json!({"tracks": [10, 20], "index": 5}))
+        .unwrap_err();
+    assert_eq!(err.code, error_codes::INVALID_REQUEST);
+}
+
+#[test]
+fn play_with_shuffle_reorders_ignores_index_and_unshuffle_restores() {
+    let harness = Harness::stopped();
+    let tracks: Vec<i64> = (1..=30).collect();
+    harness
+        .dispatch(
+            methods::PLAY,
+            &json!({"tracks": tracks, "shuffle": true, "index": 5}),
+        )
+        .unwrap();
+    harness.poll(|| harness.player.snapshot().track_id.is_some());
+    let queue = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+    assert_eq!(queue.get("shuffled"), Some(&json!(true)));
+    assert_eq!(queue.get("index"), Some(&json!(0)));
+    let order: Vec<i64> = serde_json::from_value(queue["tracks"].clone()).unwrap();
+    assert_ne!(order, tracks);
+    let mut sorted = order.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, tracks);
+    assert_eq!(harness.player.snapshot().track_id, Some(order[0]));
+
+    let restored = harness
+        .dispatch(methods::QUEUE_UNSHUFFLE, &Value::Null)
+        .unwrap();
+    assert_eq!(restored["tracks"], json!(tracks));
+
+    harness
+        .dispatch(
+            methods::PLAY,
+            &json!({"tracks": [1, 2, 3], "shuffle": false}),
+        )
+        .unwrap();
+    let plain = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+    assert_eq!(plain.get("shuffled"), Some(&json!(false)));
+    assert_eq!(plain["tracks"], json!([1, 2, 3]));
+}
+
+#[test]
+fn quality_requested_preference_persistence_and_play() {
+    let path = temp_library_path("pref");
+    let harness = dispatcher_with_library(path.clone());
+
+    assert_eq!(
+        harness.player.snapshot().quality_requested.as_deref(),
+        Some("LOSSLESS")
+    );
+
+    harness
+        .dispatch(methods::QUALITY_SET, &json!({"quality": "HI_RES_LOSSLESS"}))
+        .unwrap();
+    assert_eq!(
+        harness.player.snapshot().quality_requested.as_deref(),
+        Some("HI_RES_LOSSLESS")
+    );
+
+    harness
+        .dispatch(methods::PLAY, &json!({"tracks": [100]}))
+        .unwrap();
+    assert_eq!(
+        harness.player.snapshot().quality_requested.as_deref(),
+        Some("HI_RES_LOSSLESS")
+    );
+
+    harness
+        .dispatch(methods::PLAY, &json!({"tracks": [200], "quality": "LOW"}))
+        .unwrap();
+    assert_eq!(
+        harness.player.snapshot().quality_requested.as_deref(),
+        Some("HI_RES_LOSSLESS")
+    );
+
+    drop(harness);
+
+    let reloaded = dispatcher_with_library(path.clone());
+    assert_eq!(
+        reloaded.player.snapshot().quality_requested.as_deref(),
+        Some("HI_RES_LOSSLESS")
+    );
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn play_shuffle_replaces_a_queue_already_playing_another_track() {
+    let harness = Harness::stopped();
+    harness
+        .dispatch(methods::PLAY, &json!({"tracks": [1, 2, 3]}))
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&json!([1, 2, 3]))
+    });
+    assert_eq!(
+        harness
+            .dispatch(
+                methods::PLAY,
+                &json!({"tracks": [10, 20, 30, 40, 50], "shuffle": true})
+            )
+            .unwrap(),
+        json!({})
+    );
+    harness.poll(|| {
+        let queue = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+        let mut tracks: Vec<i64> = queue
+            .get("tracks")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default();
+        tracks.sort_unstable();
+        tracks == vec![10, 20, 30, 40, 50] && queue.get("shuffled") == Some(&json!(true))
+    });
+}
+
+struct CountingFetcher {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl talune_api::images::ImageFetcher for CountingFetcher {
+    fn fetch<'a>(&'a self, _url: &'a str) -> talune_api::images::FetchFuture<'a> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {
+            Ok(talune_api::images::FetchedImage {
+                content_type: "image/jpeg".to_string(),
+                bytes: b"synthetic-jpeg-bytes".to_vec(),
+            })
+        })
+    }
+}
+
+fn harness_with_images(
+    tag: &str,
+    registry: Arc<talune_api::image_ticket::TicketRegistry>,
+) -> (Harness, Arc<CountingFetcher>, std::path::PathBuf) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let fetcher = Arc::new(CountingFetcher {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let dir = std::env::temp_dir().join(format!(
+        "talune-dispatch-images-{}-{}",
+        std::process::id(),
+        tag
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let service = talune_api::ImageService::with_parts(
+        fetcher.clone(),
+        registry,
+        talune_api::images::ImageCache::new(dir.clone(), 1024 * 1024),
+    );
+    let dispatcher = Dispatcher::new(player.clone()).with_image_service(service);
+    (
+        Harness {
+            runtime,
+            player,
+            dispatcher,
+        },
+        fetcher,
+        dir,
+    )
+}
+
+fn image_registry(ttl: Duration) -> Arc<talune_api::image_ticket::TicketRegistry> {
+    Arc::new(talune_api::image_ticket::TicketRegistry::new(ttl, 16))
+}
+
+#[test]
+fn image_get_is_unsupported_without_a_service() {
+    let harness = Harness::stopped();
+    let error = harness
+        .dispatch(methods::IMAGE_GET, &json!({"image_id": "aa/bb"}))
+        .unwrap_err();
+    assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD);
+    assert!(!harness
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::IMAGES.to_string()));
+}
+
+#[test]
+fn image_get_serves_bytes_and_hits_the_cache_the_second_time() {
+    let registry = image_registry(Duration::from_secs(600));
+    let ticket = registry.issue("https://images.tidal.com/0/aa/bb?token=SYNTHETIC-TOKEN");
+    let (harness, fetcher, dir) = harness_with_images("hit", registry);
+    assert!(harness
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::IMAGES.to_string()));
+
+    let params = json!({"image_id": ticket, "size": 320});
+    let first = harness.dispatch(methods::IMAGE_GET, &params).unwrap();
+    assert_eq!(first["mime"], "image/jpeg");
+    let second = harness.dispatch(methods::IMAGE_GET, &params).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(fetcher.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let wire = serde_json::to_string(&first).unwrap();
+    assert!(!wire.contains("SYNTHETIC") && !wire.contains("tidal"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn image_get_template_id_works_and_bad_params_are_invalid_requests() {
+    let (harness, fetcher, dir) =
+        harness_with_images("params", image_registry(Duration::from_secs(60)));
+    let ok = harness
+        .dispatch(
+            methods::IMAGE_GET,
+            &json!({"image_id": "aa/bb/cc", "size": 640}),
+        )
+        .unwrap();
+    assert_eq!(ok["mime"], "image/jpeg");
+    for params in [
+        json!({}),
+        json!({"image_id": ""}),
+        json!({"image_id": "aa/bb", "size": 100}),
+        json!({"image_id": "aa/bb", "size": "big"}),
+        json!({"image_id": "https://images.tidal.com/0/aa?token=x"}),
+        Value::Null,
+    ] {
+        let error = harness.dispatch(methods::IMAGE_GET, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    assert_eq!(fetcher.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn image_get_expired_or_unknown_ticket_is_a_typed_not_found() {
+    let registry = image_registry(Duration::ZERO);
+    let expired = registry.issue("https://images.tidal.com/0/aa/bb?token=SYNTHETIC-TOKEN");
+    let (harness, fetcher, dir) = harness_with_images("expired", registry);
+    for ticket in [expired.as_str(), "t:00112233445566778899aabbccddeeff"] {
+        let error = harness
+            .dispatch(methods::IMAGE_GET, &json!({"image_id": ticket}))
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::NOT_FOUND);
+        assert_eq!(error.details["reason"], "ticket_expired");
+        let wire = serde_json::to_string(&error).unwrap();
+        assert!(!wire.contains("SYNTHETIC") && !wire.contains("tidal"));
+    }
+    assert_eq!(fetcher.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+struct RecordingVideoFetcher {
+    urls: std::sync::Mutex<Vec<String>>,
+}
+
+impl talune_api::images::ImageFetcher for RecordingVideoFetcher {
+    fn fetch<'a>(&'a self, url: &'a str) -> talune_api::images::FetchFuture<'a> {
+        self.urls.lock().unwrap().push(url.to_string());
+        Box::pin(async {
+            Ok(talune_api::images::FetchedImage {
+                content_type: "video/mp4".to_string(),
+                bytes: b"synthetic-mp4-bytes".to_vec(),
+            })
+        })
+    }
+}
+
+fn harness_with_videos(
+    tag: &str,
+    with_settings: bool,
+) -> (
+    Harness,
+    Arc<RecordingVideoFetcher>,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let fetcher = Arc::new(RecordingVideoFetcher {
+        urls: std::sync::Mutex::new(Vec::new()),
+    });
+    let dir = std::env::temp_dir().join(format!(
+        "talune-dispatch-videos-{}-{}",
+        std::process::id(),
+        tag
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let settings = dir.join("settings.sqlite");
+    std::fs::create_dir_all(&dir).unwrap();
+    let service = talune_api::VideoService::with_parts(
+        fetcher.clone(),
+        talune_api::VideoService::cache_at(dir.join("video"), 1024 * 1024),
+    );
+    let mut dispatcher = Dispatcher::new(player.clone()).with_video_service(service);
+    if with_settings {
+        dispatcher = dispatcher.with_settings(settings.clone());
+    }
+    (
+        Harness {
+            runtime,
+            player,
+            dispatcher,
+        },
+        fetcher,
+        settings,
+        dir,
+    )
+}
+
+#[test]
+fn video_get_and_settings_are_unsupported_without_their_services() {
+    let harness = Harness::stopped();
+    for (method, params) in [
+        (methods::VIDEO_GET, json!({"video_id": "aa/bb"})),
+        (methods::SETTINGS_GET, json!({"key": "cover.quality"})),
+        (
+            methods::SETTINGS_SET,
+            json!({"key": "cover.animated", "value": false}),
+        ),
+    ] {
+        let error = harness.dispatch(method, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{method}");
+    }
+    let names = harness.dispatcher.capabilities();
+    assert!(!names.contains(&capabilities::VIDEOS.to_string()));
+    assert!(!names.contains(&capabilities::SETTINGS.to_string()));
+}
+
+#[test]
+fn with_images_advertises_images_and_videos_and_with_settings_advertises_settings() {
+    let dir = std::env::temp_dir().join(format!("talune-dispatch-caps-{}", std::process::id()));
+    let harness = Harness::stopped();
+    let dispatcher = harness.dispatcher.with_images(dir.clone());
+    let names = dispatcher.capabilities();
+    assert!(names.contains(&capabilities::IMAGES.to_string()));
+    assert!(names.contains(&capabilities::VIDEOS.to_string()));
+    assert!(!names.contains(&capabilities::SETTINGS.to_string()));
+    let names = dispatcher
+        .with_settings(dir.join("s.sqlite"))
+        .capabilities();
+    assert!(names.contains(&capabilities::SETTINGS.to_string()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn settings_return_defaults_persist_and_validate() {
+    let (harness, _fetcher, settings_path, dir) = harness_with_videos("settings", true);
+    assert!(harness
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::SETTINGS.to_string()));
+
+    let quality = harness
+        .dispatch(methods::SETTINGS_GET, &json!({"key": "cover.quality"}))
+        .unwrap();
+    assert_eq!(
+        quality,
+        json!({"key": "cover.quality", "value": "standard"})
+    );
+    let animated = harness
+        .dispatch(methods::SETTINGS_GET, &json!({"key": "cover.animated"}))
+        .unwrap();
+    assert_eq!(animated, json!({"key": "cover.animated", "value": true}));
+
+    let set = harness
+        .dispatch(
+            methods::SETTINGS_SET,
+            &json!({"key": "cover.quality", "value": "high"}),
+        )
+        .unwrap();
+    assert_eq!(set, json!({"key": "cover.quality", "value": "high"}));
+    let set = harness
+        .dispatch(
+            methods::SETTINGS_SET,
+            &json!({"key": "cover.animated", "value": false}),
+        )
+        .unwrap();
+    assert_eq!(set, json!({"key": "cover.animated", "value": false}));
+
+    for params in [
+        json!({"key": "cover.quality", "value": "ultra"}),
+        json!({"key": "cover.quality", "value": 640}),
+        json!({"key": "cover.quality", "value": null}),
+        json!({"key": "cover.quality", "value": "HIGH"}),
+        json!({"key": "cover.animated", "value": "true"}),
+        json!({"key": "cover.animated", "value": 1}),
+        json!({"key": "cover.animated"}),
+        json!({"value": true}),
+        Value::Null,
+    ] {
+        let error = harness
+            .dispatch(methods::SETTINGS_SET, &params)
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    for params in [json!({}), json!({"key": 3}), Value::Null] {
+        let error = harness
+            .dispatch(methods::SETTINGS_GET, &params)
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    for key in ["theme", "quality.requested", "cover", ""] {
+        let error = harness
+            .dispatch(methods::SETTINGS_GET, &json!({"key": key}))
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{key}");
+        let error = harness
+            .dispatch(methods::SETTINGS_SET, &json!({"key": key, "value": "x"}))
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{key}");
+    }
+
+    let reloaded = Harness::stopped();
+    let dispatcher = reloaded.dispatcher.with_settings(settings_path);
+    let quality = reloaded
+        .runtime
+        .block_on(dispatcher.dispatch(methods::SETTINGS_GET, &json!({"key": "cover.quality"})))
+        .unwrap();
+    assert_eq!(quality["value"], "high");
+    let animated = reloaded
+        .runtime
+        .block_on(dispatcher.dispatch(methods::SETTINGS_GET, &json!({"key": "cover.animated"})))
+        .unwrap();
+    assert_eq!(animated["value"], false);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn video_get_resolves_the_clip_size_from_the_stored_quality() {
+    let (harness, fetcher, _settings, dir) = harness_with_videos("size", true);
+    let params = json!({"video_id": "aa/bb/cc"});
+
+    let first = harness.dispatch(methods::VIDEO_GET, &params).unwrap();
+    assert_eq!(first["mime"], "video/mp4");
+    let urls = fetcher.urls.lock().unwrap().clone();
+    assert_eq!(
+        urls,
+        vec!["https://resources.tidal.com/videos/aa/bb/cc/1280x1280.mp4"]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn video_get_without_settings_uses_the_standard_size_and_validates_params() {
+    let (harness, fetcher, _settings, dir) = harness_with_videos("nosettings", false);
+    harness
+        .dispatch(methods::VIDEO_GET, &json!({"video_id": "aa/bb"}))
+        .unwrap();
+    assert_eq!(
+        fetcher.urls.lock().unwrap().as_slice(),
+        ["https://resources.tidal.com/videos/aa/bb/1280x1280.mp4"]
+    );
+    for params in [
+        json!({}),
+        json!({"video_id": ""}),
+        json!({"video_id": "t:00112233445566778899aabbccddeeff"}),
+        json!({"video_id": "https://resources.tidal.com/videos/a/b/640x640.mp4"}),
+        json!({"video_id": "aa/bb", "size": 1280}),
+        Value::Null,
+    ] {
+        let result = harness.dispatch(methods::VIDEO_GET, &params);
+        if params.get("size").is_some() {
+            assert!(result.is_ok());
+            continue;
+        }
+        assert_eq!(
+            result.unwrap_err().code,
+            error_codes::INVALID_REQUEST,
+            "{params}"
+        );
+    }
+    let urls = fetcher.urls.lock().unwrap().clone();
+    assert!(urls
+        .iter()
+        .all(|url| url == "https://resources.tidal.com/videos/aa/bb/1280x1280.mp4"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn video_get_ignores_the_animated_switch_and_the_client_cannot_pick_the_size() {
+    let (harness, fetcher, _settings, dir) = harness_with_videos("switch", true);
+    harness
+        .dispatch(
+            methods::SETTINGS_SET,
+            &json!({"key": "cover.animated", "value": false}),
+        )
+        .unwrap();
+    harness
+        .dispatch(
+            methods::SETTINGS_SET,
+            &json!({"key": "cover.quality", "value": "economy"}),
+        )
+        .unwrap();
+    harness
+        .dispatch(
+            methods::VIDEO_GET,
+            &json!({"video_id": "aa/bb", "size": 1280}),
+        )
+        .unwrap();
+    assert_eq!(
+        fetcher.urls.lock().unwrap().as_slice(),
+        ["https://resources.tidal.com/videos/aa/bb/1280x1280.mp4"]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn library_path_also_provides_the_settings_store() {
+    let path = temp_library_path("settings-from-library");
+    let harness = dispatcher_with_library(path.clone());
+    assert!(harness
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::SETTINGS.to_string()));
+    let set = harness
+        .dispatch(
+            methods::SETTINGS_SET,
+            &json!({"key": "cover.quality", "value": "maximum"}),
+        )
+        .unwrap();
+    assert_eq!(set["value"], "maximum");
+    let _ = std::fs::remove_file(path);
 }

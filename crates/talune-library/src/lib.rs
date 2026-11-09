@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::path::Path;
 use talune_api::{V1Client, V2Client};
 use talune_protocol::payloads::{CatalogItem, Quality};
-use talune_protocol::{item_types, library_kinds, library_limits, library_sorts};
+use talune_protocol::{cover_settings, item_types, library_kinds, library_limits, library_sorts};
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -63,6 +63,11 @@ CREATE TABLE IF NOT EXISTS sync_meta (
   value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_fav_type_created ON favorites (entity_type, created_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_fav_label ON favorites (entity_type, label);
 CREATE INDEX IF NOT EXISTS idx_fav_quality ON favorites (entity_type, audio_quality);
@@ -71,7 +76,7 @@ CREATE INDEX IF NOT EXISTS idx_hist_played ON play_history (played_at DESC);
 "#;
 
 const HISTORY_LIMIT: i64 = 5000;
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -237,7 +242,8 @@ impl Library {
         }
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_fav_album ON favorites (album_id);
-             CREATE INDEX IF NOT EXISTS idx_fav_artist ON favorites (artist_id);",
+             CREATE INDEX IF NOT EXISTS idx_fav_artist ON favorites (artist_id);
+             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);",
         )?;
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -629,6 +635,69 @@ impl Library {
         Ok(())
     }
 
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        let value = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(value)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_requested_quality(&self) -> Result<Quality> {
+        let raw = self.get_setting("quality.requested")?;
+        let quality = raw
+            .as_deref()
+            .and_then(Quality::parse)
+            .unwrap_or(Quality::Lossless);
+        Ok(quality)
+    }
+
+    pub fn save_requested_quality(&self, quality: &Quality) -> Result<()> {
+        self.set_setting("quality.requested", quality.as_str())
+    }
+
+    pub fn load_cover_quality(&self) -> Result<String> {
+        let raw = self.get_setting(cover_settings::KEY_QUALITY)?;
+        let quality = raw
+            .filter(|value| cover_settings::is_quality(value))
+            .unwrap_or_else(|| cover_settings::DEFAULT_QUALITY.to_owned());
+        Ok(quality)
+    }
+
+    pub fn save_cover_quality(&self, quality: &str) -> Result<()> {
+        self.set_setting(cover_settings::KEY_QUALITY, quality)
+    }
+
+    pub fn load_animated_covers(&self) -> Result<bool> {
+        let raw = self.get_setting(cover_settings::KEY_ANIMATED)?;
+        let enabled = match raw.as_deref() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => cover_settings::DEFAULT_ANIMATED,
+        };
+        Ok(enabled)
+    }
+
+    pub fn save_animated_covers(&self, enabled: bool) -> Result<()> {
+        self.set_setting(
+            cover_settings::KEY_ANIMATED,
+            if enabled { "true" } else { "false" },
+        )
+    }
+
     fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO sync_meta (key, value) VALUES (?1, ?2)
@@ -641,7 +710,7 @@ impl Library {
     pub fn reset(&mut self) -> Result<()> {
         self.conn.execute_batch(
             "DELETE FROM favorites; DELETE FROM downloads; DELETE FROM play_history;
-             DELETE FROM queue_state; DELETE FROM sync_meta; VACUUM;",
+             DELETE FROM queue_state; DELETE FROM sync_meta; DELETE FROM settings; VACUUM;",
         )?;
         Ok(())
     }
@@ -683,6 +752,10 @@ fn item_from_row(kind: LibraryKind, row: &rusqlite::Row<'_>) -> rusqlite::Result
     item.album_id = non_empty(album_id);
     item.artist_id = non_empty(artist_id);
     item.quality = quality.map(Quality::from);
+    item.quality_tier = item
+        .quality
+        .as_ref()
+        .and_then(talune_api::catalog::catalog_quality_tier);
     item.image_id = image_id.filter(|value| !value.trim().is_empty() && !value.contains("://"));
     item.release_date = non_empty(release_date);
     item.duration_ms = duration_ms.map(|value| value.max(0) as u64);
@@ -1270,5 +1343,111 @@ mod tests {
             Err(error) => error,
         };
         assert!(matches!(error, LibraryError::Open(_)), "{error}");
+    }
+
+    #[test]
+    fn requested_quality_persistence_and_fallback() {
+        let mut library = temp();
+        assert_eq!(
+            library.load_requested_quality().unwrap(),
+            super::Quality::Lossless
+        );
+
+        library
+            .save_requested_quality(&super::Quality::HiResLossless)
+            .unwrap();
+        assert_eq!(
+            library.load_requested_quality().unwrap(),
+            super::Quality::HiResLossless
+        );
+
+        library.set_setting("quality.requested", "MQA").unwrap();
+        assert_eq!(
+            library.load_requested_quality().unwrap(),
+            super::Quality::Lossless
+        );
+
+        library.set_setting("quality.requested", "invalid").unwrap();
+        assert_eq!(
+            library.load_requested_quality().unwrap(),
+            super::Quality::Lossless
+        );
+
+        library
+            .save_requested_quality(&super::Quality::High)
+            .unwrap();
+        assert_eq!(
+            library.load_requested_quality().unwrap(),
+            super::Quality::High
+        );
+        library.reset().unwrap();
+        assert_eq!(
+            library.load_requested_quality().unwrap(),
+            super::Quality::Lossless
+        );
+    }
+
+    #[test]
+    fn cover_preferences_default_persist_and_fall_back() {
+        let library = temp();
+        assert_eq!(library.load_cover_quality().unwrap(), "standard");
+        assert!(library.load_animated_covers().unwrap());
+
+        library.save_cover_quality("maximum").unwrap();
+        library.save_animated_covers(false).unwrap();
+        assert_eq!(library.load_cover_quality().unwrap(), "maximum");
+        assert!(!library.load_animated_covers().unwrap());
+
+        library.set_setting("cover.quality", "ultra").unwrap();
+        library.set_setting("cover.animated", "maybe").unwrap();
+        assert_eq!(library.load_cover_quality().unwrap(), "standard");
+        assert!(library.load_animated_covers().unwrap());
+
+        library.save_animated_covers(true).unwrap();
+        assert!(library.load_animated_covers().unwrap());
+    }
+
+    #[test]
+    fn migration_v3_to_v4_creates_settings_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 3;
+             CREATE TABLE favorites (
+               entity_type TEXT NOT NULL,
+               entity_id TEXT NOT NULL,
+               title TEXT NOT NULL,
+               subtitle TEXT,
+               album_id TEXT,
+               artist_id TEXT,
+               created_ms INTEGER NOT NULL,
+               audio_quality TEXT,
+               label TEXT,
+               cover_path TEXT,
+               release_date TEXT,
+               duration_ms INTEGER,
+               explicit INTEGER,
+               description TEXT,
+               item_count INTEGER,
+               synced_at INTEGER NOT NULL,
+               PRIMARY KEY (entity_type, entity_id)
+             );
+             CREATE TABLE downloads (track_id TEXT PRIMARY KEY, path TEXT NOT NULL, quality TEXT, size_bytes INTEGER NOT NULL, downloaded_at INTEGER NOT NULL);
+             CREATE TABLE play_history (id INTEGER PRIMARY KEY AUTOINCREMENT, track_id TEXT NOT NULL, played_at INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0, source TEXT);
+             CREATE TABLE queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT);",
+        )
+        .unwrap();
+        let library = Library { conn };
+        library.migrate().unwrap();
+        let version: i64 = library
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 4);
+        library.set_setting("test.key", "test.val").unwrap();
+        assert_eq!(
+            library.get_setting("test.key").unwrap().as_deref(),
+            Some("test.val")
+        );
     }
 }

@@ -59,7 +59,9 @@ o código vence: corrija o documento antes de continuar.
 | Transporte do engine (cliente) | `crates/talune-engine-pipe` | feito; framing, cliente do named pipe, handshake, sessão, snapshot, `seq`, `Resync`, `Subscribe`, encerramento anunciado, supervisão e fake server ([spec](specs/2026-11-04-engine-pipe-session-protocol.md)); lado servidor no `talune-audio` |
 | Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; home de usuário usa `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`; adaptadores e cliente pendentes ([spec](specs/2026-10-31-catalog-guest.md), [home personalizada](specs/2026-11-01-home-personalized.md)) |
 | Feed por aba na home (wire 1.15) | `talune-api/src/catalog.rs` | feito; `feed` `for_you`/`editorial`/`uploads`, desconhecido `invalid_request`, dedupe por seção, teto de 24 e `compact` ([spec](specs/2026-11-07-home-feed.md)) |
-| Contrato de mensagens | `talune-protocol` | v1.13 no protocolo; core consome 0.11.0 |
+| Bytes de capa (`image.get`) e ticket de mix | `talune-api/src/image_ticket.rs`, `images.rs`, `talune-engine-dispatch` | feito no core, com fetcher injetado nos testes; wire 1.18; o cliente consome por esquema de URI local ([spec](specs/2026-11-08-media-content.md) §13.3) |
+| Capa animada (`video.get`, `video_cover_id`) e preferências de capa (`settings.get`/`settings.set`) | `talune-api/src/videos.rs`, `talune-library`, `talune-engine-dispatch` | feito no core, com fetcher injetado; wire 1.18; o composition root chama `with_images(dir)` e `with_settings(path)` ([spec](specs/2026-11-08-media-content.md) §5) |
+| Contrato de mensagens | `talune-protocol` | wire 1.18 (crate 0.16.0); core consome 0.16.0 |
 
 ## 3. Não implementado
 
@@ -86,9 +88,9 @@ Não afirmar que existe:
 - Detalhe de mix no catálogo: o core resolve o item (`playlist` com
   `subtype=mix`) por `pages/mix?mixId=...` com fallback `playlists/{id}`
   ([home personalizada](specs/2026-11-01-home-personalized.md) §8); capa da
-  home segue placeholder com prefetch planejado
-  ([mix-covers](specs/2026-11-01-mix-covers.md)); o core expõe, o cliente
-  desenha.
+  home usa ticket de imagem servido por `image.get`
+  ([media-content](specs/2026-11-08-media-content.md) §13.3; o cliente ainda
+  precisa pedir os bytes); o core expõe, o cliente desenha.
 
 ## 4. Migração
 

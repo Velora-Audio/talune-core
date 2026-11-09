@@ -1,9 +1,56 @@
 # Status
 
-Data: 2026-11-05. Fase: core portátil na wire 1.13 para a barra do player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 não iniciado.
+Data: 2026-11-08. Fase: core portátil na wire 1.16 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
 
 ## Feito
 
+- Capa animada de álbum e preferências de capa (wire 1.18, protocolo 0.16.0,
+  bump MINOR aprovado pelo dono em 2026-11-08): `videoCover` de `albums/{id}`
+  vira `CatalogItem.video_cover_id` (molde, mesma validação do `image_id`;
+  ausente ou inválido vira campo vazio). Método `video.get` (capability
+  `videos`) no `talune-engine-dispatch` devolve `{ mime: "video/mp4",
+  data_base64 }` via `talune-api/src/videos.rs`: `https://resources.tidal.com/videos/{id}/{n}x{n}.mp4`,
+  host exato, HTTPS sem redirecionamento e sem autorização, teto de 4 MiB,
+  cache próprio no subdiretório `video` do diretório de `Dispatcher::with_images`
+  (512 MiB, LRU, só bytes). `settings.get` e `settings.set` (capability
+  `settings`) persistem `cover.quality` (`economy`/`standard`/`high`/`maximum`,
+  padrão `standard`) e `cover.animated` (padrão `true`) na tabela `settings` da
+  `talune-library` (`Dispatcher::with_settings(path)`; `with_library` também
+  habilita). O core resolve o lado do clipe pela qualidade (320, 640, 750,
+  1280); o cliente não escolhe. `ImageCache` e o download de `images.rs`
+  viraram genéricos por formato, teto e política. Rede real e payload real do
+  `videoCover` não verificados. Spec em
+  `docs/specs/2026-11-08-media-content.md` §5.
+- Capa de mix, rádio e daily por ticket (wire 1.18, bump MINOR aprovado): URL pronta e assinada em `images`, `mixImages`,
+  `detailImages`, `detailMixImages`, `imageLinks` e `graphic.images` com host
+  em `resources.tidal.com`/`images.tidal.com` vira `image_id = "t:" + 32 hex`;
+  a URL fica só em memória (`talune-api/src/image_ticket.rs`, TTL de 30 min,
+  teto de 512). Método `image.get` (capability `images`) no
+  `talune-engine-dispatch` devolve `{ mime, data_base64 }` via
+  `talune-api/src/images.rs`: HTTPS sem redirecionamento, teto de 3 MiB, mime
+  `image/jpeg|png|webp|avif|gif`, cache em disco de 256 MiB com LRU, nome =
+  sha256 da chave, só bytes. O cache recebe o diretório por
+  `Dispatcher::with_images`. Rede real e payload real do TIDAL não verificados.
+  Spec em `docs/specs/2026-11-08-media-content.md` §13.3.
+- Wire 1.17 no core: `queue.shuffle` com `pivot: null` sem âncora, tier
+  `hi_res_192`, rótulo `AAC 320 kbps`/`AAC 96 kbps` para lossy,
+  `CatalogItem.quality_tier`, capa de mix e rádio por URL pública não quadrada,
+  `imageLinks` e `graphic.images`, e `item_count` do mix pelo total real da
+  lista; `play` com `shuffle: true` e `track` com `artists` e `album_id`.
+  Spec em `docs/specs/2026-11-08-v1-17-core-shuffle-tiers-covers.md`.
+- Comandos de transporte do player síncronos (`play`, `pause`, `resume`, `stop`,
+  `seek`, `next`, `previous`, `set_repeat`, `set_shuffle`), duração por
+  fragmentos `moof/trun` em fMP4 de cache (`trim_from_path`), fallback de
+  `duration_ms` do segmento em `track.started`, `TrackDetail` com `artist_id`,
+  `album_id` e `qualities` (`track_qualities`), e `SearchEntry`/`SearchResults`
+  enriquecidos com `image_id`, `duration_ms`, `quality`, `explicit`, `artist_id`,
+  `album_id` e `images`.
+- Implementação das lacunas do player (wire 1.16): mute síncrono e ganho 0 em
+  qualquer saída, trava de volume explicada no snapshot (`exclusive`/`forced`),
+  play com índice inicial, respostas síncronas antes do retorno, persistência da
+  qualidade pedida em SQLite (`talune-library`), normalização de aliases da API
+  sem MQA (`talune-api`) e shuffle de fila nova com início variante por seed.
+  Spec em `talune-protocol/docs/specs/2026-11-08-v1-16-player-gaps.md`.
 - Home roteia por `feed` (wire 1.15): `for_you` mantém
   `pages/for_you` como fonte primária logada; `editorial` usa
   `pages/staff_picks` e falha honesto com `invalid_request` sem página;

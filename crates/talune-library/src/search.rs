@@ -101,6 +101,20 @@ impl Library {
                 Quality::HiResLossless.as_str()
             ],
             |row| {
+                let image_id = row
+                    .get::<_, Option<String>>(8)?
+                    .filter(|v| !v.trim().is_empty() && !v.contains("://"));
+                let duration_ms = row.get::<_, Option<i64>>(9)?.map(|v| v.max(0) as u64);
+                let quality = row
+                    .get::<_, Option<String>>(10)?
+                    .filter(|v| !v.trim().is_empty());
+                let explicit = row.get::<_, Option<i64>>(11)?.map(|v| v != 0);
+                let artist_id = row
+                    .get::<_, Option<String>>(12)?
+                    .filter(|v| !v.trim().is_empty());
+                let album_id = row
+                    .get::<_, Option<String>>(13)?
+                    .filter(|v| !v.trim().is_empty());
                 Ok(SearchRow {
                     entry: SearchEntry {
                         kind,
@@ -108,6 +122,12 @@ impl Library {
                         title: row.get(1)?,
                         subtitle: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                         popularity: 0.0,
+                        image_id,
+                        duration_ms,
+                        quality,
+                        explicit,
+                        artist_id,
+                        album_id,
                     },
                     created_ms: row.get(3)?,
                     synced_at: row.get(4)?,
@@ -164,7 +184,9 @@ fn search_sql(entity_type: &str) -> String {
                 CASE WHEN f.entity_type = 'track'
                      THEN (SELECT MAX(h.played_at) FROM play_history h
                            WHERE h.track_id = f.entity_id)
-                END
+                END,
+                f.cover_path, f.duration_ms, f.audio_quality, f.explicit,
+                f.artist_id, f.album_id
          FROM favorites f
          WHERE f.entity_type = ?1
            AND (?2 = 0 OR {downloads})
