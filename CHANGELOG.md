@@ -7,6 +7,15 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `talune-api`: `image.get` de molde tenta 1280 e desce a escada de
+  `image_limits` em ordem decrescente até o maior tamanho que a origem servir;
+  403/404 descem, erro de rede propaga. A chave de cache vira
+  `id:{id}:max`, estável para o maior tamanho disponível, então a segunda
+  chamada acerta o cache sem repetir os 403. Ticket (URL assinada) segue
+  inalterado.
+
 ### Changed
 
 - Wire 1.19 no core (`talune-protocol` 0.17.0; artefato MINOR `0.1.1` → `0.2.0`).
