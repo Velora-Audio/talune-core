@@ -2236,6 +2236,7 @@ impl Engine {
     }
 
     fn emit(&self, event: PlayerEvent) {
+        self.publish();
         let _ = self.events.send(event);
     }
 

@@ -1772,7 +1772,7 @@ fn player_events_match_the_protocol_fixture() {
 
 #[test]
 fn play_reports_source_and_quality_in_snapshot_and_events() {
-    let mut harness = harness(vec![(1, tone(1, 800, RATE), 0)], false);
+    let mut harness = harness(vec![(1, tone(1, RATE as usize * 30, RATE), 0)], false);
     let source = talune_protocol::payloads::QueueSource {
         kind: "album".to_string(),
         title: "Desire".to_string(),

@@ -93,6 +93,8 @@ Implementação TIDAL: `talune_playback::resolver::TidalResolver`, com
 `device_id`, `mode` e `fallback_reason`.
 
 - `finished` acumula `FinishedTrack { track_id, seconds, completed }`.
+- O snapshot publicado acompanha o último evento emitido: cada evento publica o
+  snapshot antes de sair.
 - `max_seconds` conta áudio ouvido em toda a sessão de reprodução. Pausa não
   conta.
 
