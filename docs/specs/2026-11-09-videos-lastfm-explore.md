@@ -94,3 +94,50 @@ Só o que é navegação (ir). Playback de vídeo não entra na wire:
 - `pages/videos` completo (MULTIPLE_TOP_PROMOTIONS) após `catalog.explore`.
 - Report de perfil/conteúdo (`POST openapi userReports`): forma não
   confirmada (`docs/_reference/tidal-api.md:469`); sem escrita.
+
+## 8. Last.fm no core (implementado em 2026-11-09)
+
+`scrobble.status`, `scrobble.login`, `scrobble.complete` e `scrobble.logout`
+vivem no `talune-engine-dispatch`, com o cliente HTTP em
+`talune-api/src/lastfm.rs`, a fila em `talune-library` (tabela aditiva
+`scrobbles`) e a sessão no `SecretStore` injetado. Capability `scrobble`.
+
+Endpoints públicos do Last.fm (`https://ws.audioscrobbler.com/2.0/`, POST de
+formulário, `format=json`, `api_sig` = MD5 dos parâmetros ordenados mais o
+segredo):
+
+| Operação | Método | Parâmetros |
+| --- | --- | --- |
+| Trocar token por sessão | `auth.getSession` | `token`, `api_key`, `method`, `api_sig`, `format` |
+| Now playing | `track.updateNowPlaying` | `artist`, `track`, `album`, `duration`, `sk` |
+| Scrobble | `track.scrobble` | os mesmos mais `timestamp` |
+
+Autorização pelo fluxo **web** do Last.fm, com callback de loopback no core:
+`scrobble.login` sobe um `TcpListener` em `127.0.0.1:0`, monta
+`https://www.last.fm/api/auth/?api_key=<chave>&cb=http://127.0.0.1:<porta>/lastfm/<login_id>`
+e abre o navegador do sistema nessa URL. `verification_uri` no wire é essa
+mesma URL: só a chave pública e o `cb`, sem token, assinatura ou sessão. O
+fluxo desktop (`auth.getToken`, que põe o token de requisição na URL) é
+proibido. O Last.fm redireciona o navegador para o `cb` com `?token=<token>`;
+o token chega só ao callback do core, que chama `auth.getSession` com `api_sig`
+assinado pelo segredo e grava `{ key, username }` em `SecretStore` sob a conta
+`lastfm.session` — nunca no wire, banco, log ou fixture. O callback responde
+uma página local e encerra; expira em 300 s. `scrobble.complete { login_id }`
+confirma com `{ connected, username }`; antes do callback responde
+`unauthorized` retryable, login desconhecido ou expirado responde
+`invalid_request`. `scrobble.logout` limpa cofre, login pendente e invalida o
+callback em voo por época.
+
+Configuração: `TALUNE_LASTFM_API_KEY` e `TALUNE_LASTFM_API_SECRET` no ambiente
+(ou `.env` local, fora do Git). Sem os dois, `Dispatcher::with_scrobble` não
+cria o serviço: `scrobble.*` responde `unsupported_method` com motivo e a
+capability não é anunciada. A conta de API é a do usuário, criada em
+`https://www.last.fm/api/account/create`.
+
+Regra de envio (R1, no core): a faixa precisa de 30 s ou mais; o scrobble entra
+na fila quando a posição passa de 50% da duração ou de 4 min, o que vier
+primeiro. `now playing` é enviado ao iniciar a faixa. A fila grava `played_at`,
+tenta de novo com backoff exponencial de 60 s a 1 h e só envia com sessão
+conectada. Metadados vêm do `TrackStarted` do player; sem eles, o core resolve
+por `track { id }` da API. O worker só roda com o serviço ligado e não faz rede
+sem sessão.

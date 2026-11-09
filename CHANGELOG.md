@@ -22,6 +22,23 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `talune-api`, `talune-library`, `talune-engine-dispatch`: scrobble Last.fm
+  opt-in da wire 1.19. Cliente assinado (MD5 próprio, `auth.getSession`,
+  `track.updateNowPlaying`, `track.scrobble`) sem chave, token ou sessão no
+  wire. Login pelo fluxo web com callback de loopback no core: `verification_uri`
+  leva só a chave pública e o `cb`, o token chega só ao callback e vira sessão
+  com `api_sig` dentro do core; `auth.getToken` é proibido. Sessão
+  `{ key, username }` só no `SecretStore` injetado (conta `lastfm.session`);
+  fila local na tabela `scrobbles` com reenvio e backoff de 60 s a 1 h; regra
+  de 30 s, 50% ou 4 min e `now playing` no início da faixa. Capability
+  `scrobble` só com `TALUNE_LASTFM_API_KEY` e `TALUNE_LASTFM_API_SECRET`;
+  sem elas, `scrobble.*` responde `unsupported_method` com motivo.
+
+- `talune-engine-dispatch`: `collection.saveLater`, `collection.saveLaterAdd`,
+  `collection.saveLaterRemove` e `collection.purchases` respondem
+  `unsupported_method` com motivo ("sem fonte na API do core") e
+  `collection.extras` não é anunciada, conforme R8.
+
 - `talune-api`, `talune-engine-dispatch`: cache de capas com `cache.stats`,
   `cache.prune` e `cache.clear` (`scope: "covers"`) sobre o cache real de
   imagem e clipe de `Dispatcher::with_images`. Orçamento dividido em 1/3 para

@@ -4,6 +4,29 @@ Data: 2026-11-09. Fase: core portátil na wire 1.19 para o player; áudio nativo
 
 ## Feito
 
+- Scrobble Last.fm opt-in no core (wire 1.19): `scrobble.status`,
+  `scrobble.login`, `scrobble.complete` e `scrobble.logout`, capability
+  `scrobble` anunciada só com `TALUNE_LASTFM_API_KEY` e
+  `TALUNE_LASTFM_API_SECRET` e `with_scrobble` (cofre injetado +
+  `with_library`/`with_settings`). O cliente assinado (MD5, sem dependência
+  nova) está em `talune-api/src/lastfm.rs`; a sessão `{ key, username }` fica
+  só no `SecretStore` (conta `lastfm.session`); a fila fica na tabela
+  `scrobbles` da `talune-library`, com reenvio e backoff. O login usa o fluxo
+  web com callback de loopback no core: `verification_uri` leva só a chave
+  pública e o `cb`, o token chega ao callback e vira `auth.getSession` assinado
+  dentro do core; `auth.getToken` é proibido. Regra de envio: faixa de 30 s ou
+  mais, 50% ou 4 min, com `now playing` no início da faixa. Sem chave,
+  `scrobble.*` responde `unsupported_method` com motivo e a capability não
+  aparece. Spec em `docs/specs/2026-11-09-videos-lastfm-explore.md` §8.
+
+- Coleção extra (wire 1.19): `collection.saveLater`, `collection.saveLaterAdd`,
+  `collection.saveLaterRemove` e `collection.purchases` respondem
+  `unsupported_method` com motivo ("sem fonte na API do core para
+  save-for-later e compras"). `collection.extras` não é anunciada (R8); a API
+  ainda não tem cliente para os endpoints e a forma de 2ª página/compras com
+  item real não foi medida. Spec em
+  `docs/specs/2026-11-09-collection-extra.md` §8.
+
 - Wire 1.19 no core (protocolo 0.17.0, bump MINOR do artefato para 0.2.0):
   `cover.quality` depreciada — `settings.get` devolve sempre `maximum` e
   `settings.set` aceita os quatro valores antigos, aplica `maximum` e devolve
