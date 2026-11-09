@@ -14,6 +14,7 @@ talune-api = { path = "../talune-api" }
 talune-library = { path = "../talune-library" }
 talune-player = { path = "../talune-player" }
 talune-protocol.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true

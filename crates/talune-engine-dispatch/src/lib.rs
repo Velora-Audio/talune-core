@@ -3,16 +3,19 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use talune_api::{parse_quality, Catalog, ImageService, LoginManager, V1Client, VideoService};
-use talune_player::{OutputError, PlayRequest, Player, Repeat};
+use talune_player::{OutputError, PlayRequest, Player, PlayerEvent, Repeat};
 use talune_protocol::{
     capabilities, error_codes, methods,
     payloads::{
         DeviceSelectParams, ExclusiveSetParams, PlayParams, QualitySetParams, QueueSetParams,
         RepeatSetParams, SeekParams, VolumeSetParams,
     },
+    Event,
 };
 
 pub use talune_protocol::ProtocolError;
+
+const EVENT_CAPACITY: usize = 64;
 
 mod auth;
 mod cache;
@@ -43,10 +46,13 @@ pub struct Dispatcher {
     videos: Option<VideoService>,
     settings_path: Option<PathBuf>,
     country: String,
+    play: Mutex<library::PlayTracker>,
+    events: tokio::sync::broadcast::Sender<Event>,
 }
 
 impl Dispatcher {
     pub fn new(player: Arc<Player>) -> Self {
+        let (events, _) = tokio::sync::broadcast::channel(EVENT_CAPACITY);
         Self {
             player,
             queue: Mutex::new(QueueState::default()),
@@ -59,6 +65,8 @@ impl Dispatcher {
             videos: None,
             settings_path: None,
             country: "BR".to_string(),
+            play: Mutex::new(library::PlayTracker::default()),
+            events,
         }
     }
 
@@ -136,6 +144,9 @@ impl Dispatcher {
         if self.library_path.is_some() {
             names.push(capabilities::LIBRARY.to_owned());
         }
+        if self.library_path.is_some() && self.api_client.is_some() && self.api_user.is_some() {
+            names.push(capabilities::LIBRARY_WRITE.to_owned());
+        }
         if self.login.is_some() {
             names.push(capabilities::AUTH.to_owned());
             names.push(capabilities::AUTH_DEVICE.to_owned());
@@ -154,6 +165,22 @@ impl Dispatcher {
             names.push(capabilities::CACHE_COVERS.to_owned());
         }
         names
+    }
+
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    pub fn observe_player_event(&self, event: &PlayerEvent) {
+        let view = self.player.queue();
+        let changed = self
+            .play
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .observe(event, view.source.as_ref(), self.library_path.as_deref());
+        if changed {
+            let _ = self.events.send(library::recents_event());
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -333,7 +360,8 @@ impl Dispatcher {
             | methods::CATALOG_PLAYLIST
             | methods::CATALOG_MORE => {
                 let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
-                let page = catalog::dispatch(api, method, params).await?;
+                let mut page = catalog::dispatch(api, method, params).await?;
+                self.apply_saved(&mut page);
                 serde_json::to_value(page)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "catalog inválido"))
             }
@@ -439,6 +467,43 @@ impl Dispatcher {
                     .ok_or_else(|| unsupported(method))?;
                 library::sync_with(path, client, user).await
             }
+            methods::LIBRARY_SAVE | methods::LIBRARY_REMOVE => {
+                let path = self.library_path.as_deref().ok_or_else(|| {
+                    unsupported_reason(method, "biblioteca local não configurada")
+                })?;
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unauthorized("sessão necessária"))?;
+                let user = self
+                    .api_user
+                    .as_deref()
+                    .ok_or_else(|| unauthorized("sessão necessária"))?;
+                let result = library::save(path, client, user, method, params).await?;
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "biblioteca inválida"))
+            }
+            methods::LIBRARY_RECENTS => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                let result = library::recents(path, params)?;
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "recentes inválidos"))
+            }
+            methods::LIBRARY_RECENTS_REMOVE => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                let result = library::recents_remove(path, params)?;
+                if result.removed {
+                    let _ = self.events.send(library::recents_event());
+                }
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "recentes inválidos"))
+            }
             methods::AUTH_STATUS
             | methods::AUTH_LOGIN
             | methods::AUTH_COMPLETE
@@ -455,6 +520,19 @@ impl Dispatcher {
 
     fn status_value(&self) -> Value {
         serde_json::to_value(self.player.snapshot()).unwrap_or(Value::Null)
+    }
+
+    fn apply_saved(&self, page: &mut talune_protocol::payloads::CatalogPage) {
+        if self.api_user.is_none() {
+            return;
+        }
+        let Some(path) = self.library_path.as_deref() else {
+            return;
+        };
+        let Some(state) = library::saved_state(path) else {
+            return;
+        };
+        library::apply_saved(page, &state);
     }
 
     fn cache_dispatch(&self, method: &str, params: &Value) -> Result<Value, ProtocolError> {
@@ -496,6 +574,17 @@ fn unsupported(method: &str) -> ProtocolError {
         error_codes::UNSUPPORTED_METHOD,
         format!("método não suportado: {method}"),
     )
+}
+
+fn unsupported_reason(method: &str, reason: &str) -> ProtocolError {
+    ProtocolError::new(
+        error_codes::UNSUPPORTED_METHOD,
+        format!("método não suportado: {method} ({reason})"),
+    )
+}
+
+fn unauthorized(message: &str) -> ProtocolError {
+    ProtocolError::new(error_codes::UNAUTHORIZED, message)
 }
 
 fn internal_retryable(error: impl std::fmt::Display) -> ProtocolError {

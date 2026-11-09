@@ -1964,3 +1964,480 @@ fn library_path_also_provides_the_settings_store() {
     assert_eq!(set["value"], "maximum");
     let _ = std::fs::remove_file(path);
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SeenRequest {
+    method: String,
+    path: String,
+    body: String,
+}
+
+fn read_request(stream: &mut std::net::TcpStream) -> SeenRequest {
+    use std::io::Read;
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while let Ok(read) = stream.read(&mut chunk) {
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let header_end = buffer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|index| index + 4)
+        .unwrap_or(buffer.len());
+    let headers = String::from_utf8_lossy(&buffer[..header_end]).to_string();
+    let mut lines = headers.lines();
+    let request_line = lines.next().unwrap_or_default().to_string();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_string();
+    let path = parts.next().unwrap_or_default().to_string();
+    let content_length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                value.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    let mut body = buffer[header_end..].to_vec();
+    while body.len() < content_length {
+        let Ok(read) = stream.read(&mut chunk) else {
+            break;
+        };
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    SeenRequest {
+        method,
+        path,
+        body: String::from_utf8_lossy(&body).to_string(),
+    }
+}
+
+fn mock_server(responses: Vec<u16>) -> (String, Arc<std::sync::Mutex<Vec<SeenRequest>>>) {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    std::thread::spawn(move || {
+        for status in responses {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let request = read_request(&mut stream);
+            record
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(request);
+            let response = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    (base, seen)
+}
+
+fn dispatcher_with_session(base: &str, path: std::path::PathBuf) -> Harness {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base");
+    let dispatcher = Dispatcher::new(player.clone())
+        .with_api(client, "user-1")
+        .with_library(path);
+    Harness {
+        runtime,
+        player,
+        dispatcher,
+    }
+}
+
+#[test]
+fn library_save_and_remove_write_to_favorites_and_the_local_mirror() {
+    let path = temp_library_path("save-artist");
+    let (base, seen) = mock_server(vec![200, 200]);
+    let harness = dispatcher_with_session(&base, path.clone());
+    assert!(harness
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::LIBRARY_WRITE.to_string()));
+
+    let saved = harness
+        .dispatch(methods::LIBRARY_SAVE, &json!({"kind": "artist", "id": "5"}))
+        .unwrap();
+    assert_eq!(saved, json!({"kind": "artist", "id": "5", "saved": true}));
+    {
+        let library = talune_library::Library::open(&path).unwrap();
+        assert!(library
+            .saved_state()
+            .unwrap()
+            .keys
+            .contains("artist\u{1f}5"));
+    }
+    let removed = harness
+        .dispatch(
+            methods::LIBRARY_REMOVE,
+            &json!({"kind": "artist", "id": "5"}),
+        )
+        .unwrap();
+    assert_eq!(
+        removed,
+        json!({"kind": "artist", "id": "5", "saved": false})
+    );
+
+    {
+        let library = talune_library::Library::open(&path).unwrap();
+        let state = library.saved_state().unwrap();
+        assert!(!state.keys.contains("artist\u{1f}5"));
+    }
+    let requests = seen.lock().unwrap_or_else(|error| error.into_inner());
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(
+        requests[0].path,
+        "/users/user-1/favorites/artists?countryCode=BR"
+    );
+    assert_eq!(requests[0].body, "artistIds=5");
+    assert_eq!(requests[1].method, "DELETE");
+    assert_eq!(
+        requests[1].path,
+        "/users/user-1/favorites/artists/5?countryCode=BR"
+    );
+    drop(requests);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn library_save_routes_playlists_and_mixes_to_the_collection_api() {
+    let path = temp_library_path("save-playlist");
+    let mix = "0123456789abcdef0123456789abcd";
+    let (base, seen) = mock_server(vec![200, 200]);
+    let harness = dispatcher_with_session(&base, path.clone());
+    harness
+        .dispatch(
+            methods::LIBRARY_SAVE,
+            &json!({"kind": "playlist", "id": "p-1"}),
+        )
+        .unwrap();
+    harness
+        .dispatch(
+            methods::LIBRARY_SAVE,
+            &json!({"kind": "playlist", "id": mix}),
+        )
+        .unwrap();
+    let requests = seen.lock().unwrap_or_else(|error| error.into_inner());
+    assert_eq!(requests[0].method, "PUT");
+    assert_eq!(
+        requests[0].path,
+        "/v2/my-collection/playlists/folders/add-favorites?folderId=root&uuids=p-1"
+    );
+    assert_eq!(requests[1].method, "PUT");
+    assert_eq!(
+        requests[1].path,
+        format!("/v2/favorites/mixes/add?mixIds={mix}&onArtifactNotFound=FAIL")
+    );
+    drop(requests);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn library_save_falls_back_to_the_singular_form_and_maps_errors() {
+    let path = temp_library_path("save-fallback");
+    let (base, seen) = mock_server(vec![400, 200]);
+    let harness = dispatcher_with_session(&base, path.clone());
+    harness
+        .dispatch(methods::LIBRARY_SAVE, &json!({"kind": "track", "id": "7"}))
+        .unwrap();
+    let requests = seen.lock().unwrap_or_else(|error| error.into_inner());
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].body, "trackIds=7");
+    assert_eq!(requests[1].body, "trackId=7");
+    drop(requests);
+
+    let (base, _) = mock_server(vec![404]);
+    let harness = dispatcher_with_session(&base, path.clone());
+    let error = harness
+        .dispatch(methods::LIBRARY_SAVE, &json!({"kind": "album", "id": "9"}))
+        .unwrap_err();
+    assert_eq!(error.code, error_codes::NOT_FOUND);
+
+    let (base, _) = mock_server(vec![401]);
+    let harness = dispatcher_with_session(&base, path.clone());
+    let error = harness
+        .dispatch(methods::LIBRARY_SAVE, &json!({"kind": "album", "id": "9"}))
+        .unwrap_err();
+    assert_eq!(error.code, error_codes::UNAUTHORIZED);
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn library_write_is_unsupported_without_a_library_and_unauthorized_without_session() {
+    let harness = Harness::stopped();
+    let error = harness
+        .dispatch(methods::LIBRARY_SAVE, &json!({"kind": "album", "id": "1"}))
+        .unwrap_err();
+    assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD);
+
+    let path = temp_library_path("write-no-session");
+    let harness = dispatcher_with_library(path.clone());
+    assert!(!harness
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::LIBRARY_WRITE.to_string()));
+    for method in [methods::LIBRARY_SAVE, methods::LIBRARY_REMOVE] {
+        let error = harness
+            .dispatch(method, &json!({"kind": "album", "id": "1"}))
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::UNAUTHORIZED, "{method}");
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn library_save_rejects_invalid_params_before_the_network() {
+    let path = temp_library_path("save-invalid");
+    let (base, seen) = mock_server(vec![]);
+    let harness = dispatcher_with_session(&base, path.clone());
+    for params in [
+        json!({}),
+        json!({"kind": "", "id": "1"}),
+        json!({"kind": "future", "id": "1"}),
+        json!({"kind": "album", "id": ""}),
+        json!({"kind": "album", "id": "a/b"}),
+        json!({"kind": "album", "id": "1 2"}),
+    ] {
+        let error = harness
+            .dispatch(methods::LIBRARY_SAVE, &params)
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    assert!(seen
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .is_empty());
+    let _ = std::fs::remove_file(path);
+}
+
+fn started_event(track_id: i64) -> talune_player::PlayerEvent {
+    talune_player::PlayerEvent::TrackStarted(talune_protocol::payloads::TrackStarted {
+        track_id,
+        index: 0,
+        format: talune_protocol::payloads::AudioFormat {
+            sample_rate: 44_100,
+            channels: 2,
+            bits: 16,
+            valid_bits: 16,
+        },
+        bit_perfect: false,
+        device: None,
+        device_id: None,
+        mode: None,
+        quality_tier: None,
+        quality_label: None,
+        title: Some("Faixa".to_string()),
+        artist: Some("Artista".to_string()),
+        album: Some("Álbum".to_string()),
+        image_id: Some("alb/1".to_string()),
+        duration_ms: Some(200_000),
+        output: None,
+        converted: None,
+        fallback: None,
+    })
+}
+
+fn ended_event(track_id: i64, seconds: f64, completed: bool) -> talune_player::PlayerEvent {
+    talune_player::PlayerEvent::TrackEnded(talune_protocol::payloads::TrackEnded {
+        track_id,
+        seconds,
+        completed,
+    })
+}
+
+fn album_source() -> talune_protocol::payloads::QueueSource {
+    talune_protocol::payloads::QueueSource {
+        kind: "album".to_string(),
+        title: "Álbum".to_string(),
+        item_type: Some("album".to_string()),
+        item_id: Some("10".to_string()),
+    }
+}
+
+#[test]
+fn recents_count_completed_plays_and_publish_the_change_event() {
+    let path = temp_library_path("recents");
+    let harness = dispatcher_with_library(path.clone());
+    assert!(harness
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::LIBRARY.to_string()));
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+    let mut events = harness.dispatcher.subscribe_events();
+
+    harness.dispatcher.observe_player_event(&started_event(1));
+    harness
+        .dispatcher
+        .observe_player_event(&ended_event(1, 45.0, false));
+
+    let event = events.try_recv().expect("recentsChanged");
+    assert_eq!(
+        event.method,
+        talune_protocol::events::LIBRARY_RECENTS_CHANGED
+    );
+    assert_eq!(event.params, json!({}));
+
+    let result = harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({"day_limit": 7}))
+        .unwrap();
+    let days = result["days"].as_array().expect("days");
+    assert_eq!(days.len(), 1);
+    assert_eq!(days[0]["entries"][0]["kind"], "album");
+    assert_eq!(days[0]["entries"][0]["item_id"], "10");
+    assert_eq!(days[0]["entries"][0]["play_count"], 1);
+    assert_eq!(days[0]["entries"][0]["subtitle"], "Artista");
+    assert_eq!(days[0]["entries"][0]["image_id"], "alb/1");
+
+    let removed = harness
+        .dispatch(
+            methods::LIBRARY_RECENTS_REMOVE,
+            &json!({"kind": "album", "item_id": "10"}),
+        )
+        .unwrap();
+    assert_eq!(removed, json!({"removed": true}));
+    let again = harness
+        .dispatch(
+            methods::LIBRARY_RECENTS_REMOVE,
+            &json!({"kind": "album", "item_id": "10"}),
+        )
+        .unwrap();
+    assert_eq!(again, json!({"removed": false}));
+    let empty = harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({}))
+        .unwrap();
+    assert_eq!(empty, json!({"days": []}));
+
+    let library = talune_library::Library::open(&path).unwrap();
+    assert_eq!(library.stats().unwrap().history, 1);
+    drop(library);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn recents_ignore_short_plays_and_origins_without_a_destination() {
+    let path = temp_library_path("recents-filter");
+    let harness = dispatcher_with_library(path.clone());
+
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+    harness.dispatcher.observe_player_event(&started_event(1));
+    harness
+        .dispatcher
+        .observe_player_event(&ended_event(1, 29.0, false));
+
+    for kind in ["search", "library", "section", "unknown"] {
+        harness.player.set_queue(
+            vec![2],
+            0,
+            Some(talune_protocol::payloads::QueueSource {
+                kind: kind.to_string(),
+                title: "Origem".to_string(),
+                item_type: None,
+                item_id: None,
+            }),
+        );
+        harness.dispatcher.observe_player_event(&started_event(2));
+        harness
+            .dispatcher
+            .observe_player_event(&ended_event(2, 100.0, true));
+    }
+
+    let result = harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({}))
+        .unwrap();
+    assert_eq!(result, json!({"days": []}));
+    let library = talune_library::Library::open(&path).unwrap();
+    assert_eq!(library.stats().unwrap().history, 5);
+    drop(library);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn recents_validate_limits_and_require_a_library() {
+    let path = temp_library_path("recents-invalid");
+    let harness = dispatcher_with_library(path.clone());
+    for params in [json!({"day_limit": 0}), json!({"entry_limit": 101})] {
+        let error = harness
+            .dispatch(methods::LIBRARY_RECENTS, &params)
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    for params in [
+        json!({"kind": "", "item_id": "1"}),
+        json!({"kind": "album"}),
+    ] {
+        let error = harness
+            .dispatch(methods::LIBRARY_RECENTS_REMOVE, &params)
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    let _ = std::fs::remove_file(path);
+
+    let harness = Harness::stopped();
+    for method in [methods::LIBRARY_RECENTS, methods::LIBRARY_RECENTS_REMOVE] {
+        let error = harness.dispatch(method, &json!({})).unwrap_err();
+        assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{method}");
+    }
+}
+
+#[test]
+fn library_query_filters_downloaded_in_the_local_database() {
+    let path = temp_library_path("downloaded");
+    let dir =
+        std::env::temp_dir().join(format!("talune-dispatch-downloads-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("2.flac"), b"x").unwrap();
+    let harness = dispatcher_with_library(path.clone());
+    {
+        let mut library = talune_library::Library::open(&path).unwrap();
+        for id in ["1", "2"] {
+            library.mark_saved("track", id, true).unwrap();
+        }
+        library.index_downloads(&dir).unwrap();
+    }
+    let all = harness
+        .dispatch(methods::LIBRARY_QUERY, &json!({"kind": "tracks"}))
+        .unwrap();
+    assert_eq!(all["total"], 2);
+    let downloaded = harness
+        .dispatch(
+            methods::LIBRARY_QUERY,
+            &json!({"kind": "tracks", "downloaded": true}),
+        )
+        .unwrap();
+    assert_eq!(downloaded["total"], 1);
+    assert_eq!(downloaded["items"][0]["id"], "2");
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_dir_all(dir);
+}
