@@ -4,6 +4,10 @@ Data: 2026-11-09. Fase: core portátil na wire 1.19 para o player; áudio nativo
 
 ## Feito
 
+- Snapshot do player publicado antes de cada evento: `status` lido logo após
+  `playback.state` ou `track.started` já reflete a mudança, sem corrida entre a
+  publicação do fim do tick e a entrega do evento.
+
 - Wire 1.19 no core (protocolo 0.17.0, bump MINOR do artefato para 0.2.0):
   `cover.quality` depreciada — `settings.get` devolve sempre `maximum` e
   `settings.set` aceita os quatro valores antigos, aplica `maximum` e devolve
