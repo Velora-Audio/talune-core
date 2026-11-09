@@ -8,10 +8,13 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 use std::sync::Arc;
 use talune_protocol::payloads::{
-    CatalogDetailParams, CatalogHomeParams, CatalogItem, CatalogMoreParams, CatalogPage,
-    CatalogSection, ImageTemplate, Quality, TrackArtist, TrackDetail,
+    AlbumCredits, AlbumReview, CatalogCreditsParams, CatalogDetailParams, CatalogExploreParams,
+    CatalogHomeParams, CatalogItem, CatalogMoreParams, CatalogPage, CatalogSection,
+    CreditContributor, CreditRole, ImageTemplate, Quality, TrackArtist, TrackCredits, TrackDetail,
 };
-use talune_protocol::{audiences, catalog_feeds, item_types, quality_tiers, section_layouts};
+use talune_protocol::{
+    audiences, catalog_feeds, item_types, quality_tiers, section_kinds, section_layouts,
+};
 
 const API_BASE: &str = "https://api.tidal.com/v1";
 const OPENAPI_BASE: &str = "https://openapi.tidal.com/v2";
@@ -33,6 +36,13 @@ const MAX_RETRY_AFTER_SECS: u64 = 30;
 const HOME_TTL_SECONDS: u64 = 300;
 const DETAIL_TTL_SECONDS: u64 = 600;
 const CLIENT_VERSION: &str = "2026.10.31";
+const CREDITS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const CREDITS_PAGE: u32 = 100;
+const MAX_CREDITS_TRACKS: u64 = 1000;
+const MAX_SIMILAR_ARTISTS: usize = 50;
+const SIMILAR_ARTISTS_PAGES: usize = 3;
+const MAX_EXPLORE_LINKS: usize = 2;
+const LATEST_RELEASE_YEARS: i64 = 1;
 
 const SOURCE_NONE: u8 = 0;
 const SOURCE_LEGACY: u8 = 1;
@@ -141,6 +151,8 @@ struct PageContext {
     limit: u32,
 }
 
+type SectionsAndFeeds = (Vec<CatalogSection>, Vec<String>);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum CatalogFeed {
     #[default]
@@ -205,6 +217,18 @@ impl Catalog {
 
     pub fn with_source(mut self, source: CatalogSource) -> Self {
         self.source = source;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_base_url(mut self, base: impl Into<String>) -> Self {
+        self.base = base.into();
+        self
+    }
+
+    #[cfg(test)]
+    fn with_openapi_base(mut self, base: impl Into<String>) -> Self {
+        self.openapi_base = base.into();
         self
     }
 
@@ -303,6 +327,47 @@ impl Catalog {
             .map_err(|_| CatalogError::Internal("tempo esgotado"))?
     }
 
+    pub async fn album_credits(
+        &self,
+        params: &CatalogCreditsParams,
+    ) -> std::result::Result<AlbumCredits, CatalogError> {
+        let id = numeric_id(&params.id)?;
+        tokio::time::timeout(CREDITS_TIMEOUT, self.album_credits_inner(id))
+            .await
+            .map_err(|_| CatalogError::Internal("tempo esgotado"))?
+    }
+
+    pub async fn explore(
+        &self,
+        params: &CatalogExploreParams,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let context = self.context(
+            params.limit,
+            params.country.as_deref(),
+            params.locale.as_deref(),
+            DEFAULT_HOME_LIMIT,
+        )?;
+        tokio::time::timeout(CALL_TIMEOUT, self.explore_inner(&context, params))
+            .await
+            .map_err(|_| CatalogError::Internal("tempo esgotado"))?
+    }
+
+    pub async fn video(
+        &self,
+        params: &CatalogDetailParams,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let id = numeric_id(&params.id)?;
+        let context = self.context(
+            params.limit,
+            params.country.as_deref(),
+            params.locale.as_deref(),
+            DEFAULT_HOME_LIMIT,
+        )?;
+        tokio::time::timeout(CALL_TIMEOUT, self.video_inner(id, &context))
+            .await
+            .map_err(|_| CatalogError::Internal("tempo esgotado"))?
+    }
+
     fn context(
         &self,
         limit: Option<u32>,
@@ -375,10 +440,10 @@ impl Catalog {
             return Err(CatalogError::InvalidRequest("feed uploads indisponível"));
         }
         let token = self.token().await?;
-        let sections = match feed {
+        let (sections, feeds) = match feed {
             CatalogFeed::Editorial => self.editorial_sections(context, &token.token).await?,
             _ => {
-                let generic = self.generic_sections(context, &token.token).await?;
+                let (generic, feeds) = self.generic_sections(context, &token.token).await?;
                 let status = self.last_status.load(Ordering::Relaxed);
                 let personalized =
                     if token.audience == audiences::USER && self.source != CatalogSource::OpenApi {
@@ -392,10 +457,11 @@ impl Catalog {
                         Vec::new()
                     };
                 self.last_status.store(status, Ordering::Relaxed);
-                home_sections(token.audience, personalized, generic)
+                (home_sections(token.audience, personalized, generic), feeds)
             }
         };
         let mut page = CatalogPage::new(sections);
+        page.feeds = feeds;
         page.audience = Some(token.audience.to_string());
         page.country = Some(context.country.clone());
         page.locale = Some(context.locale.clone());
@@ -409,13 +475,13 @@ impl Catalog {
         &self,
         context: &PageContext,
         token: &str,
-    ) -> std::result::Result<Vec<CatalogSection>, CatalogError> {
+    ) -> std::result::Result<(Vec<CatalogSection>, Vec<String>), CatalogError> {
         for device in PERSONALIZED_DEVICES {
             let value = self
                 .fetch_personal_page("pages/staff_picks", device, context, token)
                 .await;
-            if let Some(sections) = editorial_page(value, context)? {
-                return Ok(sections);
+            if let Some((sections, feeds)) = editorial_page(value, context)? {
+                return Ok((sections, feeds));
             }
         }
         Err(CatalogError::InvalidRequest("feed editorial indisponível"))
@@ -425,7 +491,7 @@ impl Catalog {
         &self,
         context: &PageContext,
         token: &str,
-    ) -> std::result::Result<Vec<CatalogSection>, CatalogError> {
+    ) -> std::result::Result<(Vec<CatalogSection>, Vec<String>), CatalogError> {
         let legacy = if self.source == CatalogSource::OpenApi {
             Err(CatalogError::NotFound)
         } else {
@@ -434,12 +500,18 @@ impl Catalog {
         match legacy {
             Ok(value) => {
                 self.record_source(SOURCE_LEGACY);
-                Ok(normalize_v1_page(&value, context))
+                Ok((
+                    normalize_v1_page(&value, context),
+                    home_feeds(feeds_from(&value)),
+                ))
             }
             Err(CatalogError::NotFound) if self.source != CatalogSource::Legacy => {
                 let value = self.fetch_home_openapi(context, token).await?;
                 self.record_source(SOURCE_OPENAPI);
-                Ok(normalize_v2_page(&value, context))
+                Ok((
+                    normalize_v2_page(&value, context),
+                    home_feeds(feeds_from(&value)),
+                ))
             }
             Err(error) => Err(error),
         }
@@ -534,6 +606,31 @@ impl Catalog {
             {
                 let base = artist_cursor_base(id, kind, title, context);
                 sections.extend(artist_discography_section(&value, context.limit, base));
+            }
+        }
+
+        if let Ok(value) = self
+            .get_json(
+                &format!("artists/{id}/videos"),
+                &self.paged_query(context, context.limit, 0),
+                &token.token,
+            )
+            .await
+        {
+            if let Some(section) = artist_videos_section(&value, context.limit) {
+                sections.push(section);
+            }
+        }
+        if let Some(section) = self.similar_artists_section(id, context, &token).await {
+            sections.push(section);
+        }
+        if let Some(albums) = sections
+            .iter()
+            .find(|section| section.id == "albums")
+            .map(|section| section.items.clone())
+        {
+            if let Some(section) = latest_release_section(albums, utc_today()) {
+                sections.insert(0, section);
             }
         }
 
@@ -876,6 +973,231 @@ impl Catalog {
         page.ttl_seconds = Some(HOME_TTL_SECONDS);
         page.images = image_template(HOME_IMAGE_SIZES);
         Ok(page)
+    }
+
+    async fn album_credits_inner(
+        &self,
+        id: i64,
+    ) -> std::result::Result<AlbumCredits, CatalogError> {
+        let token = self.token().await?;
+        let review = match self
+            .get_json(&format!("albums/{id}/review"), &[], &token.token)
+            .await
+        {
+            Ok(value) => review_from(&value),
+            Err(CatalogError::NotFound) => None,
+            Err(error) => return Err(error),
+        };
+        let credits = self
+            .get_json(&format!("albums/{id}/credits"), &[], &token.token)
+            .await?;
+        let roles = credit_roles(&credits);
+        let mut tracks = Vec::new();
+        let mut offset = 0u64;
+        while offset < MAX_CREDITS_TRACKS {
+            let page = match self
+                .get_json(
+                    &format!("albums/{id}/items/credits"),
+                    &[
+                        ("limit", CREDITS_PAGE.to_string()),
+                        ("offset", offset.to_string()),
+                    ],
+                    &token.token,
+                )
+                .await
+            {
+                Ok(value) => value,
+                Err(CatalogError::NotFound) => break,
+                Err(error) => return Err(error),
+            };
+            let consumed = page
+                .get("items")
+                .and_then(Value::as_array)
+                .map_or(0, |items| items.len() as u64);
+            if consumed == 0 {
+                break;
+            }
+            tracks.extend(track_credits(&page));
+            offset += consumed;
+            let total = page.get("totalNumberOfItems").and_then(Value::as_u64);
+            if total.is_some_and(|total| offset >= total) {
+                break;
+            }
+        }
+        tracks.truncate(MAX_CREDITS_TRACKS as usize);
+        Ok(AlbumCredits {
+            review,
+            roles,
+            tracks,
+        })
+    }
+
+    async fn explore_inner(
+        &self,
+        context: &PageContext,
+        params: &CatalogExploreParams,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let token = self.token().await?;
+        let value = self
+            .get_json("pages/explore", &self.standard_query(context), &token.token)
+            .await?;
+        let mut sections = normalize_v1_page_with_title(&value, context, "Explorar");
+        for path in explore_links(&value).into_iter().take(MAX_EXPLORE_LINKS) {
+            if let Ok(linked) = self
+                .get_json(&path, &self.standard_query(context), &token.token)
+                .await
+            {
+                let linked = normalize_v1_page_with_title(&linked, context, "Novidades");
+                sections = merge_home_sections(sections, linked);
+            }
+        }
+        let mut page = CatalogPage::new(sections);
+        page.audience = Some(token.audience.to_string());
+        page.country = Some(context.country.clone());
+        page.locale = Some(context.locale.clone());
+        page.seed = params.seed.clone();
+        page.ttl_seconds = Some(HOME_TTL_SECONDS);
+        page.images = image_template(HOME_IMAGE_SIZES);
+        Ok(page)
+    }
+
+    async fn video_inner(
+        &self,
+        id: i64,
+        context: &PageContext,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let token = self.token().await?;
+        let value = self
+            .get_json(
+                &format!("videos/{id}"),
+                &self.standard_query(context),
+                &token.token,
+            )
+            .await?;
+        let item = item_from_v1("VIDEO", &value).ok_or(CatalogError::NotFound)?;
+        let sections = self
+            .similar_videos(&id.to_string(), item.artist_id.as_deref(), context, &token)
+            .await;
+        let mut page = CatalogPage::new(sections);
+        page.item = Some(item);
+        page.audience = Some(token.audience.to_string());
+        page.country = Some(context.country.clone());
+        page.locale = Some(context.locale.clone());
+        page.ttl_seconds = Some(DETAIL_TTL_SECONDS);
+        Ok(page)
+    }
+
+    async fn similar_videos(
+        &self,
+        id: &str,
+        artist_id: Option<&str>,
+        context: &PageContext,
+        token: &TokenUse,
+    ) -> Vec<CatalogSection> {
+        let query = vec![
+            (
+                "include",
+                "suggestedVideos,suggestedVideos.thumbnailArt,suggestedVideos.artists".to_string(),
+            ),
+            ("countryCode", context.country.clone()),
+        ];
+        let mut items = match self
+            .get_json_at(
+                &self.openapi_base,
+                &format!("videos/{id}/relationships/suggestedVideos"),
+                &query,
+                &token.token,
+                true,
+            )
+            .await
+        {
+            Ok(value) => openapi_video_items(&value)
+                .into_iter()
+                .take(context.limit as usize)
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        items.retain(|item| item.id != id);
+        if items.is_empty() {
+            if let Some(artist_id) = artist_id {
+                if let Ok(value) = self
+                    .get_json(
+                        &format!("artists/{artist_id}/videos"),
+                        &self.paged_query(context, context.limit, 0),
+                        &token.token,
+                    )
+                    .await
+                {
+                    items = map_items("VIDEO", &value, context.limit);
+                    items.retain(|item| item.id != id);
+                }
+            }
+        }
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let mut section = CatalogSection::new(
+            section_kinds::SIMILAR_VIDEOS,
+            section_kinds::SIMILAR_VIDEOS,
+            "Vídeos relacionados",
+            items,
+        );
+        section.layout = Some(section_layouts::GRID.to_string());
+        vec![section]
+    }
+
+    async fn similar_artists_section(
+        &self,
+        id: i64,
+        context: &PageContext,
+        token: &TokenUse,
+    ) -> Option<CatalogSection> {
+        let mut items = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..SIMILAR_ARTISTS_PAGES {
+            let mut query = vec![
+                (
+                    "include",
+                    "similarArtists,similarArtists.profileArt".to_string(),
+                ),
+                ("countryCode", context.country.clone()),
+            ];
+            if let Some(value) = cursor.as_ref() {
+                query.push(("page[cursor]", value.clone()));
+            }
+            let value = self
+                .get_json_at(
+                    &self.openapi_base,
+                    &format!("artists/{id}/relationships/similarArtists"),
+                    &query,
+                    &token.token,
+                    true,
+                )
+                .await
+                .ok()?;
+            let found = openapi_artist_items(&value);
+            if found.is_empty() {
+                break;
+            }
+            items.extend(found);
+            cursor = jsonapi_next_cursor(&value);
+            if cursor.is_none() || items.len() >= MAX_SIMILAR_ARTISTS {
+                break;
+            }
+        }
+        let mut items = dedupe_items(items);
+        items.truncate(MAX_SIMILAR_ARTISTS);
+        if items.is_empty() {
+            return None;
+        }
+        let mut section = CatalogSection::new(
+            section_kinds::SIMILAR_ARTISTS,
+            section_kinds::SIMILAR_ARTISTS,
+            "Artistas relacionados",
+            items,
+        );
+        section.layout = Some(section_layouts::GRID.to_string());
+        Some(section)
     }
 
     fn standard_query(&self, context: &PageContext) -> Vec<(&'static str, String)> {
@@ -1425,10 +1747,12 @@ fn item_from_v1(kind: &str, value: &Value) -> Option<CatalogItem> {
             Some(item)
         }
         "VIDEO" => {
-            let mut item = CatalogItem::new("video", id, text(value, "title")?);
+            let mut item = CatalogItem::new(item_types::VIDEO, id, text(value, "title")?);
             item.subtitle = artist_names(value);
             item.duration_ms = number(value, "duration").map(|seconds| seconds * 1000);
             item.explicit = boolean(value, "explicit");
+            item.release_date = text(value, "releaseDate");
+            item.artist_id = voice_artist_id(value);
             Some(item)
         }
         _ => None,
@@ -1959,11 +2283,11 @@ fn home_sections(
 fn editorial_page(
     value: std::result::Result<Value, CatalogError>,
     context: &PageContext,
-) -> std::result::Result<Option<Vec<CatalogSection>>, CatalogError> {
+) -> std::result::Result<Option<SectionsAndFeeds>, CatalogError> {
     match value {
         Ok(value) => {
             let sections = normalize_v1_page_with_title(&value, context, "Escolhas da equipe");
-            Ok((!sections.is_empty()).then_some(sections))
+            Ok((!sections.is_empty()).then(|| (sections, home_feeds(feeds_from(&value)))))
         }
         Err(CatalogError::NotFound) => Ok(None),
         Err(error) => Err(error),
@@ -2092,19 +2416,29 @@ fn v2_kind(raw: &str) -> &str {
 fn clean_description(raw: &str) -> String {
     const LIMIT: usize = 2000;
     let mut out = String::with_capacity(raw.len().min(LIMIT));
-    let mut in_tag = false;
     let mut pending_space = false;
-    for character in raw.chars() {
-        if in_tag {
-            if character == '>' {
-                in_tag = false;
-                pending_space = true;
+    let mut chars = raw.char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
+        if character == '<' {
+            for (_, next) in chars.by_ref() {
+                if next == '>' {
+                    break;
+                }
             }
+            pending_space = true;
             continue;
         }
-        if character == '<' {
-            in_tag = true;
-            continue;
+        if character == '[' {
+            let rest = &raw[index + 1..];
+            if let Some(end) = rest.find(']') {
+                let tag = &rest[..end];
+                if is_bracket_tag(tag) {
+                    for _ in 0..tag.chars().count() + 1 {
+                        chars.next();
+                    }
+                    continue;
+                }
+            }
         }
         if character.is_whitespace() {
             pending_space = true;
@@ -2123,6 +2457,429 @@ fn clean_description(raw: &str) -> String {
         out.pop();
     }
     out
+}
+
+fn is_bracket_tag(tag: &str) -> bool {
+    let tag = tag.trim_start();
+    tag.eq_ignore_ascii_case("wimplink")
+        || tag.eq_ignore_ascii_case("/wimplink")
+        || tag.to_ascii_lowercase().starts_with("wimplink ")
+}
+
+fn feeds_from(value: &Value) -> Vec<String> {
+    let mut feeds = Vec::new();
+    for vibe in value
+        .pointer("/header/vibes/items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let feed = match vibe.get("type").and_then(Value::as_str) {
+            Some("STATIC") => catalog_feeds::FOR_YOU,
+            Some("EDITORIAL") => catalog_feeds::EDITORIAL,
+            Some("UPLOADS") => catalog_feeds::UPLOADS,
+            _ => continue,
+        };
+        if !feeds.iter().any(|known| known == feed) {
+            feeds.push(feed.to_string());
+        }
+    }
+    feeds
+}
+
+fn home_feeds(feeds: Vec<String>) -> Vec<String> {
+    if feeds.is_empty() {
+        vec![
+            catalog_feeds::FOR_YOU.to_string(),
+            catalog_feeds::EDITORIAL.to_string(),
+        ]
+    } else {
+        feeds
+    }
+}
+
+fn explore_links(value: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    for module in value
+        .get("rows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|row| {
+            row.get("modules")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+    {
+        if module.get("type").and_then(Value::as_str) != Some("PAGE_LINKS") {
+            continue;
+        }
+        for item in module
+            .get("pagedList")
+            .and_then(|list| list.get("items"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(path) = item
+                .get("apiPath")
+                .and_then(Value::as_str)
+                .and_then(api_path)
+            else {
+                continue;
+            };
+            if path.starts_with("pages/explore_") && !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+
+fn api_path(raw: &str) -> Option<String> {
+    let path = raw.trim();
+    let path = path
+        .strip_prefix("https://api.tidal.com/v1/")
+        .or_else(|| path.strip_prefix("/v1/"))
+        .or_else(|| path.strip_prefix('/'))
+        .unwrap_or(path);
+    (path.starts_with("pages/") && !path.starts_with("pages/data/")).then(|| path.to_string())
+}
+
+fn review_from(value: &Value) -> Option<AlbumReview> {
+    let body = clean_description(value.get("text").and_then(Value::as_str)?);
+    if body.is_empty() {
+        return None;
+    }
+    Some(AlbumReview {
+        source: text(value, "source").unwrap_or_else(|| "TIDAL".to_string()),
+        text: body,
+    })
+}
+
+fn credit_roles(value: &Value) -> Vec<CreditRole> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(credit_role)
+        .collect()
+}
+
+fn credit_role(entry: &Value) -> Option<CreditRole> {
+    let role = text(entry, "type")?;
+    let contributors = entry
+        .get("contributors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(credit_contributor)
+        .collect::<Vec<_>>();
+    if contributors.is_empty() {
+        return None;
+    }
+    Some(CreditRole { role, contributors })
+}
+
+fn credit_contributor(value: &Value) -> Option<CreditContributor> {
+    let name = text(value, "name")?;
+    let artist_id = value.get("id").and_then(|id| {
+        id.as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .or_else(|| id.as_i64().map(|number| number.to_string()))
+    });
+    Some(CreditContributor { name, artist_id })
+}
+
+fn track_credits(value: &Value) -> Vec<TrackCredits> {
+    value
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .get("type")
+                .and_then(Value::as_str)
+                .is_none_or(|kind| kind.eq_ignore_ascii_case("track"))
+        })
+        .filter_map(|entry| {
+            let item = entry.get("item")?;
+            let track_id = item.get("id").and_then(|id| {
+                id.as_i64()
+                    .or_else(|| id.as_str().and_then(|id| id.parse::<i64>().ok()))
+            })?;
+            let roles = credit_roles(entry.get("credits")?);
+            if roles.is_empty() {
+                return None;
+            }
+            Some(TrackCredits { track_id, roles })
+        })
+        .collect()
+}
+
+fn artist_videos_section(value: &Value, limit: u32) -> Option<CatalogSection> {
+    let items = map_items("VIDEO", value, limit);
+    if items.is_empty() {
+        return None;
+    }
+    let mut section = CatalogSection::new(
+        section_kinds::VIDEOS,
+        section_kinds::VIDEOS,
+        "Vídeos",
+        items,
+    );
+    section.layout = Some(section_layouts::GRID.to_string());
+    section.total = value.get("totalNumberOfItems").and_then(Value::as_u64);
+    Some(section)
+}
+
+fn latest_release_section(
+    items: Vec<CatalogItem>,
+    today: (i64, u32, u32),
+) -> Option<CatalogSection> {
+    let cutoff = format!(
+        "{:04}-{:02}-{:02}",
+        today.0 - LATEST_RELEASE_YEARS,
+        today.1,
+        previous_year_day(today.0, today.1, today.2)
+    );
+    let now = format!("{:04}-{:02}-{:02}", today.0, today.1, today.2);
+    let item = items.into_iter().find(|item| {
+        item.release_date
+            .as_deref()
+            .and_then(release_day)
+            .is_some_and(|day| day >= cutoff && day <= now)
+    })?;
+    let mut section = CatalogSection::new(
+        section_kinds::LATEST_RELEASE,
+        section_kinds::LATEST_RELEASE,
+        "Lançamento recente",
+        vec![item],
+    );
+    section.layout = Some(section_layouts::GRID.to_string());
+    Some(section)
+}
+
+fn release_day(raw: &str) -> Option<String> {
+    let day = raw.trim().get(..10)?;
+    let mut parts = day.split('-');
+    let year = parts.next()?;
+    let month = parts.next()?;
+    let date = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if year.len() != 4
+        || month.len() != 2
+        || date.len() != 2
+        || !day
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'-')
+    {
+        return None;
+    }
+    let month: u32 = month.parse().ok()?;
+    let date: u32 = date.parse().ok()?;
+    if !(1..=12).contains(&month) || date == 0 || date > days_in_month(year.parse().ok()?, month) {
+        return None;
+    }
+    Some(day.to_string())
+}
+
+fn previous_year_day(year: i64, month: u32, day: u32) -> u32 {
+    day.min(days_in_month(year - 1, month))
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        _ => 28,
+    }
+}
+
+fn utc_today() -> (i64, u32, u32) {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| (elapsed.as_secs() / 86_400) as i64)
+        .unwrap_or(0);
+    civil_from_days(days)
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let shifted = days + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let day_of_era = (shifted - era * 146_097) as u64;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era as i64 + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
+    let month = (if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    }) as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+fn jsonapi_id(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| value.as_i64().map(|number| number.to_string()))
+}
+
+fn jsonapi_resources(value: &Value) -> Vec<&Value> {
+    value
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|reference| jsonapi_resource(value, reference))
+        .collect()
+}
+
+fn jsonapi_resource<'a>(value: &'a Value, reference: &Value) -> Option<&'a Value> {
+    let kind = reference.get("type").and_then(Value::as_str)?;
+    let id = reference.get("id").and_then(jsonapi_id)?;
+    value
+        .get("included")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|resource| {
+            resource.get("type").and_then(Value::as_str) == Some(kind)
+                && resource
+                    .get("id")
+                    .and_then(jsonapi_id)
+                    .as_deref()
+                    .is_some_and(|found| found == id)
+        })
+}
+
+fn jsonapi_related<'a>(value: &'a Value, resource: &Value, name: &str) -> Vec<&'a Value> {
+    let data = resource
+        .get("relationships")
+        .and_then(|relationships| relationships.get(name))
+        .and_then(|relationship| relationship.get("data"));
+    match data {
+        Some(Value::Array(references)) => references
+            .iter()
+            .filter_map(|reference| jsonapi_resource(value, reference))
+            .collect(),
+        Some(reference @ Value::Object(_)) => {
+            jsonapi_resource(value, reference).into_iter().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn jsonapi_next_cursor(value: &Value) -> Option<String> {
+    if let Some(cursor) = value
+        .pointer("/links/meta/nextCursor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|cursor| !cursor.is_empty())
+    {
+        return Some(cursor.to_string());
+    }
+    let next = value.pointer("/links/next").and_then(Value::as_str)?;
+    let query = next.split_once('?')?.1;
+    url::form_urlencoded::parse(query.as_bytes()).find_map(|(key, cursor)| {
+        (key == "page[cursor]" && !cursor.is_empty()).then(|| cursor.into_owned())
+    })
+}
+
+fn openapi_artist_items(value: &Value) -> Vec<CatalogItem> {
+    jsonapi_resources(value)
+        .into_iter()
+        .filter_map(|resource| openapi_artist_item(value, resource))
+        .collect()
+}
+
+fn openapi_artist_item(value: &Value, resource: &Value) -> Option<CatalogItem> {
+    let id = resource.get("id").and_then(jsonapi_id)?;
+    let attributes = resource.get("attributes").unwrap_or(&Value::Null);
+    let name = text(attributes, "name")?;
+    let mut item = CatalogItem::new(item_types::ARTIST, id, name);
+    item.image_id = jsonapi_related(value, resource, "profileArt")
+        .into_iter()
+        .find_map(artwork_image_id);
+    Some(item)
+}
+
+fn openapi_video_items(value: &Value) -> Vec<CatalogItem> {
+    jsonapi_resources(value)
+        .into_iter()
+        .filter_map(|resource| openapi_video_item(value, resource))
+        .collect()
+}
+
+fn openapi_video_item(value: &Value, resource: &Value) -> Option<CatalogItem> {
+    let id = resource.get("id").and_then(jsonapi_id)?;
+    let attributes = resource.get("attributes").unwrap_or(&Value::Null);
+    let title = text(attributes, "title")?;
+    let mut item = CatalogItem::new(item_types::VIDEO, id, title);
+    item.subtitle = openapi_artist_names(value, resource);
+    item.duration_ms = text(attributes, "duration").and_then(|duration| iso_duration_ms(&duration));
+    item.explicit = attributes.get("explicit").and_then(Value::as_bool);
+    item.release_date = text(attributes, "releaseDate");
+    Some(item)
+}
+
+fn openapi_artist_names(value: &Value, resource: &Value) -> Option<String> {
+    let names = jsonapi_related(value, resource, "artists")
+        .into_iter()
+        .filter_map(|artist| text(artist.get("attributes").unwrap_or(&Value::Null), "name"))
+        .collect::<Vec<_>>();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+fn artwork_image_id(artwork: &Value) -> Option<String> {
+    artwork
+        .get("attributes")
+        .and_then(|attributes| attributes.get("files"))
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|file| file.get("href").and_then(Value::as_str))
+        .find_map(any_ratio_image_id)
+}
+
+fn iso_duration_ms(raw: &str) -> Option<u64> {
+    let rest = raw.trim().strip_prefix("PT")?;
+    let mut total = 0.0f64;
+    let mut number = String::new();
+    let mut unit = false;
+    for character in rest.chars() {
+        match character {
+            '0'..='9' | '.' => number.push(character),
+            'H' | 'M' | 'S' => {
+                let value: f64 = number.parse().ok()?;
+                number.clear();
+                total += match character {
+                    'H' => value * 3600.0,
+                    'M' => value * 60.0,
+                    _ => value,
+                };
+                unit = true;
+            }
+            _ => return None,
+        }
+    }
+    if !number.is_empty() || !unit || !total.is_finite() || total < 0.0 {
+        return None;
+    }
+    Some((total * 1000.0).round() as u64)
 }
 
 fn v2_module_items(
@@ -3338,11 +4095,15 @@ mod tests {
             }]}]}"#,
         )
         .expect("json");
-        let sections = editorial_page(Ok(value), &context(20))
+        let (sections, feeds) = editorial_page(Ok(value), &context(20))
             .expect("editorial")
             .expect("seções");
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].title, "Escolhas da equipe");
+        assert_eq!(
+            feeds,
+            vec![catalog_feeds::FOR_YOU, catalog_feeds::EDITORIAL]
+        );
     }
 
     #[tokio::test]
@@ -3398,5 +4159,427 @@ mod tests {
         let sections = normalize_v1_page(&value, &context(2));
         assert_eq!(sections.len(), 2);
         assert!(sections.iter().all(|section| section.items.len() == 2));
+    }
+
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    fn response(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn server(responses: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorder = seen.clone();
+        std::thread::spawn(move || {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                if let Some(line) = request.lines().next() {
+                    recorder
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .push(line.to_string());
+                }
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (base, seen)
+    }
+
+    fn catalog_with_token() -> Catalog {
+        let store = Arc::new(crate::secret::memory::MemoryStore::new());
+        let tokens = StoredTokens {
+            access_token: "access".to_string(),
+            refresh_token: None,
+            expires_at: crate::store::now_secs() + 3600,
+            token_type: "Bearer".to_string(),
+            scope: None,
+            client_id: "talune-test".to_string(),
+        };
+        crate::store::save_tokens_with(store.as_ref(), &tokens).expect("tokens");
+        let auth = Auth::new(
+            crate::config::Config {
+                client_id: "talune-test".to_string(),
+                client_secret: None,
+                redirect_uri: "http://127.0.0.1/callback".to_string(),
+                scopes: String::new(),
+                country: "BR".to_string(),
+                client_unique_key: None,
+            },
+            store,
+        );
+        Catalog::new(auth)
+    }
+
+    #[test]
+    fn clean_description_strips_wimp_links_and_keeps_loose_brackets() {
+        assert_eq!(
+            clean_description(
+                r#"Born in Detroit, [wimpLink artistId="123"]Some Artist[/wimpLink] began.<br/>Later [work."#
+            ),
+            "Born in Detroit, Some Artist began. Later [work."
+        );
+        assert_eq!(clean_description("<p>a</p>").as_str(), "a");
+    }
+
+    #[test]
+    fn review_requires_text_and_falls_back_to_tidal_as_source() {
+        let review = review_from(&serde_json::json!({
+            "source": "TiVo",
+            "text": "<p>An album [wimpLink albumId=\"9\"]review[/wimpLink].</p>"
+        }))
+        .expect("review");
+        assert_eq!(review.source, "TiVo");
+        assert_eq!(review.text, "An album review.");
+        assert!(review_from(&serde_json::json!({"text": "   "})).is_none());
+        let no_source = review_from(&serde_json::json!({"text": "Text"})).expect("review");
+        assert_eq!(no_source.source, "TIDAL");
+    }
+
+    #[test]
+    fn credits_keep_unknown_roles_and_drop_missing_artist_ids() {
+        let roles = credit_roles(&serde_json::json!([
+            {"type": "Producer", "contributors": [{"name": "Ana", "id": 7}, {"name": "Bia"}]},
+            {"type": "CustomRole", "contributors": [{"name": "Caio", "id": "9"}]},
+            {"type": "", "contributors": [{"name": "Ignorado"}]},
+            {"type": "Empty", "contributors": []}
+        ]));
+        assert_eq!(roles.len(), 2);
+        assert_eq!(roles[0].role, "Producer");
+        assert_eq!(roles[0].contributors[0].artist_id.as_deref(), Some("7"));
+        assert_eq!(roles[0].contributors[1].artist_id, None);
+        assert_eq!(roles[1].role, "CustomRole");
+        assert_eq!(roles[1].contributors[0].artist_id.as_deref(), Some("9"));
+    }
+
+    #[test]
+    fn track_credits_skip_videos_and_inconsistent_ids() {
+        let tracks = track_credits(&serde_json::json!({
+            "items": [
+                {"type": "track", "item": {"id": 1, "title": "A"}, "credits": [{"type": "Producer", "contributors": [{"name": "Ana"}]}]},
+                {"type": "video", "item": {"id": 2}, "credits": [{"type": "Producer", "contributors": [{"name": "Bia"}]}]},
+                {"type": "track", "item": {"id": "abc"}, "credits": [{"type": "Producer", "contributors": [{"name": "Caio"}]}]},
+                {"type": "track", "item": {"id": 3}, "credits": []}
+            ]
+        }));
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].track_id, 1);
+        assert_eq!(tracks[0].roles[0].contributors[0].name, "Ana");
+    }
+
+    #[test]
+    fn latest_release_needs_a_date_inside_the_last_year() {
+        let item = |date: &str| CatalogItem {
+            release_date: Some(date.to_string()),
+            ..CatalogItem::new(item_types::ALBUM, date, "Álbum")
+        };
+        let today = (2026, 11, 9);
+        let recent = latest_release_section(vec![item("2026-02-01")], today).expect("recente");
+        assert_eq!(recent.kind, section_kinds::LATEST_RELEASE);
+        assert_eq!(recent.items.len(), 1);
+        assert!(latest_release_section(vec![item("2025-01-01")], today).is_none());
+        assert!(latest_release_section(vec![item("2027-01-01")], today).is_none());
+        assert!(latest_release_section(Vec::new(), today).is_none());
+        assert!(latest_release_section(vec![item("ontem")], today).is_none());
+        let next_recent =
+            latest_release_section(vec![item("2027-01-01"), item("2026-10-01")], today)
+                .expect("segundo item");
+        assert_eq!(
+            next_recent.items[0].release_date.as_deref(),
+            Some("2026-10-01")
+        );
+    }
+
+    #[test]
+    fn latest_release_compares_the_same_day_of_the_previous_year() {
+        assert_eq!(previous_year_day(2024, 2, 29), 28);
+        assert_eq!(previous_year_day(2025, 2, 28), 28);
+        assert_eq!(previous_year_day(2026, 11, 9), 9);
+    }
+
+    #[test]
+    fn civil_days_round_trip_the_epoch_and_a_known_date() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(20_732), (2026, 10, 6));
+    }
+
+    #[test]
+    fn feeds_come_from_the_server_vibes_and_fall_back_to_v1_tabs() {
+        let value = serde_json::json!({
+            "header": {"vibes": {"items": [
+                {"name": "For you", "type": "STATIC"},
+                {"name": "Staff Picks", "type": "EDITORIAL"},
+                {"name": "Future", "type": "FUTURE"},
+                {"name": "For you", "type": "STATIC"}
+            ]}}
+        });
+        assert_eq!(
+            feeds_from(&value),
+            vec![catalog_feeds::FOR_YOU, catalog_feeds::EDITORIAL]
+        );
+        assert_eq!(
+            home_feeds(Vec::new()),
+            vec![catalog_feeds::FOR_YOU, catalog_feeds::EDITORIAL]
+        );
+        assert_eq!(home_feeds(vec!["custom".into()]), vec!["custom"]);
+    }
+
+    #[test]
+    fn explore_links_keep_only_explore_pages() {
+        let value = serde_json::json!({
+            "rows": [{"modules": [
+                {"type": "PAGE_LINKS", "pagedList": {"items": [
+                    {"title": "New", "apiPath": "/v1/pages/explore_new_music"},
+                    {"title": "Top", "apiPath": "pages/explore_top_music"},
+                    {"title": "Genre", "apiPath": "pages/genre_pop"},
+                    {"title": "Data", "apiPath": "pages/data/explore"}
+                ]}}
+            ]}]
+        });
+        assert_eq!(
+            explore_links(&value),
+            vec!["pages/explore_new_music", "pages/explore_top_music"]
+        );
+    }
+
+    #[test]
+    fn similar_artists_use_profile_art_from_the_included_resources() {
+        let value = serde_json::json!({
+            "data": [{"type": "artists", "id": "10"}, {"type": "artists", "id": "11"}],
+            "included": [
+                {"type": "artists", "id": "10", "attributes": {"name": "Ana"},
+                 "relationships": {"profileArt": {"data": [{"type": "artworks", "id": "art-1"}]}}},
+                {"type": "artists", "id": "11", "attributes": {"name": "Bia"}},
+                {"type": "artworks", "id": "art-1", "attributes": {"files": [
+                    {"href": "https://resources.tidal.com/images/aa/bb/cc/dd/ee/320x320.jpg"}
+                ]}}
+            ]
+        });
+        let items = openapi_artist_items(&value);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Ana");
+        assert_eq!(items[0].image_id.as_deref(), Some("aa/bb/cc/dd/ee"));
+        assert_eq!(items[1].image_id, None);
+    }
+
+    #[test]
+    fn suggested_videos_parse_iso_durations_and_artists() {
+        let value = serde_json::json!({
+            "data": [{"type": "videos", "id": "4002"}],
+            "included": [
+                {"type": "videos", "id": "4002", "attributes": {
+                    "title": "Clipe", "duration": "PT3M5S", "explicit": false, "releaseDate": "2020-05-23"
+                }, "relationships": {"artists": {"data": [{"type": "artists", "id": "10"}]}}},
+                {"type": "artists", "id": "10", "attributes": {"name": "Ana"}}
+            ]
+        });
+        let items = openapi_video_items(&value);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "4002");
+        assert_eq!(items[0].subtitle.as_deref(), Some("Ana"));
+        assert_eq!(items[0].duration_ms, Some(185_000));
+        assert_eq!(items[0].release_date.as_deref(), Some("2020-05-23"));
+        assert!(items[0].image_id.is_none());
+    }
+
+    #[test]
+    fn iso_durations_accept_compact_forms_and_reject_garbage() {
+        assert_eq!(iso_duration_ms("PT1H2M"), Some(3_720_000));
+        assert_eq!(iso_duration_ms("PT12.5S"), Some(12_500));
+        assert_eq!(iso_duration_ms("3:05"), None);
+        assert_eq!(iso_duration_ms("PT"), None);
+    }
+
+    #[tokio::test]
+    async fn album_credits_read_review_release_roles_and_track_roles() {
+        let (base, seen) = server(vec![
+            response("404 Not Found", "{}"),
+            response(
+                "200 OK",
+                r#"[{"type":"Producer","contributors":[{"name":"Ana","id":7},{"name":"Bia"}]}]"#,
+            ),
+            response(
+                "200 OK",
+                r#"{"items":[{"type":"track","item":{"id":1,"title":"A"},"credits":[{"type":"Producer","contributors":[{"name":"Ana"}]}]}],"totalNumberOfItems":1}"#,
+            ),
+        ]);
+        let catalog = catalog_with_token().with_base_url(base);
+        let credits = catalog
+            .album_credits(&CatalogCreditsParams {
+                id: "42".to_string(),
+            })
+            .await
+            .expect("créditos");
+        assert_eq!(credits.review, None);
+        assert_eq!(credits.roles.len(), 1);
+        assert_eq!(credits.roles[0].contributors[1].artist_id, None);
+        assert_eq!(credits.tracks.len(), 1);
+        assert_eq!(credits.tracks[0].track_id, 1);
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(seen.iter().any(|line| line.contains("/albums/42/review")));
+        assert!(seen.iter().any(|line| line.contains("/albums/42/credits")));
+        assert!(seen
+            .iter()
+            .any(|line| line.contains("/albums/42/items/credits")));
+    }
+
+    #[tokio::test]
+    async fn album_credits_cap_the_track_pages_at_one_thousand() {
+        let mut responses = vec![response("404 Not Found", "{}"), response("200 OK", "[]")];
+        for page in 0..10u64 {
+            let items = (0..100)
+                .map(|index| {
+                    serde_json::json!({
+                        "type": "track",
+                        "item": {"id": page * 100 + index + 1},
+                        "credits": [{"type": "Producer", "contributors": [{"name": "P"}]}]
+                    })
+                })
+                .collect::<Vec<_>>();
+            let body = serde_json::to_string(&serde_json::json!({
+                "items": items,
+                "totalNumberOfItems": 5000
+            }))
+            .expect("json");
+            responses.push(response("200 OK", &body));
+        }
+        let (base, seen) = server(responses);
+        let catalog = catalog_with_token().with_base_url(base);
+        let credits = catalog
+            .album_credits(&CatalogCreditsParams {
+                id: "77".to_string(),
+            })
+            .await
+            .expect("créditos");
+        assert_eq!(credits.tracks.len(), 1000);
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        assert_eq!(
+            seen.iter()
+                .filter(|line| line.contains("/albums/77/items/credits"))
+                .count(),
+            10
+        );
+    }
+
+    #[tokio::test]
+    async fn explore_normalizes_the_page_and_follows_explore_links() {
+        let (base, _seen) = server(vec![
+            response(
+                "200 OK",
+                r#"{"rows":[{"modules":[{"id":"links","type":"PAGE_LINKS","pagedList":{"items":[{"title":"New","apiPath":"pages/explore_new_music"}]}}]}]}"#,
+            ),
+            response(
+                "200 OK",
+                r#"{"rows":[{"modules":[{"id":"new","type":"ALBUM_LIST","title":"Novidades","pagedList":{"items":[{"id":1,"title":"A","releaseDate":"2026-01-01"}]}}]}]}"#,
+            ),
+        ]);
+        let catalog = catalog_with_token().with_base_url(base);
+        let page = catalog
+            .explore(&CatalogExploreParams {
+                limit: Some(10),
+                ..CatalogExploreParams::default()
+            })
+            .await
+            .expect("explorar");
+        assert_eq!(page.sections.len(), 1);
+        assert_eq!(page.sections[0].id, "new");
+        assert_eq!(page.sections[0].title, "Novidades");
+        assert_eq!(page.sections[0].items.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn video_reads_metadata_and_openapi_similar_videos() {
+        let (base, seen) = server(vec![
+            response(
+                "200 OK",
+                r#"{"id":4001,"title":"Clipe","duration":185,"imageId":"aa-bb-cc-dd-ee","releaseDate":"2020-05-23","artist":{"id":10,"name":"Ana"},"artists":[{"id":10,"name":"Ana"}]}"#,
+            ),
+            response(
+                "200 OK",
+                r#"{"data":[{"type":"videos","id":"4001"},{"type":"videos","id":"4002"}],"included":[
+                    {"type":"videos","id":"4001","attributes":{"title":"Clipe","duration":"PT3M5S"}},
+                    {"type":"videos","id":"4002","attributes":{"title":"Clipe Dois","duration":"PT2M"},"relationships":{"artists":{"data":[{"type":"artists","id":"11"}]}}},
+                    {"type":"artists","id":"11","attributes":{"name":"Bia"}}
+                ]}"#,
+            ),
+        ]);
+        let catalog = catalog_with_token()
+            .with_base_url(base.clone())
+            .with_openapi_base(base);
+        let page = catalog
+            .video(&CatalogDetailParams {
+                id: "4001".to_string(),
+                limit: None,
+                country: None,
+                locale: None,
+            })
+            .await
+            .expect("vídeo");
+        let item = page.item.expect("item");
+        assert_eq!(item.id, "4001");
+        assert_eq!(item.subtitle.as_deref(), Some("Ana"));
+        assert_eq!(item.duration_ms, Some(185_000));
+        assert_eq!(item.release_date.as_deref(), Some("2020-05-23"));
+        assert!(item.image_id.is_none());
+        let similar = page
+            .sections
+            .iter()
+            .find(|section| section.kind == section_kinds::SIMILAR_VIDEOS)
+            .expect("similares");
+        assert_eq!(similar.items.len(), 1);
+        assert_eq!(similar.items[0].id, "4002");
+        assert!(!similar.items.iter().any(|item| item.id == "4001"));
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(seen
+            .iter()
+            .any(|line| line.contains("/relationships/suggestedVideos")));
+    }
+
+    #[tokio::test]
+    async fn video_falls_back_to_the_artist_videos() {
+        let (base, seen) = server(vec![
+            response(
+                "200 OK",
+                r#"{"id":4001,"title":"Clipe","duration":185,"artist":{"id":10,"name":"Ana"}}"#,
+            ),
+            response("200 OK", r#"{"data":[]}"#),
+            response(
+                "200 OK",
+                r#"{"items":[{"id":4001,"title":"Clipe"},{"id":4003,"title":"Outro"}],"totalNumberOfItems":2}"#,
+            ),
+        ]);
+        let catalog = catalog_with_token()
+            .with_base_url(base.clone())
+            .with_openapi_base(base);
+        let page = catalog
+            .video(&CatalogDetailParams {
+                id: "4001".to_string(),
+                limit: None,
+                country: None,
+                locale: None,
+            })
+            .await
+            .expect("vídeo");
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        let similar = page
+            .sections
+            .iter()
+            .find(|section| section.kind == section_kinds::SIMILAR_VIDEOS)
+            .unwrap_or_else(|| panic!("similares: {seen:?}"));
+        assert_eq!(similar.items.len(), 1);
+        assert_eq!(similar.items[0].id, "4003");
+        assert!(seen.iter().any(|line| line.contains("/artists/10/videos")));
     }
 }

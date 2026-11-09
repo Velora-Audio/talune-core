@@ -5,12 +5,16 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use talune_api::{Catalog, CatalogError};
 use talune_protocol::payloads::{
-    CatalogDetailParams, CatalogHomeParams, CatalogMoreParams, CatalogPage,
+    AlbumCredits, CatalogCreditsParams, CatalogDetailParams, CatalogExploreParams,
+    CatalogHomeParams, CatalogMoreParams, CatalogPage,
 };
 use talune_protocol::{capabilities, catalog_limits, error_codes, methods, ProtocolError};
 
 pub type CatalogFuture<'a> =
     Pin<Box<dyn Future<Output = Result<CatalogPage, CatalogError>> + Send + 'a>>;
+
+pub type CreditsFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<AlbumCredits, CatalogError>> + Send + 'a>>;
 
 pub trait CatalogApi: Send + Sync {
     fn guest_available(&self) -> bool;
@@ -19,6 +23,9 @@ pub trait CatalogApi: Send + Sync {
     fn album<'a>(&'a self, params: &'a CatalogDetailParams) -> CatalogFuture<'a>;
     fn playlist<'a>(&'a self, params: &'a CatalogDetailParams) -> CatalogFuture<'a>;
     fn more<'a>(&'a self, params: &'a CatalogMoreParams) -> CatalogFuture<'a>;
+    fn album_credits<'a>(&'a self, params: &'a CatalogCreditsParams) -> CreditsFuture<'a>;
+    fn explore<'a>(&'a self, params: &'a CatalogExploreParams) -> CatalogFuture<'a>;
+    fn video<'a>(&'a self, params: &'a CatalogDetailParams) -> CatalogFuture<'a>;
 }
 
 impl CatalogApi for Catalog {
@@ -44,6 +51,18 @@ impl CatalogApi for Catalog {
 
     fn more<'a>(&'a self, params: &'a CatalogMoreParams) -> CatalogFuture<'a> {
         Box::pin(async move { Catalog::more(self, params).await })
+    }
+
+    fn album_credits<'a>(&'a self, params: &'a CatalogCreditsParams) -> CreditsFuture<'a> {
+        Box::pin(async move { Catalog::album_credits(self, params).await })
+    }
+
+    fn explore<'a>(&'a self, params: &'a CatalogExploreParams) -> CatalogFuture<'a> {
+        Box::pin(async move { Catalog::explore(self, params).await })
+    }
+
+    fn video<'a>(&'a self, params: &'a CatalogDetailParams) -> CatalogFuture<'a> {
+        Box::pin(async move { Catalog::video(self, params).await })
     }
 }
 
@@ -95,11 +114,39 @@ pub async fn dispatch(
             check_limit(params.limit)?;
             api.more(&params).await.map_err(failure)
         }
+        methods::CATALOG_EXPLORE => {
+            let params = if params.is_null() {
+                CatalogExploreParams::default()
+            } else {
+                decode(params)?
+            };
+            check_limit(params.limit)?;
+            api.explore(&params).await.map_err(failure)
+        }
+        methods::CATALOG_VIDEO => {
+            let params: CatalogDetailParams = decode(params)?;
+            if params.id.trim().is_empty() {
+                return Err(invalid("id inválido"));
+            }
+            check_limit(params.limit)?;
+            api.video(&params).await.map_err(failure)
+        }
         other => Err(ProtocolError::new(
             error_codes::UNSUPPORTED_METHOD,
             format!("método não suportado: {other}"),
         )),
     }
+}
+
+pub async fn album_credits(
+    api: &dyn CatalogApi,
+    params: &Value,
+) -> Result<AlbumCredits, ProtocolError> {
+    let params: CatalogCreditsParams = decode(params)?;
+    if params.id.trim().is_empty() {
+        return Err(invalid("id inválido"));
+    }
+    api.album_credits(&params).await.map_err(failure)
 }
 
 pub fn failure(error: CatalogError) -> ProtocolError {
@@ -207,6 +254,36 @@ mod tests {
                 .push("more".into());
             Box::pin(async move { Ok(self.page.clone()) })
         }
+
+        fn album_credits<'a>(&'a self, _params: &'a CatalogCreditsParams) -> CreditsFuture<'a> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push("album_credits".into());
+            Box::pin(async move {
+                Ok(AlbumCredits {
+                    review: None,
+                    roles: Vec::new(),
+                    tracks: Vec::new(),
+                })
+            })
+        }
+
+        fn explore<'a>(&'a self, _params: &'a CatalogExploreParams) -> CatalogFuture<'a> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push("explore".into());
+            Box::pin(async move { Ok(self.page.clone()) })
+        }
+
+        fn video<'a>(&'a self, _params: &'a CatalogDetailParams) -> CatalogFuture<'a> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push("video".into());
+            Box::pin(async move { Ok(self.page.clone()) })
+        }
     }
 
     #[tokio::test]
@@ -227,6 +304,49 @@ mod tests {
             *fake.seen.lock().unwrap_or_else(|error| error.into_inner()),
             vec!["home", "artist", "album", "playlist", "more"]
         );
+    }
+
+    #[tokio::test]
+    async fn dispatch_routes_album_credits_explore_and_video() {
+        let fake = Fake::new();
+        let credits = album_credits(&fake, &json!({"id": "7"}))
+            .await
+            .expect("albumCredits");
+        assert!(credits.roles.is_empty());
+        let page = dispatch(&fake, methods::CATALOG_EXPLORE, &json!({"limit": 10}))
+            .await
+            .expect("explore");
+        assert_eq!(page.sections.len(), 1);
+        let page = dispatch(&fake, methods::CATALOG_VIDEO, &json!({"id": "9"}))
+            .await
+            .expect("video");
+        assert_eq!(page.sections.len(), 1);
+        assert_eq!(
+            *fake.seen.lock().unwrap_or_else(|error| error.into_inner()),
+            vec!["album_credits", "explore", "video"]
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_album_credits_explore_and_video_stay_local() {
+        let fake = Fake::new();
+        let credits = album_credits(&fake, &json!({"id": " "}))
+            .await
+            .expect_err("créditos");
+        assert_eq!(credits.code, error_codes::INVALID_REQUEST);
+        for (method, params) in [
+            (methods::CATALOG_EXPLORE, json!({"limit": 101})),
+            (methods::CATALOG_VIDEO, json!({"id": " "})),
+            (methods::CATALOG_VIDEO, json!({"id": "1", "limit": 0})),
+        ] {
+            let error = dispatch(&fake, method, &params).await.expect_err(method);
+            assert_eq!(error.code, error_codes::INVALID_REQUEST, "{method}");
+        }
+        assert!(fake
+            .seen
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_empty());
     }
 
     #[tokio::test]
