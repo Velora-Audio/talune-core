@@ -7,6 +7,7 @@ pub mod credential;
 pub mod desktop_session;
 pub mod image_ticket;
 pub mod images;
+pub mod lastfm;
 pub mod manifest;
 pub mod quality;
 pub mod search;
@@ -26,6 +27,10 @@ pub use catalog::{Catalog, CatalogError, CatalogSource};
 pub use config::Config;
 pub use credential::{Candidates, Credential, Flow};
 pub use images::{ImageError, ImageService};
+pub use lastfm::{
+    BrowserOpener, LastFmClient, LastFmError, LastFmSession, LastFmTransport, ScrobbleTrack,
+    SystemBrowser,
+};
 pub use manifest::{BtsManifest, PlaybackInfo};
 pub use quality::{from_playback_info, parse_quality, Ceiling};
 pub use search::{EntityKind, SearchEntry, SearchResults, Suggestion};
