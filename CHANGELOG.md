@@ -7,8 +7,37 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Capas da biblioteca no molde do contrato: `Library::query`,
+  `Library::search` e `library.recentAlbums` devolvem `image_id` com barra
+  (traço do TIDAL normalizado na leitura, validado por
+  `image_limits::is_template_id`), como o catálogo já fazia no core. Antes o
+  id cru com traço falhava na validação do `image.get` e do esquema
+  `talune-cover`, e só a normalização da UI salvava alguns pontos — a busca
+  com escopo `library` e qualquer consumidor fora do `urlDaCapa` ficavam sem
+  capa. O banco continua guardando o cru; sem migração. Gap: sync descarta
+  capa devolvida como URL (só aceita id cru); a validar com o dono em runtime
+  ([spec](docs/specs/library.md) §§2.1–2.2, [busca](docs/specs/search.md)
+  §8).
+
 ### Added
 
+- Toque da origem ao iniciar a faixa: `track.started` com `QueueSource` de
+  `album`, `artist` ou `playlist` com `item_id` atualiza o agregado
+  `recent_origins` na hora (`last_played_at`, título, subtítulo, capa e dono
+  quando não vazios) sem incrementar `play_count`, e publica
+  `library.recentsChanged`. `play_count`, `play_history` e scrobble seguem
+  exigindo execução elegível (`completed` ou 30 s, `PLAY_SECONDS_THRESHOLD`
+  intacto). `Library::touch_recent_origin` e `PlayTracker` no despacho; sem
+  wire nova ([spec](docs/specs/2026-11-09-recents-by-origin.md) §14).
+- `for_you` logada sem base genérica: `Catalog::home` com sessão de usuário
+  consulta só `pages/for_you` (fallback `pages/my_collection_my_mixes`) e nunca
+  `pages/home`, então as seções genéricas ("New Tracks", "New Albums") não
+  entram na home logada. `resolve_for_you_sections` escolhe a fonte pela
+  audiência com fetchers injetáveis; visitante e fonte `OpenApi` seguem só na
+  base. Falha pessoal dura se propaga, `404` nas duas pessoais vira página
+  vazia honesta ([spec](docs/specs/2026-11-07-home-feed.md)).
 - Wire 1.22 no core (`talune-protocol` 0.20.0): `collection.feed { limit? }`
   entrega as novidades de quem o usuário segue sem misturar catálogo
   ([spec](docs/specs/2026-11-10-feed-por-atividade.md)).
@@ -60,6 +89,14 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Fixed
 
+- `library.sync` falhava com `404` em `users//favorites/...` porque o composition
+  root passava `""` como id do usuário. O core agora resolve o id pelo `uid` do
+  token vivo da sessão (`V1Client::session_user_id`, `Dispatcher::with_session_api`):
+  `library.sync`, `library.save` e `library.remove` sem id respondem
+  `unauthorized` antes da rede, e `V1Client::favorite_*`, `add_favorite` e
+  `remove_favorite` recusam usuário vazio ou fora de `[A-Za-z0-9_-]` sem montar a
+  URL. Sem mudança de wire
+  ([spec](docs/specs/2026-11-10-usuario-da-sessao-na-biblioteca.md)).
 - `talune-api`: `image.get` de molde tenta 1280 e desce a escada de
   `image_limits` em ordem decrescente até o maior tamanho que a origem servir;
   403/404 descem, erro de rede propaga. A chave de cache vira

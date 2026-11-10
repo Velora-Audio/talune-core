@@ -91,3 +91,12 @@ CLI `talune catalog-home --limit 20` com a sessão existente em 2026-11-01:
 - O `last_source()` continua reportando apenas a fonte da home base (`v1 pages/home` ou `v2 dynamicPages`). A origem personalizada não muda esse valor.
 - `pages/my_collection_my_mixes` pode vir com título vazio; nesse caso a seção usa "Seus mixes".
 - Não há cache separado para a home personalizada; o TTL da página continua 300 s.
+
+## 9. Revisão de 2026-11-11: `for_you` logada sem `pages/home`
+
+A ordem "pessoais primeiro, `pages/home` depois" (§3, item 7) valia quando a
+home logada misturava as duas origens. Desde a revisão do feed por aba
+([2026-11-07-home-feed.md](2026-11-07-home-feed.md) §4), a `for_you` logada
+traz só as seções pessoais; `pages/home` segue como base do visitante e da
+fonte `OpenApi`. Página pessoal vazia pinta o vazio honesto da Home, sem
+fallback genérico.

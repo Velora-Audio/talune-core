@@ -101,9 +101,7 @@ impl Library {
                 Quality::HiResLossless.as_str()
             ],
             |row| {
-                let image_id = row
-                    .get::<_, Option<String>>(8)?
-                    .filter(|v| !v.trim().is_empty() && !v.contains("://"));
+                let image_id = crate::cover_image_id(row.get(8)?);
                 let duration_ms = row.get::<_, Option<i64>>(9)?.map(|v| v.max(0) as u64);
                 let quality = row
                     .get::<_, Option<String>>(10)?
@@ -718,5 +716,28 @@ mod tests {
         assert_eq!(SearchSort::parse(None), SearchSort::Relevance);
         assert_eq!(SearchSort::parse(Some("listen")), SearchSort::Listen);
         assert_eq!(SearchSort::parse(Some("downloads")), SearchSort::Relevance);
+    }
+
+    #[test]
+    fn search_returns_the_cover_in_the_contract_shape() {
+        let library = search_library();
+        library
+            .conn
+            .execute(
+                "UPDATE favorites SET cover_path = 'aa-bb-cc' WHERE entity_id = '4'",
+                [],
+            )
+            .unwrap();
+        library
+            .conn
+            .execute(
+                "UPDATE favorites SET cover_path = 'https://evil.example/x.jpg' WHERE entity_id = '1'",
+                [],
+            )
+            .unwrap();
+        let results = library.search(&search_request("bjork aria")).unwrap();
+        assert_eq!(results.tracks[0].image_id.as_deref(), Some("aa/bb/cc"));
+        let results = library.search(&search_request("zeta")).unwrap();
+        assert_eq!(results.tracks[0].image_id, None);
     }
 }

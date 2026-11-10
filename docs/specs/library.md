@@ -89,8 +89,12 @@ com `CatalogItem` do protocolo v1.8.
 
 `limit` vai de 1 a 100. `sort` aceita `added`, `alphabetical`, `release` e
 `artist`; valor desconhecido degrada para `added`. `total` é a contagem antes
-de `offset`/`limit`. `image_id` só é preenchido quando `cover_path` não está
-vazio e não contém `://`.
+de `offset`/`limit`. `image_id` sai normalizado para o molde do contrato:
+o cru do `cover_path` (traço do TIDAL) vira barra e só passa o que
+`image_limits::is_template_id` aceita; vazio, URL, ticket `t:` e segmento
+inválido viram ausente. A normalização é do core, na leitura — o banco
+continua guardando o cru e bancos antigos passam a responder no molde sem
+migração.
 
 `downloaded: true` (wire 1.19, `LibraryQueryParams.downloaded`) filtra no
 SQLite: faixa precisa existir em `downloads`; álbum ou artista precisa de ao
@@ -127,6 +131,10 @@ SearchRequest {
 - `types` vazio significa os quatro tipos; cada tipo vira uma seção.
 - `query` vazia devolve resultado vazio.
 - `limit` de 1 a 100 corta cada seção; `total_*` conta antes do corte.
+- `image_id` de cada entrada sai com a mesma normalização da listagem
+  (§2.1): traço vira barra e só passa o que `image_limits::is_template_id`
+  aceita, então o escopo `library` devolve capa válida para `image.get` sem
+  depender de normalização na UI.
 - Ranking lexical reutiliza `SearchEntry::score` do `talune-api`.
 - `random` usa FNV-1a de `seed`, `entity_type` e `entity_id`.
 - `listen` lê `MAX(played_at)` de `play_history`; nunca tocado fica por último.
@@ -145,7 +153,10 @@ porque não existe tabela de faixas por playlist. Detalhes em
   decrescente.
 - O sync grava `releaseDate`, `duration` (segundos viram `duration_ms`),
   `explicit`, `description`, `numberOfTracks` e o id de capa quando a API
-  devolve. Campo ausente mantém o valor anterior.
+  devolve. Campo ausente mantém o valor anterior. O sync só aceita id cru
+  (`cover`, `squareImage`/`image`, `picture` e `album.cover`); capa devolvida
+  como URL é descartada, como o catálogo não faz — gap a validar com o dono
+  em runtime, sem rede nesta entrega.
 - Escrita de favorito: API primeiro, SQLite depois.
   **[Revisão 2026-11-10: proposta de mudança — com a API inalcançável, grava a
   intenção em `pending_saves` e aplica espelho otimista; ver

@@ -134,6 +134,12 @@ impl Dispatcher {
         self
     }
 
+    pub fn with_session_api(mut self, client: V1Client) -> Self {
+        self.api_client = Some(client);
+        self.api_user = None;
+        self
+    }
+
     pub fn with_library(mut self, path: PathBuf) -> Self {
         if let Ok(lib) = Library::open(&path) {
             if let Ok(quality) = lib.load_requested_quality() {
@@ -203,7 +209,7 @@ impl Dispatcher {
         if self.library_path.is_some() {
             names.push(capabilities::LIBRARY.to_owned());
         }
-        if self.library_path.is_some() && self.api_client.is_some() && self.api_user.is_some() {
+        if self.library_path.is_some() && self.api_client.is_some() {
             names.push(capabilities::LIBRARY_WRITE.to_owned());
         }
         if self.login.is_some() {
@@ -650,11 +656,8 @@ impl Dispatcher {
                     .api_client
                     .as_ref()
                     .ok_or_else(|| unsupported(method))?;
-                let user = self
-                    .api_user
-                    .as_deref()
-                    .ok_or_else(|| unsupported(method))?;
-                library::sync_with(path, client, user).await
+                let user = self.session_user(client)?;
+                library::sync_with(path, client, &user).await
             }
             methods::LIBRARY_SAVE | methods::LIBRARY_REMOVE => {
                 let path = self.library_path.as_deref().ok_or_else(|| {
@@ -664,11 +667,8 @@ impl Dispatcher {
                     .api_client
                     .as_ref()
                     .ok_or_else(|| unauthorized("sessão necessária"))?;
-                let user = self
-                    .api_user
-                    .as_deref()
-                    .ok_or_else(|| unauthorized("sessão necessária"))?;
-                let result = library::save(path, client, user, method, params).await?;
+                let user = self.session_user(client)?;
+                let result = library::save(path, client, &user, method, params).await?;
                 serde_json::to_value(result)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "biblioteca inválida"))
             }
@@ -744,12 +744,22 @@ impl Dispatcher {
         }
     }
 
+    fn session_user(&self, client: &V1Client) -> Result<String, ProtocolError> {
+        self.api_user
+            .as_deref()
+            .map(str::trim)
+            .filter(|user| !user.is_empty())
+            .map(str::to_owned)
+            .or_else(|| client.session_user_id())
+            .ok_or_else(|| unauthorized("sessão necessária"))
+    }
+
     fn status_value(&self) -> Value {
         serde_json::to_value(self.player.snapshot()).unwrap_or(Value::Null)
     }
 
     fn apply_saved(&self, page: &mut talune_protocol::payloads::CatalogPage) {
-        if self.api_user.is_none() {
+        if self.api_client.is_none() {
             return;
         }
         let Some(path) = self.library_path.as_deref() else {

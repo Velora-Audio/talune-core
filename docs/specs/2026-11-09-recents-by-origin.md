@@ -1,6 +1,7 @@
 # Recentes por origem (recents-by-origin)
 
-Data: 2026-11-09, rev. sidebar em 2026-11-09. Branch: `docs/recentes-sidebar`.
+Data: 2026-11-09, rev. sidebar em 2026-11-09, rev. toque no início em
+2026-11-10. Branch: `docs/recentes-sidebar`.
 Repo: `talune-core`. Contrato: wire 1.19 (`library.recents`, aprovado).
 Base: `docs/specs/library.md`. Skill: `spec-driven-development`.
 
@@ -101,7 +102,8 @@ padrão 7 dias / 50 entradas) com resultado:
 ## 8. Tabela agregada `recent_origins`
 
 O bruto (`play_history`) continua sendo o registro por execução. A sidebar
-lê um agregado por origem, atualizado por upsert a cada play elegível:
+lê um agregado por origem, atualizado por upsert a cada play elegível e a cada
+início de faixa de origem elegível (§14):
 
 ```sql
 CREATE TABLE recent_origins (
@@ -128,9 +130,10 @@ CREATE INDEX idx_recent_origins_recency ON recent_origins (last_played_at DESC);
   ou atualiza quando o snapshot traz valor não vazio; valor vazio nunca
   apaga o existente. Sem `image_id` a linha continua válida; o cliente
   mostra o espaço de capa (R8).
-- Upsert: `play_count = play_count + 1`,
+- Upsert de execução contada: `play_count = play_count + 1`,
   `last_played_at = max(anterior, played_at)`; `title`, `subtitle`,
   `image_id` e `owner` só sobrescrevem quando o valor novo não é vazio.
+- O toque no início da faixa (§14) usa o mesmo upsert com incremento zero.
 - Só origens elegíveis (§10) entram no agregado. O bruto guarda todas.
 
 ## 9. Quando conta (limiar)
@@ -185,8 +188,8 @@ core; o cliente não filtra nem decide.
 
 ## 12. Evento e remoção
 
-- O core publica `library.recentsChanged` (sem payload) a cada upsert, poda ou
-  remoção do agregado. No `talune-engine-dispatch`, `Dispatcher::observe_player_event`
+- O core publica `library.recentsChanged` (sem payload) a cada upsert (toque ou
+  execução contada), poda ou remoção do agregado. No `talune-engine-dispatch`, `Dispatcher::observe_player_event`
   grava a execução e `Dispatcher::subscribe_events` entrega o evento; o
   composition root só repassa o evento do player e bombeia o canal.
 - Remoção: `Library::remove_recent_origin(kind, item_id)` apaga a linha do
@@ -196,7 +199,8 @@ core; o cliente não filtra nem decide.
 
 - 29 s sem `completed` não conta; 30 s conta; faixa de 12 s com
   `completed` conta.
-- Pular faixa (<30 s, sem `completed`) não cria nem incrementa linha.
+- Pular faixa (<30 s, sem `completed`) não incrementa `play_count` nem grava
+  histórico; a linha da origem elegível já existe pelo toque (§14).
 - Mesma origem em dois dias agrega numa linha com `play_count = 2` e
   `last_played_at` do mais recente.
 - `search`, `library`, `section` e `unknown` ficam no bruto e fora de
@@ -207,3 +211,53 @@ core; o cliente não filtra nem decide.
 - Migração v5→v6 cria o agregado e preserva o bruto.
 - `library.reset` limpa bruto e agregado.
 - Ordem: `last_played_at` decrescente dentro do dia e entre dias.
+- Toque no início: ver os testes de aceitação do §14.
+
+## 14. Toque ao iniciar a faixa (toque ≠ execução contada)
+
+Decisão do dono em 2026-11-10: "Tocados recentemente" só aparecia depois de
+30 s ou faixa completa, e a sidebar parecia parada. A origem passa a
+aparecer com o play, em segundos, análogo ao limiar do "anterior" do player
+(que reinicia a faixa depois de alguns segundos). Sem wire nova: segue
+`library.recents` (wire 1.19) e `library.recentsChanged`.
+
+### 14.1 Dois eventos, duas regras
+
+| | Toque | Execução contada |
+| --- | --- | --- |
+| Gatilho | `track.started` | `track.ended` (ou próxima faixa) com `completed` ou `seconds >= 30` (`PLAY_SECONDS_THRESHOLD`, §9) |
+| Origem | `QueueSource` do início; só `album`, `artist`, `playlist` com `item_id` não vazio (§10) | idem |
+| `last_played_at` | atualiza (é a ordenação) | atualiza |
+| `title`, `subtitle`, `image_id`, `owner` | atualiza quando o valor novo não é vazio | idem |
+| `play_count` | não incrementa | incrementa em 1 |
+| `play_history` | não grava | grava (a linha bruta de `track.ended` continua gravando sempre) |
+| Scrobble | não enfileira | regra própria de `scrobble.rs`, inalterada |
+| `library.recentsChanged` | emite | emite |
+
+- O toque não muda o limiar de 30 s nem o limiar do "anterior" do player.
+- `Library::touch_recent_origin(origin)` faz o upsert com incremento zero e
+  devolve `true` só quando a origem é elegível; `record_play_entry` passa a
+  incremento 1. Os dois dividem `upsert_recent_origin` (poda de 100 incluída).
+- O despacho chama o toque em `PlayTracker::observe` ao ver `track.started`,
+  com a `QueueSource` do player naquele instante; o mesmo evento ainda fecha a
+  execução da faixa anterior, e os dois efeitos viram um único
+  `library.recentsChanged`.
+- Linha criada só pelo toque tem `play_count = 0`. O cliente não deriva nada
+  disso: a contagem exibida continua a do core.
+- Pular faixas em sequência deixa a origem no topo com `play_count` baixo ou
+  zero. É a consequência escolhida: a ordem mede "onde estive tocando", a
+  contagem mede "quanto ouvi".
+- `library.recentsRemove` apaga a linha; a próxima faixa iniciada da mesma
+  origem a recria pelo toque.
+
+### 14.2 Testes de aceitação do toque
+
+- `track.started` de álbum/artista/playlist cria a linha com `play_count = 0`,
+  título, subtítulo e capa do snapshot, e emite `library.recentsChanged`.
+- O toque não grava `play_history` e não conta como execução.
+- Contagem só no elegível: 29 s sem `completed` mantém `play_count = 0`; 30 s
+  passa a 1; toque seguido de execução contada soma uma vez.
+- Toque repetido move a origem para o topo e não altera `play_count`.
+- `search`, `library`, `section`, `unknown` e origem sem `item_id` não tocam e
+  não emitem evento.
+- Campo vazio no toque não apaga valor existente.

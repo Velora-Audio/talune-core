@@ -14,7 +14,8 @@ use std::path::Path;
 use talune_api::{V1Client, V2Client};
 use talune_protocol::payloads::{CatalogItem, Quality, QueueSource, RecentsDay, RecentsEntry};
 use talune_protocol::{
-    cover_settings, item_types, library_kinds, library_limits, library_sorts, repeat_modes,
+    cover_settings, image_limits, item_types, library_kinds, library_limits, library_sorts,
+    repeat_modes,
 };
 
 const SCHEMA: &str = r#"
@@ -923,19 +924,27 @@ impl Library {
         if !eligible {
             return Ok(record);
         }
-        self.upsert_recent_origin(origin, played_at)?;
+        self.upsert_recent_origin(origin, played_at, 1)?;
         record.recents = true;
         Ok(record)
     }
 
-    fn upsert_recent_origin(&self, origin: &PlayOrigin, played_at: i64) -> Result<()> {
+    pub fn touch_recent_origin(&self, origin: &PlayOrigin) -> Result<bool> {
+        if !origin.eligible() {
+            return Ok(false);
+        }
+        self.upsert_recent_origin(origin, now_ms(), 0)?;
+        Ok(true)
+    }
+
+    fn upsert_recent_origin(&self, origin: &PlayOrigin, played_at: i64, plays: i64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO recent_origins
                (origin_key, kind, title, subtitle, item_type, item_id, image_id, owner,
                 play_count, last_played_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?9)
              ON CONFLICT(origin_key) DO UPDATE SET
-               play_count = recent_origins.play_count + 1,
+               play_count = recent_origins.play_count + excluded.play_count,
                last_played_at = MAX(recent_origins.last_played_at, excluded.last_played_at),
                title = CASE WHEN excluded.title <> '' THEN excluded.title
                             ELSE recent_origins.title END,
@@ -952,7 +961,8 @@ impl Library {
                 origin.item_id,
                 origin.image_id,
                 origin.owner,
-                played_at
+                played_at,
+                plays
             ],
         )?;
         self.conn.execute(
@@ -1369,7 +1379,7 @@ fn item_from_row(kind: LibraryKind, row: &rusqlite::Row<'_>) -> rusqlite::Result
         .quality
         .as_ref()
         .and_then(talune_api::catalog::catalog_quality_tier);
-    item.image_id = image_id.filter(|value| !value.trim().is_empty() && !value.contains("://"));
+    item.image_id = cover_image_id(image_id);
     item.release_date = non_empty(release_date);
     item.duration_ms = duration_ms.map(|value| value.max(0) as u64);
     item.explicit = explicit.map(|value| value != 0);
@@ -1381,6 +1391,14 @@ fn item_from_row(kind: LibraryKind, row: &rusqlite::Row<'_>) -> rusqlite::Result
 
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|text| !text.is_empty())
+}
+
+pub(crate) fn cover_image_id(raw: Option<String>) -> Option<String> {
+    let normalized = raw.map(|value| value.trim().replace('-', "/"))?;
+    if normalized.is_empty() || normalized.contains("://") {
+        return None;
+    }
+    image_limits::is_template_id(&normalized).then_some(normalized)
 }
 
 async fn sync_kind(
@@ -2069,6 +2087,43 @@ mod tests {
     }
 
     #[test]
+    fn query_normalizes_raw_cover_id_to_the_contract_shape() {
+        let library = temp();
+        insert(
+            &library,
+            ("track", "1", "Faixa", "", "", 1, "", 0, 0, "", 0),
+        );
+        for (raw, expected) in [
+            ("aa-bb-cc", Some("aa/bb/cc")),
+            ("  aa-bb  ", Some("aa/bb")),
+            ("abc", Some("abc")),
+            ("alb/1", Some("alb/1")),
+            ("", None),
+            ("   ", None),
+            ("https://evil.example/x.jpg", None),
+            ("t:00112233445566778899aabbccddeeff", None),
+            ("/aa", None),
+            ("aa/", None),
+            ("aa//bb", None),
+            ("aa bb", None),
+        ] {
+            library
+                .conn
+                .execute(
+                    "UPDATE favorites SET cover_path = ?1 WHERE entity_id = '1'",
+                    params![raw],
+                )
+                .unwrap();
+            let first = page(&library, "tracks", 50, 0, "added");
+            assert_eq!(
+                first.items[0].image_id.as_deref(),
+                expected,
+                "capa crua {raw:?}"
+            );
+        }
+    }
+
+    #[test]
     fn empty_library_returns_no_items_for_every_kind() {
         let library = temp();
         for kind in ["albums", "artists", "tracks", "playlists", "favorites"] {
@@ -2337,6 +2392,109 @@ mod tests {
             .unwrap();
         assert!(library.recents(7, 50).unwrap().is_empty());
         assert_eq!(library.stats().unwrap().history, 5);
+    }
+
+    #[test]
+    fn touch_hydrates_the_origin_without_counting_a_play() {
+        let library = memory();
+        let origin = play_origin("album", "10");
+        assert!(library.touch_recent_origin(&origin).unwrap());
+        let entry = library.recents(7, 50).unwrap().remove(0).entries.remove(0);
+        assert_eq!(entry.play_count, 0);
+        assert_eq!(entry.title, "Origem");
+        assert_eq!(entry.subtitle.as_deref(), Some("Dono"));
+        assert_eq!(entry.image_id.as_deref(), Some("alb/1"));
+        assert!(entry.last_played_at > 0);
+        assert_eq!(library.stats().unwrap().history, 0);
+    }
+
+    #[test]
+    fn touch_refreshes_recency_and_keeps_the_count() {
+        let library = memory();
+        let origin = play_origin("album", "10");
+        library
+            .record_play_with(1, true, 100.0, "album", Some(&origin))
+            .unwrap();
+        library
+            .conn
+            .execute("UPDATE recent_origins SET last_played_at = 1", [])
+            .unwrap();
+        assert!(library.touch_recent_origin(&origin).unwrap());
+        let entry = library.recents(7, 50).unwrap().remove(0).entries.remove(0);
+        assert_eq!(entry.play_count, 1);
+        assert!(entry.last_played_at > 1);
+    }
+
+    #[test]
+    fn touch_moves_the_origin_to_the_top_of_the_recents() {
+        let library = memory();
+        library
+            .touch_recent_origin(&play_origin("album", "1"))
+            .unwrap();
+        library
+            .touch_recent_origin(&play_origin("playlist", "2"))
+            .unwrap();
+        library
+            .conn
+            .execute(
+                "UPDATE recent_origins SET last_played_at = 1 WHERE item_id = '2'",
+                [],
+            )
+            .unwrap();
+        let entries = library.recents(7, 50).unwrap().remove(0).entries;
+        assert_eq!(entries[0].item_id.as_deref(), Some("1"));
+        library
+            .touch_recent_origin(&play_origin("playlist", "2"))
+            .unwrap();
+        let entries = library.recents(7, 50).unwrap().remove(0).entries;
+        assert_eq!(entries[0].item_id.as_deref(), Some("2"));
+        assert!(entries.iter().all(|entry| entry.play_count == 0));
+    }
+
+    #[test]
+    fn touch_ignores_ineligible_origins() {
+        let library = memory();
+        for kind in ["search", "library", "section", "unknown"] {
+            assert!(!library
+                .touch_recent_origin(&play_origin(kind, "1"))
+                .unwrap());
+        }
+        assert!(!library
+            .touch_recent_origin(&play_origin("album", ""))
+            .unwrap());
+        assert!(library.recents(7, 50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn touch_never_clears_filled_fields() {
+        let library = memory();
+        let mut origin = play_origin("playlist", "p-1");
+        library.touch_recent_origin(&origin).unwrap();
+        origin.title = String::new();
+        origin.subtitle = Some(String::new());
+        origin.image_id = None;
+        origin.owner = None;
+        library.touch_recent_origin(&origin).unwrap();
+        let entry = library.recents(7, 50).unwrap().remove(0).entries.remove(0);
+        assert_eq!(entry.title, "Origem");
+        assert_eq!(entry.subtitle.as_deref(), Some("Dono"));
+        assert_eq!(entry.image_id.as_deref(), Some("alb/1"));
+        assert_eq!(entry.owner.as_deref(), Some("Dono"));
+    }
+
+    #[test]
+    fn touch_then_eligible_play_counts_once() {
+        let library = memory();
+        let origin = play_origin("album", "10");
+        library.touch_recent_origin(&origin).unwrap();
+        library
+            .record_play_with(1, false, 29.0, "album", Some(&origin))
+            .unwrap();
+        assert_eq!(library.recents(7, 50).unwrap()[0].entries[0].play_count, 0);
+        library
+            .record_play_with(1, false, 30.0, "album", Some(&origin))
+            .unwrap();
+        assert_eq!(library.recents(7, 50).unwrap()[0].entries[0].play_count, 1);
     }
 
     #[test]

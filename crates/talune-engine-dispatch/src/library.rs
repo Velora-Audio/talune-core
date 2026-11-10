@@ -242,7 +242,7 @@ impl PlayTracker {
                 Some(&previous),
             );
         }
-        self.started = Some(StartedPlay {
+        let play = StartedPlay {
             track_id: started.track_id,
             started_at: Instant::now(),
             title: started.title.clone(),
@@ -251,7 +251,9 @@ impl PlayTracker {
             image_id: started.image_id.clone(),
             duration_ms: started.duration_ms,
             source: source.cloned(),
-        });
+        };
+        changed.recents |= touch(path, &play);
+        self.started = Some(play);
         changed
     }
 
@@ -294,18 +296,7 @@ fn record(
     let Ok(library) = Library::open(path) else {
         return PlayRecord::default();
     };
-    let origin = source.map(|source| PlayOrigin {
-        kind: source.kind.clone(),
-        title: source.title.clone(),
-        subtitle: started.and_then(|play| play.artist.clone()),
-        item_type: source.item_type.clone(),
-        item_id: source.item_id.clone(),
-        image_id: started.and_then(|play| play.image_id.clone()),
-        owner: started.and_then(|play| play.artist.clone()),
-    });
-    let origin = origin
-        .as_ref()
-        .map(|origin| with_title(origin, started.and_then(|play| play.title.clone())));
+    let origin = play_origin(source, started);
     let track = started.map(|play| PlayedTrack {
         title: play.title.clone(),
         artist: play.artist.clone(),
@@ -325,6 +316,35 @@ fn record(
             track.as_ref(),
         )
         .unwrap_or_default()
+}
+
+fn touch(path: Option<&Path>, started: &StartedPlay) -> bool {
+    let Some(path) = path else {
+        return false;
+    };
+    let Some(origin) = play_origin(started.source.as_ref(), Some(started)) else {
+        return false;
+    };
+    let Ok(library) = Library::open(path) else {
+        return false;
+    };
+    library.touch_recent_origin(&origin).unwrap_or_default()
+}
+
+fn play_origin(source: Option<&QueueSource>, started: Option<&StartedPlay>) -> Option<PlayOrigin> {
+    let origin = source.map(|source| PlayOrigin {
+        kind: source.kind.clone(),
+        title: source.title.clone(),
+        subtitle: started.and_then(|play| play.artist.clone()),
+        item_type: source.item_type.clone(),
+        item_id: source.item_id.clone(),
+        image_id: started.and_then(|play| play.image_id.clone()),
+        owner: started.and_then(|play| play.artist.clone()),
+    })?;
+    Some(with_title(
+        &origin,
+        started.and_then(|play| play.title.clone()),
+    ))
 }
 
 fn with_title(origin: &PlayOrigin, title: Option<String>) -> PlayOrigin {

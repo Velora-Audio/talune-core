@@ -4,6 +4,59 @@ Data: 2026-11-10. Fase: core portátil na wire 1.22 para o player; áudio nativo
 
 ## Feito
 
+- Toque da origem ao iniciar a faixa (2026-11-10). Decisão do dono: "Tocados
+  recentemente" hidrata com o play, não aos 30 s. `track.started` com
+  `QueueSource` de `album`/`artist`/`playlist` com `item_id` chama
+  `Library::touch_recent_origin` (`crates/talune-library/src/lib.rs`) pelo
+  `PlayTracker` (`crates/talune-engine-dispatch/src/library.rs`): atualiza
+  `last_played_at` (ordenação) e título, subtítulo, capa e dono quando não
+  vazios, sem incrementar `play_count`, e emite `library.recentsChanged`.
+  Toque ≠ execução contada: `play_count`, `play_history` e scrobble continuam
+  exigindo `completed` ou 30 s; `PLAY_SECONDS_THRESHOLD` e o limiar do
+  "anterior" do player não mudaram. Kinds `search`, `library`, `section`,
+  `unknown` e origem sem `item_id` não tocam. Sem wire nova. Testes:
+  `touch_*` em `talune-library` (6) e, no despacho,
+  `started_touches_the_origin_and_only_an_eligible_play_counts`,
+  `started_does_not_touch_origins_without_a_destination` e os dois testes de
+  recentes/histórico ajustados ao evento no `started`. Gate: `cargo fmt
+  --check`, `clippy -D warnings`, `cargo test` e `cargo build --release`
+  verdes. Não rodou: o app em execução. Spec em
+  [specs/2026-11-09-recents-by-origin.md](specs/2026-11-09-recents-by-origin.md) §14.
+
+- Capas da biblioteca no molde do contrato (2026-11-10). `Library::query`,
+  `Library::search` e `library.recentAlbums` (via `item_from_row`)
+  normalizam o id cru do `cover_path` na leitura — traço vira barra e só
+  passa o que `image_limits::is_template_id` aceita — em
+  `crates/talune-library/src/lib.rs` (`cover_image_id`) e
+  `crates/talune-library/src/search.rs`. A busca com escopo `library`
+  devolvia `image_id` com traço e o `image.get`/esquema `talune-cover`
+  rejeitavam; agora resolve sem depender da UI. Testes com banco temporário,
+  sem rede: `query_normalizes_raw_cover_id_to_the_contract_shape` e
+  `search_returns_the_cover_in_the_contract_shape`. Gap: sync descarta capa
+  em forma de URL; validar com o dono em runtime. Specs em
+  [specs/library.md](specs/library.md) §§2.1–3 e [specs/search.md](specs/search.md)
+  §8.
+
+- Usuário da sessão no `library.sync` (2026-11-10). Causa do `404` em
+  `users//favorites/tracks`: o root chamava `with_api(client, "")` e nada lia o
+  id, que existe como claim `uid` do access token. `V1Client::session_user_id`
+  lê o token vivo (`TokenSource`) e `Dispatcher::with_session_api` resolve o
+  usuário a cada chamada; sem id, `library.sync`, `library.save` e
+  `library.remove` respondem `unauthorized` antes da rede, e
+  `V1Client::favorite_*`/`add_favorite`/`remove_favorite` recusam usuário vazio
+  ou inseguro sem montar a URL. Testes em `v1.rs` e `tests/dispatch.rs` com
+  servidor local; sem rede real do TIDAL. Banco por usuário segue pendente.
+  Spec em
+  [specs/2026-11-10-usuario-da-sessao-na-biblioteca.md](specs/2026-11-10-usuario-da-sessao-na-biblioteca.md).
+- `for_you` logada sem base genérica (2026-11-11). `Catalog::home` com sessão
+  de usuário consulta só `pages/for_you` (fallback `pages/my_collection_my_mixes`)
+  e nunca `pages/home`; as seções genéricas ("New Tracks", "New Albums") vinham
+  da base concatenada no `for_you`, não do editorial nem do `for_you` em si, por
+  isso a seleção de fonte ficou no core (R1/R2), sem filtro por título na UI.
+  `resolve_for_you_sections` recebe os fetchers e escolhe pela audiência;
+  testes com fetcher injetado provam que a genérica nunca é chamada para
+  logada. Specs `2026-11-07-home-feed.md` (§4) e
+  `2026-11-01-home-personalized.md` (§9).
 - Wire 1.22 no core (protocolo 0.20.0): `collection.feed { limit? }` entrega
   as novidades de quem o usuário segue como `CollectionFeedResult { entries,
   unseen_total, images }`. Lê `feed/activities` na base openapi com

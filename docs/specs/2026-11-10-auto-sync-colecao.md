@@ -54,6 +54,11 @@ espelhos. **Esta spec depende de uma spec/entrega própria do composition root**
 (id do usuário, banco por usuário, rebind no login). Não foi executado nenhum
 `library.sync` real; a conclusão acima vem só da leitura do código.
 
+Atualização 2026-11-10: o id do usuário deixou de ser bloqueio. O core o lê do
+`uid` do token vivo e o root usa `with_session_api`; sem id, `library.sync`
+responde `unauthorized` sem rede ([usuario-da-sessao-na-biblioteca](2026-11-10-usuario-da-sessao-na-biblioteca.md)).
+O banco por usuário e o rebind no login seguem pendentes.
+
 ## 2. Decisão
 
 1. Sincronizar sozinho: no login concluído, na abertura da Coleção e na

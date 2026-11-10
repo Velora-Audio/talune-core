@@ -488,21 +488,35 @@ impl Catalog {
         let (sections, feeds) = match feed {
             CatalogFeed::Editorial => self.editorial_sections(context, &token.token).await?,
             _ => {
-                let (generic, feeds) = self.generic_sections(context, &token.token).await?;
-                let status = self.last_status.load(Ordering::Relaxed);
-                let personalized =
-                    if token.audience == audiences::USER && self.source != CatalogSource::OpenApi {
-                        tokio::time::timeout(
-                            PERSONALIZED_TIMEOUT,
-                            self.fetch_personalized_sections(context, &token.token),
-                        )
-                        .await
-                        .unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
-                self.last_status.store(status, Ordering::Relaxed);
-                (home_sections(token.audience, personalized, generic), feeds)
+                let audience = token.audience;
+                let openapi = self.source == CatalogSource::OpenApi;
+                let token_text = token.token.as_str();
+                resolve_for_you_sections(
+                    audience,
+                    openapi,
+                    || {
+                        let this = self;
+                        async move {
+                            let personal = tokio::time::timeout(
+                                PERSONALIZED_TIMEOUT,
+                                this.fetch_personalized_sections(context, token_text),
+                            )
+                            .await
+                            .map_err(|_| CatalogError::Internal("tempo esgotado"))??;
+                            this.record_source(SOURCE_LEGACY);
+                            Ok(personal)
+                        }
+                    },
+                    || {
+                        let this = self;
+                        async move {
+                            let (generic, feeds) =
+                                this.generic_sections(context, token_text).await?;
+                            Ok((home_sections(audience, Vec::new(), generic), feeds))
+                        }
+                    },
+                )
+                .await?
             }
         };
         let mut page = CatalogPage::new(sections);
@@ -566,26 +580,46 @@ impl Catalog {
         &self,
         context: &PageContext,
         token: &str,
-    ) -> Vec<CatalogSection> {
-        let mut for_you = None;
+    ) -> std::result::Result<SectionsAndFeeds, CatalogError> {
+        let mut for_you: Option<Value> = None;
+        let mut hard_error: Option<CatalogError> = None;
         for device in PERSONALIZED_DEVICES {
-            if let Ok(value) = self
+            match self
                 .fetch_personal_page("pages/for_you", device, context, token)
                 .await
             {
-                for_you = Some(value);
-                break;
+                Ok(value) => {
+                    for_you = Some(value);
+                    break;
+                }
+                Err(CatalogError::NotFound) => {}
+                Err(error) => {
+                    hard_error = Some(error);
+                }
             }
         }
-        let sections = personalized_from_pages(for_you.as_ref(), None, context);
-        if !sections.is_empty() {
-            return sections;
+        if let Some(value) = for_you.as_ref() {
+            let (sections, feeds) = personal_sections_and_feeds(Some(value), None, context);
+            if !sections.is_empty() {
+                return Ok((sections, feeds));
+            }
         }
-        let my_mixes = self
+        match self
             .fetch_personal_page("pages/my_collection_my_mixes", "BROWSER", context, token)
             .await
-            .ok();
-        personalized_from_pages(None, my_mixes.as_ref(), context)
+        {
+            Ok(value) => Ok(personal_sections_and_feeds(
+                for_you.as_ref(),
+                Some(&value),
+                context,
+            )),
+            Err(CatalogError::NotFound) => match (for_you, hard_error) {
+                (Some(value), _) => Ok(personal_sections_and_feeds(Some(&value), None, context)),
+                (None, Some(error)) => Err(error),
+                (None, None) => Ok((Vec::new(), Vec::new())),
+            },
+            Err(error) => Err(error),
+        }
     }
 
     async fn fetch_personal_page(
@@ -2439,6 +2473,40 @@ fn personalized_from_pages(
         .unwrap_or_default()
 }
 
+async fn resolve_for_you_sections<Fp, Fg, FpFut, FgFut>(
+    audience: &str,
+    openapi: bool,
+    fetch_personalized: Fp,
+    fetch_generic: Fg,
+) -> std::result::Result<SectionsAndFeeds, CatalogError>
+where
+    Fp: FnOnce() -> FpFut,
+    FpFut: std::future::Future<Output = std::result::Result<SectionsAndFeeds, CatalogError>>,
+    Fg: FnOnce() -> FgFut,
+    FgFut: std::future::Future<Output = std::result::Result<SectionsAndFeeds, CatalogError>>,
+{
+    if audience == audiences::USER && !openapi {
+        fetch_personalized().await
+    } else {
+        let (generic, feeds) = fetch_generic().await?;
+        Ok((home_sections(audience, Vec::new(), generic), feeds))
+    }
+}
+
+fn personal_sections_and_feeds(
+    for_you: Option<&Value>,
+    my_mixes: Option<&Value>,
+    context: &PageContext,
+) -> SectionsAndFeeds {
+    let sections = personalized_from_pages(for_you, my_mixes, context);
+    let feeds = for_you
+        .map(|value| home_feeds(feeds_from(value)))
+        .filter(|feeds| !feeds.is_empty())
+        .or_else(|| my_mixes.map(|value| home_feeds(feeds_from(value))))
+        .unwrap_or_default();
+    (sections, feeds)
+}
+
 fn home_sections(
     audience: &str,
     personalized: Vec<CatalogSection>,
@@ -3365,6 +3433,145 @@ mod tests {
         let sections = home_sections(audiences::GUEST, personalized, generic);
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].id, "home-tracks");
+    }
+
+    #[tokio::test]
+    async fn for_you_logada_usa_so_a_fonte_pessoal() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let consultou_generica = Arc::new(AtomicBool::new(false));
+        let marca = consultou_generica.clone();
+        let (secoes, _) = resolve_for_you_sections(
+            audiences::USER,
+            false,
+            || async {
+                Ok((
+                    vec![test_section(
+                        "mix_list",
+                        "mod-mixes",
+                        vec![test_item(item_types::PLAYLIST, "mix-1", "Meu Mix 1")],
+                    )],
+                    vec![catalog_feeds::FOR_YOU.to_string()],
+                ))
+            },
+            || async {
+                marca.store(true, Ordering::SeqCst);
+                Ok((Vec::new(), Vec::new()))
+            },
+        )
+        .await
+        .expect("pessoal");
+        assert_eq!(secoes.len(), 1);
+        assert_eq!(secoes[0].id, "mod-mixes");
+        assert!(!consultou_generica.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn for_you_visitante_usa_a_base_generica() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let consultou_pessoal = Arc::new(AtomicBool::new(false));
+        let marca = consultou_pessoal.clone();
+        let (secoes, _) = resolve_for_you_sections(
+            audiences::GUEST,
+            false,
+            || async {
+                marca.store(true, Ordering::SeqCst);
+                Ok((Vec::new(), Vec::new()))
+            },
+            || async {
+                Ok((
+                    vec![test_section(
+                        "track_list",
+                        "home-tracks",
+                        vec![test_item(item_types::TRACK, "1", "Faixa")],
+                    )],
+                    vec![catalog_feeds::FOR_YOU.to_string()],
+                ))
+            },
+        )
+        .await
+        .expect("generica");
+        assert_eq!(secoes.len(), 1);
+        assert_eq!(secoes[0].id, "home-tracks");
+        assert!(!consultou_pessoal.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn for_you_logada_com_fonte_aberta_usa_a_base_generica() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let consultou_pessoal = Arc::new(AtomicBool::new(false));
+        let marca = consultou_pessoal.clone();
+        let (secoes, _) = resolve_for_you_sections(
+            audiences::USER,
+            true,
+            || async {
+                marca.store(true, Ordering::SeqCst);
+                Ok((Vec::new(), Vec::new()))
+            },
+            || async {
+                Ok((
+                    vec![test_section(
+                        "track_list",
+                        "home-tracks",
+                        vec![test_item(item_types::TRACK, "1", "Faixa")],
+                    )],
+                    vec![catalog_feeds::FOR_YOU.to_string()],
+                ))
+            },
+        )
+        .await
+        .expect("generica");
+        assert_eq!(secoes.len(), 1);
+        assert_eq!(secoes[0].id, "home-tracks");
+        assert!(!consultou_pessoal.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn for_you_logada_propaga_falha_da_fonte_pessoal() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let consultou_generica = Arc::new(AtomicBool::new(false));
+        let marca = consultou_generica.clone();
+        let erro = resolve_for_you_sections(
+            audiences::USER,
+            false,
+            || async { Err(CatalogError::Unauthorized) },
+            || async {
+                marca.store(true, Ordering::SeqCst);
+                Ok((Vec::new(), Vec::new()))
+            },
+        )
+        .await
+        .expect_err("sessao");
+        assert!(matches!(erro, CatalogError::Unauthorized));
+        assert!(!consultou_generica.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn paginas_pessoais_sem_conteudo_devolvem_vazio_honesto() {
+        let vazia: Value = serde_json::from_str(r#"{"rows": []}"#).expect("json");
+        let (secoes, _) = personal_sections_and_feeds(None, None, &context(20));
+        assert!(secoes.is_empty());
+        let (secoes, _) = personal_sections_and_feeds(Some(&vazia), None, &context(20));
+        assert!(secoes.is_empty());
+    }
+
+    #[test]
+    fn paginas_pessoais_priorizam_o_for_you_antes_dos_mixes() {
+        let (secoes, _) = personal_sections_and_feeds(
+            Some(&for_you_value()),
+            Some(&my_mixes_value()),
+            &context(20),
+        );
+        assert!(secoes.iter().any(|secao| secao.id == "mod-mixes"));
+        assert!(secoes.iter().all(|secao| secao.id != "mod-my-mixes"));
+        let vazia: Value = serde_json::from_str(r#"{"rows": []}"#).expect("json");
+        let (secoes, _) =
+            personal_sections_and_feeds(Some(&vazia), Some(&my_mixes_value()), &context(20));
+        assert_eq!(secoes.len(), 1);
+        assert_eq!(secoes[0].id, "mod-my-mixes");
     }
 
     #[test]

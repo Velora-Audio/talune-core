@@ -2467,6 +2467,163 @@ fn dispatcher_with_session(base: &str, path: std::path::PathBuf) -> Harness {
     }
 }
 
+const TOKEN_UID_777: &str = "cabecalho.eyJ1aWQiOjc3N30.assinatura";
+
+fn dispatcher_with_session_token(base: &str, token: &str, path: std::path::PathBuf) -> Harness {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let client = V1Client::with_base_url(token.to_string(), "BR", base).expect("base");
+    let dispatcher = Dispatcher::new(player.clone())
+        .with_session_api(client)
+        .with_library(path);
+    Harness {
+        runtime,
+        player,
+        dispatcher,
+    }
+}
+
+#[test]
+fn library_sync_uses_the_user_id_of_the_session_token() {
+    let path = temp_library_path("sync-session-user");
+    let (base, seen) = mock_server(vec![200, 200, 200, 200]);
+    let harness = dispatcher_with_session_token(&base, TOKEN_UID_777, path.clone());
+
+    let stats = harness.dispatch(methods::LIBRARY_SYNC, &json!({})).unwrap();
+    assert_eq!(
+        stats,
+        json!({"tracks": 0, "albums": 0, "artists": 0, "playlists": 0})
+    );
+    let requests = seen.lock().unwrap_or_else(|error| error.into_inner());
+    let paths: Vec<&str> = requests
+        .iter()
+        .map(|request| request.path.split('?').next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            "/users/777/favorites/tracks",
+            "/users/777/favorites/albums",
+            "/users/777/favorites/artists",
+            "/users/777/favorites/playlists",
+        ]
+    );
+    assert!(requests.iter().all(|request| !request.path.contains("//")));
+    drop(requests);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn library_sync_without_a_session_user_is_unauthorized_and_makes_no_request() {
+    for (tag, token) in [("empty", ""), ("opaque", "token-opaco")] {
+        let path = temp_library_path(&format!("sync-no-user-{tag}"));
+        let (base, seen) = mock_server(vec![200]);
+        let harness = dispatcher_with_session_token(&base, token, path.clone());
+
+        let error = harness
+            .dispatch(methods::LIBRARY_SYNC, &json!({}))
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::UNAUTHORIZED, "{tag}");
+        assert!(!error.message.contains("users"), "{}", error.message);
+        if !token.is_empty() {
+            assert!(!error.message.contains(token), "{}", error.message);
+        }
+        assert!(seen
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn library_sync_with_a_blank_explicit_user_falls_back_to_the_session_token() {
+    let path = temp_library_path("sync-blank-explicit");
+    let (base, seen) = mock_server(vec![200, 200, 200, 200]);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let client = V1Client::with_base_url(TOKEN_UID_777.to_string(), "BR", &base).expect("base");
+    let dispatcher = Dispatcher::new(player.clone())
+        .with_api(client, "")
+        .with_library(path.clone());
+    let harness = Harness {
+        runtime,
+        player,
+        dispatcher,
+    };
+
+    harness.dispatch(methods::LIBRARY_SYNC, &json!({})).unwrap();
+    let requests = seen.lock().unwrap_or_else(|error| error.into_inner());
+    assert!(requests
+        .iter()
+        .all(|request| request.path.starts_with("/users/777/favorites/")));
+    drop(requests);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn library_save_without_a_session_user_is_unauthorized_and_makes_no_request() {
+    let path = temp_library_path("save-no-user");
+    let (base, seen) = mock_server(vec![200]);
+    let harness = dispatcher_with_session_token(&base, "", path.clone());
+
+    for method in [methods::LIBRARY_SAVE, methods::LIBRARY_REMOVE] {
+        let error = harness
+            .dispatch(method, &json!({"kind": "artist", "id": "5"}))
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::UNAUTHORIZED, "{method}");
+    }
+    assert!(seen
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .is_empty());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn library_save_uses_the_user_id_of_the_session_token() {
+    let path = temp_library_path("save-session-user");
+    let (base, seen) = mock_server(vec![200]);
+    let harness = dispatcher_with_session_token(&base, TOKEN_UID_777, path.clone());
+    assert!(harness
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::LIBRARY_WRITE.to_string()));
+
+    harness
+        .dispatch(methods::LIBRARY_SAVE, &json!({"kind": "artist", "id": "5"}))
+        .unwrap();
+    let requests = seen.lock().unwrap_or_else(|error| error.into_inner());
+    assert_eq!(
+        requests[0].path,
+        "/users/777/favorites/artists?countryCode=BR"
+    );
+    drop(requests);
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn library_save_and_remove_write_to_favorites_and_the_local_mirror() {
     let path = temp_library_path("save-artist");
@@ -2776,10 +2933,82 @@ fn recents_ignore_short_plays_and_origins_without_a_destination() {
     let result = harness
         .dispatch(methods::LIBRARY_RECENTS, &json!({}))
         .unwrap();
-    assert_eq!(result, json!({"days": []}));
+    let entries = result["days"][0]["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["kind"], "album");
+    assert_eq!(entries[0]["item_id"], "10");
+    assert_eq!(entries[0]["play_count"], 0);
     let library = talune_library::Library::open(&path).unwrap();
     assert_eq!(library.stats().unwrap().history, 5);
     drop(library);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn started_touches_the_origin_and_only_an_eligible_play_counts() {
+    let path = temp_library_path("recents-touch");
+    let harness = dispatcher_with_library(path.clone());
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+    let mut events = harness.dispatcher.subscribe_events();
+
+    harness.dispatcher.observe_player_event(&started_event(1));
+
+    let event = events.try_recv().expect("recentsChanged");
+    assert_eq!(
+        event.method,
+        talune_protocol::events::LIBRARY_RECENTS_CHANGED
+    );
+    assert_eq!(event.params, json!({}));
+    assert!(events.try_recv().is_err());
+    let touched = harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({}))
+        .unwrap();
+    let entry = &touched["days"][0]["entries"][0];
+    assert_eq!(entry["item_id"], "10");
+    assert_eq!(entry["play_count"], 0);
+    assert_eq!(entry["subtitle"], "Artista");
+    assert_eq!(entry["image_id"], "alb/1");
+    let library = talune_library::Library::open(&path).unwrap();
+    assert_eq!(library.stats().unwrap().history, 0);
+    assert_eq!(library.played_tracks(10).unwrap().len(), 0);
+    drop(library);
+
+    harness
+        .dispatcher
+        .observe_player_event(&ended_event(1, 30.0, false));
+    let counted = harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({}))
+        .unwrap();
+    assert_eq!(counted["days"][0]["entries"][0]["play_count"], 1);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn started_does_not_touch_origins_without_a_destination() {
+    let path = temp_library_path("recents-touch-filter");
+    let harness = dispatcher_with_library(path.clone());
+    let mut events = harness.dispatcher.subscribe_events();
+
+    harness.dispatcher.observe_player_event(&started_event(1));
+    for kind in ["search", "library", "section", "unknown"] {
+        harness.player.set_queue(
+            vec![2],
+            0,
+            Some(talune_protocol::payloads::QueueSource {
+                kind: kind.to_string(),
+                title: "Origem".to_string(),
+                item_type: None,
+                item_id: None,
+            }),
+        );
+        harness.dispatcher.observe_player_event(&started_event(2));
+    }
+
+    assert!(events.try_recv().is_err());
+    let result = harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({}))
+        .unwrap();
+    assert_eq!(result, json!({"days": []}));
     let _ = std::fs::remove_file(path);
 }
 
@@ -2944,6 +3173,12 @@ fn history_lists_eligible_plays_newest_first_and_publishes_history_changed() {
     let mut events = harness.dispatcher.subscribe_events();
 
     harness.dispatcher.observe_player_event(&started_event(1));
+    let touched = events.try_recv().expect("recentsChanged no started");
+    assert_eq!(
+        touched.method,
+        talune_protocol::events::LIBRARY_RECENTS_CHANGED
+    );
+    assert!(events.try_recv().is_err());
     harness
         .dispatcher
         .observe_player_event(&ended_event(1, 45.0, false));
@@ -2960,6 +3195,11 @@ fn history_lists_eligible_plays_newest_first_and_publishes_history_changed() {
     assert_eq!(history.params, json!({}));
 
     harness.dispatcher.observe_player_event(&started_event(2));
+    let touched = events.try_recv().expect("recentsChanged no started");
+    assert_eq!(
+        touched.method,
+        talune_protocol::events::LIBRARY_RECENTS_CHANGED
+    );
     harness
         .dispatcher
         .observe_player_event(&ended_event(2, 5.0, false));
@@ -3103,7 +3343,7 @@ fn recent_albums_after_sync_join_saved_albums_and_liked_tracks() {
     assert_eq!(saved["album"]["id"], "2001");
     assert_eq!(saved["album"]["type"], "album");
     assert_eq!(saved["album"]["title"], "Álbum Um");
-    assert_eq!(saved["album"]["image_id"], "cover-2001");
+    assert_eq!(saved["album"]["image_id"], "cover/2001");
     assert_eq!(saved["album_saved"], true);
     assert!(saved.get("tracks").is_none());
 
@@ -3111,7 +3351,7 @@ fn recent_albums_after_sync_join_saved_albums_and_liked_tracks() {
     assert_eq!(liked_only["album"]["id"], "2002");
     assert_eq!(liked_only["album"]["title"], "Álbum Dois");
     assert_eq!(liked_only["album"]["subtitle"], "Artista Beta");
-    assert_eq!(liked_only["album"]["image_id"], "cover-2002");
+    assert_eq!(liked_only["album"]["image_id"], "cover/2002");
     assert_eq!(liked_only["album"]["saved"], false);
     assert_eq!(liked_only["album_saved"], false);
     assert!(saved["added_at"].as_u64() > liked_only["added_at"].as_u64());
