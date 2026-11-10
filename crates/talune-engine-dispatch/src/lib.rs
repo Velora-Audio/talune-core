@@ -240,8 +240,11 @@ impl Dispatcher {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .observe(event, view.source.as_ref(), self.library_path.as_deref());
-        if changed {
+        if changed.recents {
             let _ = self.events.send(library::recents_event());
+        }
+        if changed.history {
+            let _ = self.events.send(library::history_event());
         }
         let force = match event {
             PlayerEvent::TrackStarted(_)
@@ -527,7 +530,8 @@ impl Dispatcher {
             | methods::CATALOG_PLAYLIST
             | methods::CATALOG_MORE
             | methods::CATALOG_EXPLORE
-            | methods::CATALOG_VIDEO => {
+            | methods::CATALOG_VIDEO
+            | methods::COLLECTION_MIXES => {
                 let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
                 let mut page = catalog::dispatch(api, method, params).await?;
                 self.apply_saved(&mut page);
@@ -539,6 +543,12 @@ impl Dispatcher {
                 let credits = catalog::album_credits(api, params).await?;
                 serde_json::to_value(credits)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "créditos inválidos"))
+            }
+            methods::COLLECTION_FEED => {
+                let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
+                let feed = catalog::feed(api, params).await?;
+                serde_json::to_value(feed)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "feed inválido"))
             }
             methods::IMAGE_GET => {
                 let service = self.images.as_ref().ok_or_else(|| unsupported(method))?;
@@ -682,6 +692,24 @@ impl Dispatcher {
                 }
                 serde_json::to_value(result)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "recentes inválidos"))
+            }
+            methods::LIBRARY_HISTORY => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                let result = library::history(path, params)?;
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "histórico inválido"))
+            }
+            methods::LIBRARY_RECENT_ALBUMS => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                let result = library::recent_albums(path, params)?;
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "adições inválidas"))
             }
             methods::AUTH_STATUS
             | methods::AUTH_LOGIN

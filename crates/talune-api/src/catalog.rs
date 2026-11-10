@@ -10,10 +10,12 @@ use std::sync::Arc;
 use talune_protocol::payloads::{
     AlbumCredits, AlbumReview, CatalogCreditsParams, CatalogDetailParams, CatalogExploreParams,
     CatalogHomeParams, CatalogItem, CatalogMoreParams, CatalogPage, CatalogSection,
-    CreditContributor, CreditRole, ImageTemplate, Quality, TrackArtist, TrackCredits, TrackDetail,
+    CollectionFeedEntry, CollectionFeedParams, CollectionFeedResult, CreditContributor, CreditRole,
+    ImageTemplate, Quality, SaveLaterListParams, TrackArtist, TrackCredits, TrackDetail,
 };
 use talune_protocol::{
-    audiences, catalog_feeds, item_types, quality_tiers, section_kinds, section_layouts,
+    audiences, catalog_feeds, catalog_limits, item_types, quality_tiers, section_kinds,
+    section_layouts,
 };
 
 const API_BASE: &str = "https://api.tidal.com/v1";
@@ -43,6 +45,11 @@ const MAX_SIMILAR_ARTISTS: usize = 50;
 const SIMILAR_ARTISTS_PAGES: usize = 3;
 const MAX_EXPLORE_LINKS: usize = 2;
 const LATEST_RELEASE_YEARS: i64 = 1;
+const ACTIVITY_FEED_PATH: &str = "feed/activities";
+const ACTIVITY_FEED_DEVICE: &str = "BROWSER";
+const ACTIVITY_NEW_ALBUM: &str = "NEW_ALBUM_RELEASE";
+const ACTIVITY_NEW_MIX: &str = "NEW_HISTORY_MIX";
+const FEED_IMAGE_SIZES: [u32; 6] = [160, 320, 480, 640, 750, 1080];
 
 const SOURCE_NONE: u8 = 0;
 const SOURCE_LEGACY: u8 = 1;
@@ -368,6 +375,44 @@ impl Catalog {
             .map_err(|_| CatalogError::Internal("tempo esgotado"))?
     }
 
+    pub async fn mixes(
+        &self,
+        params: &SaveLaterListParams,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let limit = clamp_limit(params.limit, catalog_limits::DEFAULT)?;
+        if let Some(raw) = params.cursor.as_deref() {
+            let cursor = decode_cursor(raw)?;
+            if cursor.path.is_none()
+                || cursor.detail.is_some()
+                || cursor.kind.as_deref() != Some(section_kinds::MIX_LIST)
+            {
+                return Err(CatalogError::InvalidRequest("cursor inválido"));
+            }
+            let token = self.token().await?;
+            if token.audience != audiences::USER {
+                return Err(CatalogError::Unauthorized);
+            }
+            return tokio::time::timeout(CALL_TIMEOUT, self.more_inner(cursor, limit))
+                .await
+                .map_err(|_| CatalogError::Internal("tempo esgotado"))?;
+        }
+        let context = self.context(Some(limit), None, None, DEFAULT_HOME_LIMIT)?;
+        tokio::time::timeout(CALL_TIMEOUT, self.mixes_inner(&context))
+            .await
+            .map_err(|_| CatalogError::Internal("tempo esgotado"))?
+    }
+
+    pub async fn feed(
+        &self,
+        params: &CollectionFeedParams,
+    ) -> std::result::Result<CollectionFeedResult, CatalogError> {
+        let limit = clamp_limit(params.limit, catalog_limits::DEFAULT)?;
+        let context = self.context(Some(limit), None, None, catalog_limits::DEFAULT)?;
+        tokio::time::timeout(CALL_TIMEOUT, self.feed_inner(&context, limit))
+            .await
+            .map_err(|_| CatalogError::Internal("tempo esgotado"))?
+    }
+
     fn context(
         &self,
         limit: Option<u32>,
@@ -560,6 +605,74 @@ impl Catalog {
             token,
         )
         .await
+    }
+
+    async fn mixes_inner(
+        &self,
+        context: &PageContext,
+    ) -> std::result::Result<CatalogPage, CatalogError> {
+        let token = self.token().await?;
+        if token.audience != audiences::USER {
+            return Err(CatalogError::Unauthorized);
+        }
+        let mut sections = Vec::new();
+        let mut last_error = None;
+        let mut succeeded = false;
+        for device in PERSONALIZED_DEVICES {
+            match self
+                .fetch_personal_page(
+                    "pages/my_collection_my_mixes",
+                    device,
+                    context,
+                    &token.token,
+                )
+                .await
+            {
+                Ok(value) => {
+                    sections = mix_sections(&value, context);
+                    succeeded = true;
+                    break;
+                }
+                Err(CatalogError::NotFound) => {}
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if !succeeded {
+            if let Some(error) = last_error {
+                return Err(error);
+            }
+        }
+        let mut page = CatalogPage::new(sections);
+        page.audience = Some(token.audience.to_string());
+        page.country = Some(context.country.clone());
+        page.locale = Some(context.locale.clone());
+        page.ttl_seconds = Some(HOME_TTL_SECONDS);
+        page.images = image_template(PLAYLIST_IMAGE_SIZES);
+        Ok(page)
+    }
+
+    async fn feed_inner(
+        &self,
+        context: &PageContext,
+        limit: u32,
+    ) -> std::result::Result<CollectionFeedResult, CatalogError> {
+        let token = self.token().await?;
+        if token.audience != audiences::USER {
+            return Err(CatalogError::Unauthorized);
+        }
+        let value = self
+            .get_json_at(
+                &self.openapi_base,
+                ACTIVITY_FEED_PATH,
+                &[
+                    ("deviceType", ACTIVITY_FEED_DEVICE.to_string()),
+                    ("locale", context.locale.clone()),
+                ],
+                &token.token,
+                false,
+            )
+            .await?;
+        Ok(activity_feed(&value, limit))
     }
 
     async fn artist_inner(
@@ -2249,6 +2362,65 @@ fn normalize_v1_page_with_title(
         }
     }
     sections
+}
+
+fn activity_feed(value: &Value, limit: u32) -> CollectionFeedResult {
+    let mut entries: Vec<CollectionFeedEntry> = value
+        .get("activities")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(activity_entry)
+        .collect();
+    let unseen_total = value
+        .get("stats")
+        .and_then(|stats| stats.get("totalNotSeenActivities"))
+        .and_then(Value::as_u64)
+        .map(|count| count.min(u64::from(u32::MAX)) as u32)
+        .unwrap_or_else(|| entries.iter().filter(|entry| !entry.seen).count() as u32);
+    entries.truncate(limit as usize);
+    CollectionFeedResult {
+        entries,
+        unseen_total,
+        images: image_template(FEED_IMAGE_SIZES),
+    }
+}
+
+fn activity_entry(value: &Value) -> Option<CollectionFeedEntry> {
+    let activity = value.get("followableActivity")?;
+    let occurred_at = activity_date(activity.get("occurredAt")?.as_str()?)?;
+    let item = match activity.get("activityType")?.as_str()? {
+        ACTIVITY_NEW_ALBUM => item_from_v1("ALBUM", activity.get("album")?)?,
+        ACTIVITY_NEW_MIX => item_from_v1("MIX", activity.get("historyMix")?)?,
+        _ => return None,
+    };
+    let seen = value.get("seen").and_then(Value::as_bool).unwrap_or(true);
+    Some(CollectionFeedEntry {
+        occurred_at,
+        seen,
+        item,
+    })
+}
+
+fn activity_date(raw: &str) -> Option<String> {
+    let date = raw.get(..10)?;
+    let bytes = date.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let month: u32 = date.get(5..7)?.parse().ok()?;
+    let day: u32 = date.get(8..10)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(date.to_string())
+}
+
+fn mix_sections(value: &Value, context: &PageContext) -> Vec<CatalogSection> {
+    normalize_v1_page_with_title(value, context, "Seus mixes")
+        .into_iter()
+        .filter(|section| section.kind == section_kinds::MIX_LIST)
+        .collect()
 }
 
 fn personalized_from_pages(
@@ -4581,5 +4753,261 @@ mod tests {
         assert_eq!(similar.items.len(), 1);
         assert_eq!(similar.items[0].id, "4003");
         assert!(seen.iter().any(|line| line.contains("/artists/10/videos")));
+    }
+
+    #[tokio::test]
+    async fn mixes_read_the_personal_page_as_mix_sections_with_ticket_covers() {
+        let (base, seen) = server(vec![response(
+            "200 OK",
+            r#"{"rows":[{"modules":[
+                {"id":"mod-my-mixes","type":"MIX_LIST","title":"Seus mixes","pagedList":{"dataApiPath":"pages/data/mixes","offset":0,"totalNumberOfItems":3,"items":[
+                    {"id":"mix-1","title":"Meu Mix 1","subTitle":"A, B","mixType":"DAILY_MIX","images":{"MEDIUM":{"url":"https://images.tidal.com/0/fixture/mix.jpg?token=SYNTHETIC-TOKEN"}}},
+                    {"id":"mix-2","title":"Meu Mix 2","subTitle":"C"}
+                ]}},
+                {"id":"mod-other","type":"PLAYLIST_LIST","title":"Outros","pagedList":{"items":[{"id":"pl-1","title":"Lista"}]}}
+            ]}]}"#,
+        )]);
+        let page = catalog_with_token()
+            .with_base_url(base)
+            .mixes(&SaveLaterListParams::default())
+            .await
+            .expect("mixes");
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(seen
+            .iter()
+            .any(|line| line.contains("/pages/my_collection_my_mixes")));
+        assert_eq!(page.sections.len(), 1);
+        let section = &page.sections[0];
+        assert_eq!(section.kind, section_kinds::MIX_LIST);
+        assert_eq!(section.title, "Seus mixes");
+        assert_eq!(section.items.len(), 2);
+        assert!(section
+            .items
+            .iter()
+            .all(|item| item.item_type == item_types::PLAYLIST));
+        assert!(section
+            .items
+            .iter()
+            .all(|item| item.subtype.as_deref() == Some("mix")));
+        let ticket = section.items[0].image_id.as_deref().expect("ticket");
+        assert!(talune_protocol::image_limits::is_ticket(ticket));
+        assert_eq!(
+            crate::image_ticket::global().resolve(ticket).as_deref(),
+            Some("https://images.tidal.com/0/fixture/mix.jpg?token=SYNTHETIC-TOKEN")
+        );
+        assert!(section.next_cursor.is_some());
+        assert_eq!(page.audience.as_deref(), Some(audiences::USER));
+    }
+
+    #[tokio::test]
+    async fn mixes_empty_page_returns_no_sections() {
+        let (base, _seen) = server(vec![response("200 OK", r#"{"rows":[]}"#)]);
+        let page = catalog_with_token()
+            .with_base_url(base)
+            .mixes(&SaveLaterListParams::default())
+            .await
+            .expect("mixes");
+        assert!(page.sections.is_empty());
+        assert_eq!(page.audience.as_deref(), Some(audiences::USER));
+    }
+
+    #[tokio::test]
+    async fn mixes_follow_the_cursor_to_the_next_module_page() {
+        let cursor = encode_cursor(&Cursor {
+            v: 1,
+            path: Some("pages/data/mixes".to_string()),
+            detail: None,
+            id: None,
+            section: Some("mod-my-mixes".to_string()),
+            kind: Some("mix_list".to_string()),
+            title: Some("Seus mixes".to_string()),
+            offset: 2,
+            country: Some("BR".to_string()),
+            locale: Some("pt-BR".to_string()),
+        })
+        .expect("cursor");
+        let (base, seen) = server(vec![response(
+            "200 OK",
+            r#"{"items":[{"id":"mix-3","title":"Meu Mix 3"}],"totalNumberOfItems":3,"offset":2}"#,
+        )]);
+        let page = catalog_with_token()
+            .with_base_url(base)
+            .mixes(&SaveLaterListParams {
+                limit: None,
+                cursor: Some(cursor),
+            })
+            .await
+            .expect("mixes");
+        assert_eq!(page.sections.len(), 1);
+        assert_eq!(page.sections[0].items[0].id, "mix-3");
+        assert!(page.sections[0].next_cursor.is_none());
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(seen
+            .iter()
+            .any(|line| line.contains("/pages/data/mixes") && line.contains("offset=2")));
+    }
+
+    #[tokio::test]
+    async fn mixes_without_session_are_unauthorized_before_network() {
+        let error = test_catalog()
+            .mixes(&SaveLaterListParams::default())
+            .await
+            .expect_err("sem sessão");
+        assert_eq!(error, CatalogError::Unauthorized);
+    }
+
+    #[tokio::test]
+    async fn mixes_validate_limit_and_cursor_shape() {
+        let error = test_catalog()
+            .mixes(&SaveLaterListParams {
+                limit: Some(0),
+                cursor: None,
+            })
+            .await
+            .expect_err("limite");
+        assert!(matches!(error, CatalogError::InvalidRequest(_)));
+        let error = test_catalog()
+            .mixes(&SaveLaterListParams {
+                limit: None,
+                cursor: Some(
+                    encode_cursor(&Cursor {
+                        v: 1,
+                        path: Some("pages/data/albums".to_string()),
+                        detail: None,
+                        id: None,
+                        section: None,
+                        kind: Some("album_list".to_string()),
+                        title: None,
+                        offset: 0,
+                        country: None,
+                        locale: None,
+                    })
+                    .expect("cursor"),
+                ),
+            })
+            .await
+            .expect_err("cursor");
+        assert!(matches!(error, CatalogError::InvalidRequest(_)));
+    }
+
+    #[test]
+    fn activity_feed_skips_unknown_and_unparsable_activities() {
+        let value = serde_json::json!({
+            "activities": [
+                {"followableActivity": {
+                    "activityType": "NEW_ALBUM_RELEASE",
+                    "occurredAt": "2026-11-01T00:00:00.000Z",
+                    "album": {"id": 561498456, "title": "Mad", "type": "SINGLE", "explicit": true,
+                        "cover": "alb/2001", "artists": [{"id": 9028244, "name": "Pip Millett"}]}
+                }, "seen": false},
+                {"followableActivity": {
+                    "activityType": "NEW_HISTORY_MIX",
+                    "occurredAt": "2026-10-01T09:14:56.499Z",
+                    "historyMix": {"id": "mix-1", "title": "Outubro 2026", "subTitle": "Ana, Bia",
+                        "images": {"MEDIUM": {"url": "https://resources.tidal.com/images/aa/bb/640x640.jpg"}}}
+                }, "seen": true},
+                {"followableActivity": {"activityType": "SOMETHING_NEW", "occurredAt": "2026-08-01T00:00:00Z"}},
+                {"followableActivity": {"activityType": "NEW_ALBUM_RELEASE", "album": {"title": "sem id"}}},
+                {"followableActivity": {"activityType": "NEW_ALBUM_RELEASE", "occurredAt": "ontem", "album": {"id": 1, "title": "Data ruim"}}},
+                {"followableActivity": {"activityType": "NEW_ALBUM_RELEASE", "occurredAt": "2026-07-01", "album": {"id": 2, "title": "Sem selo"}}},
+                "junk"
+            ],
+            "stats": {"totalNotSeenActivities": 1}
+        });
+        let feed = activity_feed(&value, 20);
+        assert_eq!(feed.entries.len(), 3);
+        assert_eq!(feed.unseen_total, 1);
+        assert!(feed.images.is_some());
+        assert_eq!(feed.entries[0].occurred_at, "2026-11-01");
+        assert!(!feed.entries[0].seen);
+        assert_eq!(feed.entries[0].item.item_type, item_types::ALBUM);
+        assert_eq!(feed.entries[0].item.subtype.as_deref(), Some("single"));
+        assert_eq!(feed.entries[0].item.artist_id.as_deref(), Some("9028244"));
+        assert_eq!(feed.entries[1].occurred_at, "2026-10-01");
+        assert!(feed.entries[1].seen);
+        assert_eq!(feed.entries[1].item.item_type, item_types::PLAYLIST);
+        assert_eq!(feed.entries[1].item.subtype.as_deref(), Some("mix"));
+        assert!(feed.entries[2].seen);
+    }
+
+    #[test]
+    fn activity_feed_counts_unseen_without_stats_and_trims_after_the_count() {
+        let value = serde_json::json!({
+            "activities": [
+                {"followableActivity": {"activityType": "NEW_ALBUM_RELEASE", "occurredAt": "2026-11-03",
+                    "album": {"id": 1, "title": "Um"}}, "seen": false},
+                {"followableActivity": {"activityType": "NEW_ALBUM_RELEASE", "occurredAt": "2026-11-02",
+                    "album": {"id": 2, "title": "Dois"}}, "seen": false},
+                {"followableActivity": {"activityType": "NEW_ALBUM_RELEASE", "occurredAt": "2026-11-01",
+                    "album": {"id": 3, "title": "Três"}}, "seen": true}
+            ]
+        });
+        let feed = activity_feed(&value, 1);
+        assert_eq!(feed.entries.len(), 1);
+        assert_eq!(feed.entries[0].item.id, "1");
+        assert_eq!(feed.unseen_total, 2);
+    }
+
+    #[test]
+    fn activity_feed_accepts_an_empty_or_odd_answer() {
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({"activities": null}),
+            serde_json::json!({"activities": ["junk"]}),
+        ] {
+            let feed = activity_feed(&value, 20);
+            assert!(feed.entries.is_empty());
+            assert_eq!(feed.unseen_total, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn activity_feed_reads_the_v2_endpoint_with_camel_case_queries() {
+        let body = r#"{
+            "activities": [{
+                "followableActivity": {
+                    "activityType": "NEW_ALBUM_RELEASE",
+                    "occurredAt": "2026-11-01T00:00:00.000Z",
+                    "album": {"id": 7, "title": "Novo", "type": "ALBUM"}
+                },
+                "seen": false
+            }],
+            "stats": {"totalNotSeenActivities": 1}
+        }"#;
+        let (base, seen) = server(vec![response("200 OK", body)]);
+        let feed = catalog_with_token()
+            .with_openapi_base(base)
+            .feed(&CollectionFeedParams { limit: Some(10) })
+            .await
+            .expect("feed");
+        assert_eq!(feed.entries.len(), 1);
+        assert_eq!(feed.entries[0].item.id, "7");
+        assert_eq!(feed.unseen_total, 1);
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(seen.iter().any(|line| {
+            line.contains("/feed/activities")
+                && line.contains("deviceType=BROWSER")
+                && line.contains("locale=pt-BR")
+        }));
+    }
+
+    #[tokio::test]
+    async fn activity_feed_without_session_is_unauthorized_before_network() {
+        let error = test_catalog()
+            .feed(&CollectionFeedParams::default())
+            .await
+            .expect_err("sem sessão");
+        assert_eq!(error, CatalogError::Unauthorized);
+    }
+
+    #[tokio::test]
+    async fn activity_feed_validates_limit() {
+        for limit in [Some(0), Some(101)] {
+            let error = test_catalog()
+                .feed(&CollectionFeedParams { limit })
+                .await
+                .expect_err("limite");
+            assert!(matches!(error, CatalogError::InvalidRequest(_)));
+        }
     }
 }

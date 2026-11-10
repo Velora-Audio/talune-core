@@ -6,13 +6,16 @@ use std::time::Instant;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use talune_api::{FavoriteError, V1Client};
-use talune_library::{Library, PlayOrigin, PlayedTrack, QueryError, QueryPage, SavedState};
+use talune_library::{
+    Library, PlayOrigin, PlayRecord, PlayedTrack, QueryError, QueryPage, SavedState,
+};
 use talune_player::PlayerEvent;
 use talune_protocol::events;
 use talune_protocol::payloads::{
-    LibraryQueryParams, LibraryQueryResult, LibraryRecentsParams, LibraryRecentsRemoveParams,
-    LibraryRecentsRemoveResult, LibraryRecentsResult, LibrarySaveParams, LibrarySaveResult,
-    QueueSource, TrackEnded, TrackStarted,
+    LibraryHistoryParams, LibraryHistoryResult, LibraryQueryParams, LibraryQueryResult,
+    LibraryRecentAlbumsParams, LibraryRecentAlbumsResult, LibraryRecentsParams,
+    LibraryRecentsRemoveParams, LibraryRecentsRemoveResult, LibraryRecentsResult,
+    LibrarySaveParams, LibrarySaveResult, QueueSource, TrackEnded, TrackStarted,
 };
 use talune_protocol::{
     error_codes, library_kinds, library_limits, library_save_kinds, ProtocolError,
@@ -151,6 +154,31 @@ pub fn recents_remove(
     Ok(LibraryRecentsRemoveResult { removed })
 }
 
+pub fn history(path: &Path, params: &Value) -> Result<LibraryHistoryResult, ProtocolError> {
+    let params: LibraryHistoryParams = decode_or_default(params)?;
+    if !params.is_valid() {
+        return Err(invalid("params inválido"));
+    }
+    let library = Library::open(path).map_err(database)?;
+    library
+        .history(params.limit(), params.cursor.as_deref())
+        .map_err(failure)
+}
+
+pub fn recent_albums(
+    path: &Path,
+    params: &Value,
+) -> Result<LibraryRecentAlbumsResult, ProtocolError> {
+    let params: LibraryRecentAlbumsParams = decode_or_default(params)?;
+    if !params.is_valid() {
+        return Err(invalid("limite inválido"));
+    }
+    let library = Library::open(path).map_err(database)?;
+    library
+        .recent_albums(params.limit(), params.offset())
+        .map_err(failure)
+}
+
 pub fn saved_state(path: &Path) -> Option<talune_library::SavedState> {
     Library::open(path).ok()?.saved_state().ok()
 }
@@ -188,11 +216,11 @@ impl PlayTracker {
         event: &PlayerEvent,
         source: Option<&QueueSource>,
         path: Option<&Path>,
-    ) -> bool {
+    ) -> PlayRecord {
         match event {
             PlayerEvent::TrackStarted(started) => self.on_started(started, source, path),
             PlayerEvent::TrackEnded(ended) => self.on_ended(ended, source, path),
-            _ => false,
+            _ => PlayRecord::default(),
         }
     }
 
@@ -201,11 +229,11 @@ impl PlayTracker {
         started: &TrackStarted,
         source: Option<&QueueSource>,
         path: Option<&Path>,
-    ) -> bool {
-        let mut changed = false;
+    ) -> PlayRecord {
+        let mut changed = PlayRecord::default();
         if let Some(previous) = self.started.take() {
             let seconds = previous.started_at.elapsed().as_secs_f64();
-            changed |= record(
+            changed = record(
                 path,
                 previous.track_id,
                 false,
@@ -232,7 +260,7 @@ impl PlayTracker {
         ended: &TrackEnded,
         source: Option<&QueueSource>,
         path: Option<&Path>,
-    ) -> bool {
+    ) -> PlayRecord {
         let started = self
             .started
             .take()
@@ -259,12 +287,12 @@ fn record(
     seconds: f64,
     source: Option<&QueueSource>,
     started: Option<&StartedPlay>,
-) -> bool {
+) -> PlayRecord {
     let Some(path) = path else {
-        return false;
+        return PlayRecord::default();
     };
     let Ok(library) = Library::open(path) else {
-        return false;
+        return PlayRecord::default();
     };
     let origin = source.map(|source| PlayOrigin {
         kind: source.kind.clone(),
@@ -286,7 +314,7 @@ fn record(
         duration_ms: play.duration_ms,
     });
     library
-        .record_play_with_metadata(
+        .record_play_entry(
             track_id,
             completed,
             seconds,
@@ -296,7 +324,7 @@ fn record(
             origin.as_ref(),
             track.as_ref(),
         )
-        .unwrap_or(false)
+        .unwrap_or_default()
 }
 
 fn with_title(origin: &PlayOrigin, title: Option<String>) -> PlayOrigin {
@@ -311,6 +339,10 @@ fn with_title(origin: &PlayOrigin, title: Option<String>) -> PlayOrigin {
 
 pub fn recents_event() -> talune_protocol::Event {
     talune_protocol::Event::new(events::LIBRARY_RECENTS_CHANGED, serde_json::json!({}))
+}
+
+pub fn history_event() -> talune_protocol::Event {
+    talune_protocol::Event::new(events::LIBRARY_HISTORY_CHANGED, serde_json::json!({}))
 }
 
 pub fn stats_of(path: &Path) -> Result<Value, ProtocolError> {
@@ -351,6 +383,7 @@ pub async fn sync_with(path: &Path, client: &V1Client, user: &str) -> Result<Val
 fn failure(error: QueryError) -> ProtocolError {
     match error {
         QueryError::UnknownKind(_) | QueryError::InvalidLimit(_) => invalid("params inválido"),
+        QueryError::InvalidCursor => invalid("cursor inválido"),
         QueryError::Database(error) => ProtocolError::new(error_codes::INTERNAL, error.to_string()),
     }
 }
@@ -380,6 +413,13 @@ fn is_valid_id(id: &str) -> bool {
 
 fn decode<T: DeserializeOwned>(params: &Value) -> Result<T, ProtocolError> {
     serde_json::from_value(params.clone()).map_err(|_| invalid("params inválido"))
+}
+
+fn decode_or_default<T: DeserializeOwned + Default>(params: &Value) -> Result<T, ProtocolError> {
+    if params.is_null() {
+        return Ok(T::default());
+    }
+    decode(params)
 }
 
 fn invalid(message: &str) -> ProtocolError {

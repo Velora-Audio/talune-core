@@ -113,6 +113,9 @@ execução, resultado:
 Até lá, o core só armazena; o cliente não tem como ler as faixas. Nenhuma
 mudança foi feita em `talune-protocol`.
 
+Substituído na wire 1.20 por `library.history`, uma linha por execução, na
+spec [2026-11-09-historico-e-adicoes-por-album.md](2026-11-09-historico-e-adicoes-por-album.md).
+
 ## 3. Testes
 
 - Migração v6 → v7 preserva `play_history`, cria as colunas e mantém

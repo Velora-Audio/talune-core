@@ -7,6 +7,57 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Added
+
+- Wire 1.22 no core (`talune-protocol` 0.20.0): `collection.feed { limit? }`
+  entrega as novidades de quem o usuário segue sem misturar catálogo
+  ([spec](docs/specs/2026-11-10-feed-por-atividade.md)).
+  - `Catalog::feed` lê `feed/activities` na base openapi (`deviceType=BROWSER`
+    e locale do contexto), normaliza `NEW_ALBUM_RELEASE` em `CatalogItem` de
+    álbum/single/EP e `NEW_HISTORY_MIX` em `playlist`/`mix` com capa em ticket,
+    e devolve `CollectionFeedResult { entries, unseen_total, images }` com o
+    molde de capa quadrado; `images` ausente vira placeholder na UI.
+  - Atividade de tipo desconhecido, sem payload ou sem data válida é pulada;
+    lista vazia não é erro; `seen` ausente conta como visto; `unseen_total`
+    vem de `stats.totalNotSeenActivities` e, sem o stat, conta as entradas
+    devolvidas. `limit` 1–100, padrão 20; sem sessão de usuário responde
+    `unauthorized` antes da rede.
+  - Capability `collection.feed` anunciada só com `Catalog` no despacho; sem
+    cursor porque a origem não expõe página.
+- Wire 1.21 no core (`talune-protocol` 0.19.0, artefato do protocolo):
+  `collection.mixes { limit?, cursor? }` devolve os mixes pessoais e favoritos
+  do usuário numa chamada, como `CatalogPage` com seções `mix_list`, para a tela
+  "Mixes e rádios" não filtrar a home
+  ([spec](docs/specs/2026-11-09-colecao-mixes.md)).
+  - `Catalog::mixes` lê `pages/my_collection_my_mixes` (BROWSER, fallback
+    DESKTOP), reaproveita `normalize_v1_page_with_title` e mantém só seções
+    `mix_list`; item é `playlist` com `subtype=mix` e capa em ticket
+    (`image_ticket`), nunca URL assinada.
+  - `cursor` continua a página do módulo pelo mesmo caminho de `catalog.more`;
+    `limit` 1–100, padrão 20; sem sessão de usuário responde `unauthorized`
+    antes da rede; página vazia devolve `sections: []`.
+  - Capability `collection.mixes` anunciada só com `Catalog` no despacho. Rádio
+    não entra: a fonte não tem rádio salvo.
+  - Params e resultado reaproveitam `SaveLaterListParams` e `CatalogPage`, sem
+    tipo novo.
+
+- Wire 1.20 no core (`talune-protocol` 0.18.0): histórico de reprodução e
+  adições recentes por álbum
+  ([spec](docs/specs/2026-11-09-historico-e-adicoes-por-album.md)).
+  - `library.history { limit?, cursor? }`: uma linha por execução elegível
+    (completa ou ≥ 30 s, `PLAY_SECONDS_THRESHOLD`), mais nova primeiro, cursor
+    opaco `played_at:id`; linha sem título (anterior ao schema 7) fica fora;
+    `album_id` vem da faixa curtida ou da origem de álbum.
+  - `library.recentAlbums { limit?, offset? }`: lista única de álbuns salvos ou
+    com faixa curtida, ordenada pela adição mais recente entre álbum e faixas;
+    `album_saved: false` traz as faixas curtidas na ordem do disco; faixa sem
+    `album_id` e álbum sem título conhecido ficam fora.
+  - Evento `library.historyChanged {}` depois de execução elegível, após
+    `library.recentsChanged`. `Library::record_play_entry` devolve
+    `PlayRecord { history, recents }`.
+  - Schema 8 da `talune-library`: `favorites.album_title`, `track_number` e
+    `volume_number`, aditivos e preenchidos pelo `library.sync`.
+
 ### Fixed
 
 - `talune-api`: `image.get` de molde tenta 1280 e desce a escada de

@@ -1,3 +1,5 @@
+mod history;
+mod recent_albums;
 mod search;
 
 pub use search::{SearchFilter, SearchRequest, SearchSort};
@@ -36,6 +38,9 @@ CREATE TABLE IF NOT EXISTS favorites (
   description   TEXT,
   item_count    INTEGER,
   synced_at     INTEGER NOT NULL,
+  album_title   TEXT,
+  track_number  INTEGER,
+  volume_number INTEGER,
   PRIMARY KEY (entity_type, entity_id)
 );
 
@@ -116,7 +121,7 @@ CREATE INDEX IF NOT EXISTS idx_recent_origins_recency ON recent_origins (last_pl
 
 const HISTORY_LIMIT: i64 = 5000;
 const RECENT_ORIGINS_LIMIT: i64 = 100;
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 const QUEUE_STATE_VERSION: u32 = 1;
 const SCROBBLE_BACKOFF_BASE_MS: i64 = 60_000;
 const SCROBBLE_BACKOFF_MAX_MS: i64 = 3_600_000;
@@ -140,6 +145,8 @@ pub enum QueryError {
     UnknownKind(String),
     #[error("limite inválido: {0}")]
     InvalidLimit(u32),
+    #[error("cursor inválido")]
+    InvalidCursor,
     #[error(transparent)]
     Database(#[from] anyhow::Error),
 }
@@ -332,6 +339,12 @@ pub struct QueueState {
     pub original: Vec<i64>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayRecord {
+    pub history: bool,
+    pub recents: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlayedTrack {
     pub title: Option<String>,
@@ -436,6 +449,9 @@ impl Library {
             ("explicit", "INTEGER"),
             ("description", "TEXT"),
             ("item_count", "INTEGER"),
+            ("album_title", "TEXT"),
+            ("track_number", "INTEGER"),
+            ("volume_number", "INTEGER"),
         ] {
             self.ensure_column("favorites", name, definition)?;
         }
@@ -851,6 +867,19 @@ impl Library {
         origin: Option<&PlayOrigin>,
         track: Option<&PlayedTrack>,
     ) -> Result<bool> {
+        self.record_play_entry(track_id, completed, seconds, source, origin, track)
+            .map(|record| record.recents)
+    }
+
+    pub fn record_play_entry(
+        &self,
+        track_id: i64,
+        completed: bool,
+        seconds: f64,
+        source: &str,
+        origin: Option<&PlayOrigin>,
+        track: Option<&PlayedTrack>,
+    ) -> Result<PlayRecord> {
         let played_at = now_ms();
         self.conn.execute(
             "INSERT INTO play_history
@@ -881,14 +910,22 @@ impl Library {
             params![HISTORY_LIMIT],
         )?;
         let eligible = completed || seconds >= PLAY_SECONDS_THRESHOLD;
+        let mut record = PlayRecord {
+            history: eligible
+                && track
+                    .and_then(|track| track.title.as_deref())
+                    .is_some_and(|title| !title.is_empty()),
+            recents: false,
+        };
         let Some(origin) = origin.filter(|origin| origin.eligible()) else {
-            return Ok(false);
+            return Ok(record);
         };
         if !eligible {
-            return Ok(false);
+            return Ok(record);
         }
         self.upsert_recent_origin(origin, played_at)?;
-        Ok(true)
+        record.recents = true;
+        Ok(record)
     }
 
     fn upsert_recent_origin(&self, origin: &PlayOrigin, played_at: i64) -> Result<()> {
@@ -1413,12 +1450,21 @@ async fn sync_kind(
                 .get("numberOfTracks")
                 .and_then(Value::as_u64)
                 .map(|count| count as i64);
+            let album_title = item
+                .get("album")
+                .and_then(|album| album.get("title"))
+                .and_then(Value::as_str)
+                .filter(|title| !title.trim().is_empty());
+            let track_number = item.get("trackNumber").and_then(Value::as_i64);
+            let volume_number = item.get("volumeNumber").and_then(Value::as_i64);
             transaction.execute(
                 "INSERT INTO favorites
                    (entity_type, entity_id, title, subtitle, album_id, artist_id,
                     created_ms, audio_quality, cover_path, release_date, duration_ms,
-                    explicit, description, item_count, synced_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                    explicit, description, item_count, synced_at, album_title,
+                    track_number, volume_number)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                         ?16, ?17, ?18)
                  ON CONFLICT(entity_type, entity_id) DO UPDATE SET
                    title = excluded.title,
                    subtitle = excluded.subtitle,
@@ -1432,7 +1478,10 @@ async fn sync_kind(
                    explicit = COALESCE(excluded.explicit, favorites.explicit),
                    description = COALESCE(excluded.description, favorites.description),
                    item_count = COALESCE(excluded.item_count, favorites.item_count),
-                   synced_at = excluded.synced_at",
+                   synced_at = excluded.synced_at,
+                   album_title = COALESCE(excluded.album_title, favorites.album_title),
+                   track_number = COALESCE(excluded.track_number, favorites.track_number),
+                   volume_number = COALESCE(excluded.volume_number, favorites.volume_number)",
                 params![
                     kind,
                     id,
@@ -1448,7 +1497,10 @@ async fn sync_kind(
                     explicit.map(i64::from),
                     description,
                     item_count,
-                    started
+                    started,
+                    album_title,
+                    track_number,
+                    volume_number
                 ],
             )?;
             stored += 1;
@@ -2177,7 +2229,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         library.set_setting("test.key", "test.val").unwrap();
         assert_eq!(
             library.get_setting("test.key").unwrap().as_deref(),
@@ -2480,7 +2532,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         assert_eq!(library.stats().unwrap().history, 1);
         assert!(library.recents(7, 50).unwrap().is_empty());
         library.mark_saved("video", "9", true).unwrap();
@@ -2512,7 +2564,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         assert_eq!(library.scrobbles_waiting().unwrap(), 1);
         assert!(library.recents(7, 50).unwrap().is_empty());
     }
@@ -2542,7 +2594,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         assert_eq!(library.stats().unwrap().history, 1);
         let (seconds, title): (f64, Option<String>) = library
             .conn
@@ -2553,5 +2605,52 @@ mod tests {
         assert_eq!(seconds, 0.0);
         assert_eq!(title, None);
         assert_eq!(library.recents(7, 50).unwrap()[0].entries[0].play_count, 3);
+    }
+
+    #[test]
+    fn migration_v7_to_v8_adds_album_title_and_disc_position_to_favorites() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 7;
+             CREATE TABLE favorites (entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT, album_id TEXT, artist_id TEXT, created_ms INTEGER NOT NULL, audio_quality TEXT, label TEXT, cover_path TEXT, release_date TEXT, duration_ms INTEGER, explicit INTEGER, description TEXT, item_count INTEGER, synced_at INTEGER NOT NULL, PRIMARY KEY (entity_type, entity_id));
+             CREATE TABLE downloads (track_id TEXT PRIMARY KEY, path TEXT NOT NULL, quality TEXT, size_bytes INTEGER NOT NULL, downloaded_at INTEGER NOT NULL);
+             CREATE TABLE play_history (id INTEGER PRIMARY KEY AUTOINCREMENT, track_id TEXT NOT NULL, played_at INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0, source TEXT, seconds REAL NOT NULL DEFAULT 0, title TEXT, artist TEXT, album TEXT, image_id TEXT, duration_ms INTEGER, origin_title TEXT, origin_item_type TEXT, origin_item_id TEXT);
+             CREATE TABLE queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE scrobbles (id INTEGER PRIMARY KEY AUTOINCREMENT, artist TEXT NOT NULL, title TEXT NOT NULL, album TEXT, duration_ms INTEGER NOT NULL, played_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0, next_attempt_ms INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE recent_origins (origin_key TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', subtitle TEXT, item_type TEXT, item_id TEXT, image_id TEXT, owner TEXT, play_count INTEGER NOT NULL DEFAULT 0, last_played_at INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO favorites (entity_type, entity_id, title, album_id, created_ms, synced_at)
+               VALUES ('track', '1', 'Faixa', '20', 1000, 1);
+             INSERT INTO play_history (track_id, played_at, completed, title)
+               VALUES ('1', 1000, 1, 'Faixa');",
+        )
+        .unwrap();
+        let library = Library { conn };
+        library.migrate().unwrap();
+        let version: i64 = library
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 8);
+        let (album_id, album_title, track_number, volume_number): (
+            String,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+        ) = library
+            .conn
+            .query_row(
+                "SELECT album_id, album_title, track_number, volume_number FROM favorites",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(album_id, "20");
+        assert_eq!(album_title, None);
+        assert_eq!(track_number, None);
+        assert_eq!(volume_number, None);
+        assert!(library.recent_albums(50, 0).unwrap().items.is_empty());
+        assert_eq!(library.history(50, None).unwrap().items.len(), 1);
     }
 }

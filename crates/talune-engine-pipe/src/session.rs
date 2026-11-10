@@ -391,7 +391,7 @@ mod tests {
         });
         assert_eq!(hello.protocol.major, talune_protocol::PROTOCOL_MAJOR);
         assert_eq!(hello.protocol.minor, talune_protocol::PROTOCOL_MINOR);
-        assert_eq!(hello.protocol.minor, 19);
+        assert_eq!(hello.protocol.minor, 22);
         assert!(hello
             .capabilities
             .iter()
@@ -416,7 +416,7 @@ mod tests {
             &negotiated,
         );
         assert_eq!(params["protocol"]["major"], 1);
-        assert_eq!(params["protocol"]["minor"], 19);
+        assert_eq!(params["protocol"]["minor"], 22);
     }
 
     #[test]

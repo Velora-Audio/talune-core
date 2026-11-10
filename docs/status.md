@@ -1,9 +1,36 @@
 # Status
 
-Data: 2026-11-09. Fase: core portátil na wire 1.19 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
+Data: 2026-11-10. Fase: core portátil na wire 1.22 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
 
 ## Feito
 
+- Wire 1.22 no core (protocolo 0.20.0): `collection.feed { limit? }` entrega
+  as novidades de quem o usuário segue como `CollectionFeedResult { entries,
+  unseen_total, images }`. Lê `feed/activities` na base openapi com
+  `deviceType=BROWSER` e locale do contexto; atividade de lançamento vira
+  `CatalogItem` de álbum/single/EP e de mix vira `playlist`/`mix` com capa em
+  ticket. Tipo desconhecido, payload sem parse e data inválida são pulados;
+  lista vazia não é erro; `seen` ausente conta como visto; `unseen_total` vem
+  de `stats.totalNotSeenActivities` com fallback local. `limit` 1–100, padrão
+  20; sem sessão responde `unauthorized` antes da rede. Capability
+  `collection.feed` só com `Catalog`; sem cursor. Spec em
+  [specs/2026-11-10-feed-por-atividade.md](specs/2026-11-10-feed-por-atividade.md).
+- Wire 1.21 no core (protocolo 0.19.0): `collection.mixes { limit?, cursor? }`
+  devolve os mixes pessoais e favoritos numa chamada, como `CatalogPage` com
+  seções `mix_list`; lê `pages/my_collection_my_mixes` (BROWSER, fallback
+  DESKTOP), filtra `mix_list`, mantém capa em ticket e segue o cursor de
+  `catalog.more`. Sem sessão de usuário responde `unauthorized` antes da rede;
+  página vazia devolve `sections: []`. Capability `collection.mixes` só com
+  `Catalog`; rádio não entra porque a fonte não tem rádio salvo. Spec em
+  [specs/2026-11-09-colecao-mixes.md](specs/2026-11-09-colecao-mixes.md).
+- Wire 1.20 no core (protocolo 0.18.0): `library.history` lê `play_history`
+  por execução elegível (completa ou ≥ 30 s), mais nova primeiro, com cursor
+  opaco e evento `library.historyChanged`; `library.recentAlbums` junta álbum
+  salvo e faixa curtida numa lista única ordenada pela adição mais recente, com
+  `album_saved` e `tracks` na ordem do disco quando só há faixas. Schema 8 da
+  `talune-library` (`favorites.album_title`, `track_number`, `volume_number`)
+  preenchido no `library.sync`. Capability `library`. Spec em
+  [specs/2026-11-09-historico-e-adicoes-por-album.md](specs/2026-11-09-historico-e-adicoes-por-album.md).
 - Snapshot do player publicado antes de cada evento: `status` lido logo após
   `playback.state` ou `track.started` já reflete a mudança, sem corrida entre a
   publicação do fim do tick e a entrega do evento. A fila é publicada só quando

@@ -886,6 +886,7 @@ fn catalog_without_family_is_unsupported() {
         (methods::CATALOG_ALBUM_CREDITS, json!({"id": "1"})),
         (methods::CATALOG_EXPLORE, json!({})),
         (methods::CATALOG_VIDEO, json!({"id": "1"})),
+        (methods::COLLECTION_FEED, json!({})),
     ] {
         let error = harness.dispatch(method, &params).unwrap_err();
         assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{method}");
@@ -909,6 +910,42 @@ fn capabilities_announce_catalog_and_conditional_guest() {
         .iter()
         .any(|name| name == capabilities::CATALOG_BROWSE));
     assert!(!names.iter().any(|name| name == capabilities::CATALOG_GUEST));
+}
+
+#[test]
+fn collection_mixes_requires_catalog_and_is_advertised_with_it() {
+    let with_catalog = dispatcher_with_catalog(None);
+    assert!(with_catalog
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::COLLECTION_MIXES.to_string()));
+    let without = Harness::stopped();
+    assert!(!without
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::COLLECTION_MIXES.to_string()));
+    let error = without
+        .dispatch(methods::COLLECTION_MIXES, &json!({}))
+        .unwrap_err();
+    assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD);
+}
+
+#[test]
+fn collection_feed_requires_catalog_and_is_advertised_with_it() {
+    let with_catalog = dispatcher_with_catalog(None);
+    assert!(with_catalog
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::COLLECTION_FEED.to_string()));
+    let without = Harness::stopped();
+    assert!(!without
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::COLLECTION_FEED.to_string()));
+    let error = without
+        .dispatch(methods::COLLECTION_FEED, &json!({}))
+        .unwrap_err();
+    assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD);
 }
 
 #[test]
@@ -2873,5 +2910,228 @@ fn queue_set_is_persisted_and_restored_by_a_new_dispatcher() {
     assert_eq!(snapshot.track_id, Some(4));
     assert_eq!(snapshot.index, 1);
     assert_eq!(snapshot.source.unwrap().kind, "album");
+    let _ = std::fs::remove_file(path);
+}
+
+fn json_server(bodies: Vec<String>) -> String {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        for body in bodies {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let _ = read_request(&mut stream);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    base
+}
+
+#[test]
+fn history_lists_eligible_plays_newest_first_and_publishes_history_changed() {
+    let path = temp_library_path("history");
+    let harness = dispatcher_with_library(path.clone());
+    harness
+        .player
+        .set_queue(vec![1, 2], 0, Some(album_source()));
+    let mut events = harness.dispatcher.subscribe_events();
+
+    harness.dispatcher.observe_player_event(&started_event(1));
+    harness
+        .dispatcher
+        .observe_player_event(&ended_event(1, 45.0, false));
+    let recents = events.try_recv().expect("recentsChanged");
+    assert_eq!(
+        recents.method,
+        talune_protocol::events::LIBRARY_RECENTS_CHANGED
+    );
+    let history = events.try_recv().expect("historyChanged");
+    assert_eq!(
+        history.method,
+        talune_protocol::events::LIBRARY_HISTORY_CHANGED
+    );
+    assert_eq!(history.params, json!({}));
+
+    harness.dispatcher.observe_player_event(&started_event(2));
+    harness
+        .dispatcher
+        .observe_player_event(&ended_event(2, 5.0, false));
+    assert!(events.try_recv().is_err());
+
+    harness.dispatcher.observe_player_event(&started_event(3));
+    harness
+        .dispatcher
+        .observe_player_event(&ended_event(3, 200.0, true));
+
+    let page = harness
+        .dispatch(methods::LIBRARY_HISTORY, &json!({"limit": 1}))
+        .unwrap();
+    let items = page["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["track_id"], 3);
+    let cursor = page["next_cursor"]
+        .as_str()
+        .expect("next_cursor")
+        .to_string();
+
+    let rest = harness
+        .dispatch(
+            methods::LIBRARY_HISTORY,
+            &json!({"limit": 10, "cursor": cursor}),
+        )
+        .unwrap();
+    let items = rest["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["track_id"], 1);
+    assert_eq!(items[0]["title"], "Faixa");
+    assert_eq!(items[0]["artist"], "Artista");
+    assert_eq!(items[0]["album"], "Álbum");
+    assert_eq!(items[0]["album_id"], "10");
+    assert_eq!(items[0]["image_id"], "alb/1");
+    assert_eq!(items[0]["duration_ms"], 200_000);
+    assert!(items[0]["play_id"].as_u64().is_some());
+    assert!(items[0]["played_at"].as_u64().is_some());
+    assert!(rest.get("next_cursor").is_none());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn history_on_an_empty_library_has_no_items() {
+    let path = temp_library_path("history-empty");
+    let harness = dispatcher_with_library(path.clone());
+    let page = harness
+        .dispatch(methods::LIBRARY_HISTORY, &Value::Null)
+        .unwrap();
+    assert_eq!(page, json!({"items": []}));
+    let albums = harness
+        .dispatch(methods::LIBRARY_RECENT_ALBUMS, &json!({}))
+        .unwrap();
+    assert_eq!(albums, json!({"items": [], "total": 0}));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn history_and_recent_albums_validate_params_and_require_a_library() {
+    let path = temp_library_path("history-invalid");
+    let harness = dispatcher_with_library(path.clone());
+    for params in [
+        json!({"limit": 0}),
+        json!({"limit": 101}),
+        json!({"cursor": ""}),
+        json!({"cursor": "x"}),
+        json!({"cursor": 7}),
+    ] {
+        let error = harness
+            .dispatch(methods::LIBRARY_HISTORY, &params)
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    for params in [
+        json!({"limit": 0}),
+        json!({"limit": 101}),
+        json!({"offset": -1}),
+    ] {
+        let error = harness
+            .dispatch(methods::LIBRARY_RECENT_ALBUMS, &params)
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    let _ = std::fs::remove_file(path);
+
+    let harness = Harness::stopped();
+    for method in [methods::LIBRARY_HISTORY, methods::LIBRARY_RECENT_ALBUMS] {
+        let error = harness.dispatch(method, &json!({})).unwrap_err();
+        assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{method}");
+    }
+}
+
+#[test]
+fn recent_albums_after_sync_join_saved_albums_and_liked_tracks() {
+    let path = temp_library_path("recent-albums");
+    let tracks = json!({
+        "totalNumberOfItems": 3,
+        "items": [
+            {"created": "2026-11-05T10:00:00Z", "item": {
+                "id": 33, "title": "Faixa Três", "duration": 180,
+                "trackNumber": 3, "volumeNumber": 1,
+                "artist": {"id": 102, "name": "Artista Beta"},
+                "album": {"id": 2002, "title": "Álbum Dois", "cover": "cover-2002"}}},
+            {"created": "2026-11-03T10:00:00Z", "item": {
+                "id": 31, "title": "Faixa Um", "duration": 198,
+                "trackNumber": 1, "volumeNumber": 1,
+                "artist": {"id": 102, "name": "Artista Beta"},
+                "album": {"id": 2002, "title": "Álbum Dois", "cover": "cover-2002"}}},
+            {"created": "2026-11-07T10:00:00Z", "item": {
+                "id": 11, "title": "Faixa Onze", "duration": 200,
+                "trackNumber": 4, "volumeNumber": 1,
+                "artist": {"id": 101, "name": "Artista Alfa"},
+                "album": {"id": 2001, "title": "Álbum Um", "cover": "cover-2001"}}}
+        ]
+    });
+    let albums = json!({
+        "totalNumberOfItems": 1,
+        "items": [
+            {"created": "2026-11-01T10:00:00Z", "item": {
+                "id": 2001, "title": "Álbum Um", "numberOfTracks": 12,
+                "releaseDate": "2024-05-10", "cover": "cover-2001",
+                "artist": {"id": 101, "name": "Artista Alfa"}}}
+        ]
+    });
+    let base = json_server(vec![
+        tracks.to_string(),
+        albums.to_string(),
+        "{}".to_string(),
+        "{}".to_string(),
+    ]);
+    let harness = dispatcher_with_session(&base, path.clone());
+    harness.dispatch(methods::LIBRARY_SYNC, &json!({})).unwrap();
+
+    let page = harness
+        .dispatch(methods::LIBRARY_RECENT_ALBUMS, &json!({}))
+        .unwrap();
+    assert_eq!(page["total"], 2);
+    let items = page["items"].as_array().expect("items");
+
+    let saved = &items[0];
+    assert_eq!(saved["album"]["id"], "2001");
+    assert_eq!(saved["album"]["type"], "album");
+    assert_eq!(saved["album"]["title"], "Álbum Um");
+    assert_eq!(saved["album"]["image_id"], "cover-2001");
+    assert_eq!(saved["album_saved"], true);
+    assert!(saved.get("tracks").is_none());
+
+    let liked_only = &items[1];
+    assert_eq!(liked_only["album"]["id"], "2002");
+    assert_eq!(liked_only["album"]["title"], "Álbum Dois");
+    assert_eq!(liked_only["album"]["subtitle"], "Artista Beta");
+    assert_eq!(liked_only["album"]["image_id"], "cover-2002");
+    assert_eq!(liked_only["album"]["saved"], false);
+    assert_eq!(liked_only["album_saved"], false);
+    assert!(saved["added_at"].as_u64() > liked_only["added_at"].as_u64());
+    let ids: Vec<&str> = liked_only["tracks"]
+        .as_array()
+        .expect("tracks")
+        .iter()
+        .map(|track| track["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["31", "33"]);
+    assert_eq!(liked_only["tracks"][0]["track_number"], 1);
+    assert_eq!(liked_only["tracks"][0]["album_id"], "2002");
+
+    let second = harness
+        .dispatch(
+            methods::LIBRARY_RECENT_ALBUMS,
+            &json!({"limit": 1, "offset": 1}),
+        )
+        .unwrap();
+    assert_eq!(second["total"], 2);
+    assert_eq!(second["items"][0]["album"]["id"], "2002");
     let _ = std::fs::remove_file(path);
 }

@@ -2,6 +2,10 @@
 
 Última atualização: 2026-11-09.
 
+> **[Revisão 2026-11-10]** Passagem de conferência contra a pesquisa em
+> `labs/docs/biblioteca-refs.md` e contra o código. Nada foi apagado; os trechos
+> afetados levam a marca `[Revisão 2026-11-10]`. Specs derivadas na §11.
+
 ## 1. Papel
 
 Espelho local da biblioteca TIDAL em SQLite. A conta continua sendo a fonte da
@@ -10,11 +14,11 @@ e guarda estado do dispositivo.
 
 Crate: `crates/talune-library`, com `rusqlite` (SQLite embutido).
 
-## 2. Schema (versão 6)
+## 2. Schema (versão 8)
 
 | Tabela | Conteúdo |
 | --- | --- |
-| `favorites` | espelho de faixas, álbuns, artistas e playlists favoritos; também guarda vídeo favoritado (`entity_type = 'video'`) |
+| `favorites` | espelho de faixas, álbuns, artistas e playlists favoritos; também guarda vídeo favoritado (`entity_type = 'video'`) **[Revisão 2026-11-10: só pelo caminho do `library.save`, com linha mínima (`title` = id); o sync não busca vídeo — ver §3 e §11]** |
 | `downloads` | índice do cache de áudio em disco |
 | `play_history` | histórico leve, limitado a 5.000 linhas |
 | `recent_origins` | agregado de recentes por origem (wire 1.19) |
@@ -25,12 +29,21 @@ Crate: `crates/talune-library`, com `rusqlite` (SQLite embutido).
 
 A v4 criou `settings`; a v5 acrescenta a fila `scrobbles` e o índice
 `idx_scrobble_pending`; a v6 acrescenta `recent_origins` e o índice
-`idx_recent_origins_recency`. As migrações são aditivas e preservam o bruto.
+`idx_recent_origins_recency`. A v7 guarda o snapshot da faixa em
+`play_history`; a v8 acrescenta `album_title`, `track_number` e
+`volume_number` em `favorites`, preenchidos pelo `library.sync`
+([spec](2026-11-09-historico-e-adicoes-por-album.md)). As migrações são
+aditivas e preservam o bruto.
 
 `favorites` guarda `entity_type`, `entity_id`, `title`, `subtitle`,
 `album_id`, `artist_id`, `created_ms`, `audio_quality`, `label`, `cover_path`,
-`release_date`, `duration_ms`, `explicit`, `description`, `item_count` e
-`synced_at`.
+`release_date`, `duration_ms`, `explicit`, `description`, `item_count`,
+`synced_at`, `album_title`, `track_number` e `volume_number`.
+
+`library.history` (wire 1.20) lê `play_history` por execução elegível, e
+`library.recentAlbums` (wire 1.20) agrupa álbum salvo e faixa curtida por
+`album_id`. As regras estão na spec
+[2026-11-09-historico-e-adicoes-por-album.md](2026-11-09-historico-e-adicoes-por-album.md).
 
 `cover_path` guarda o identificador de capa devolvido pela API, não um caminho
 de arquivo nem URL. `release_date` é a data completa; a UI deriva o ano.
@@ -42,6 +55,15 @@ a API confirmar (`mark_saved`): o título novo usa o id até o próximo sync
 preencher o real; remover apaga a linha. `CatalogItem.saved` é resolvido no
 despacho a partir desse espelho. Enquanto não houver `last_sync_ms`, item
 ausente devolve `saved` ausente (nunca `false` simulado).
+
+> **[Revisão 2026-11-10]** Dois pontos que o código mostra e este texto não
+> dizia: (1) `last_sync_ms` existe só no SQLite; `library.stats` e
+> `library.sync` não o devolvem, então o cliente não sabe se o banco já
+> sincronizou. (2) `library.save` de mix grava `entity_type = 'playlist'`
+> (o despacho passa o `kind` `playlist` a `mark_saved`) e o sync de `playlist`
+> apaga o que `favorites/playlists` não devolve; se essa rota não devolve mixes
+> (não verificado), o mix salvo some no sync seguinte e `saved` volta a `false`.
+> Ver [videos-salvos-leitura](2026-11-10-videos-salvos-leitura.md) §6.
 
 `recent_origins` guarda `origin_key` (`kind` + `\x1f` + `item_id`),
 `kind`, `title`, `subtitle`, `item_type`, `item_id`, `image_id`, `owner`,
@@ -125,8 +147,21 @@ porque não existe tabela de faixas por playlist. Detalhes em
   `explicit`, `description`, `numberOfTracks` e o id de capa quando a API
   devolve. Campo ausente mantém o valor anterior.
 - Escrita de favorito: API primeiro, SQLite depois.
+  **[Revisão 2026-11-10: proposta de mudança — com a API inalcançável, grava a
+  intenção em `pending_saves` e aplica espelho otimista; ver
+  [fila-offline-favoritar](2026-11-10-fila-offline-favoritar.md). Ainda não
+  implementada.]**
 - Sync incremental por `created_ms` fica pendente; hoje o completo é barato
   (213 faixas, 224 álbuns, 261 artistas, 11 playlists).
+  **[Revisão 2026-11-10: (a) o sync cobre só `track`, `album`, `artist` e
+  `playlist`; `video` e mix não são buscados. (b) `last_sync_ms` só é gravado
+  depois dos quatro kinds; falha no meio deixa os anteriores gravados e o banco
+  "nunca sincronizado". (c) `library.sync` ignora o `mode` que o cliente envia.
+  (d) não há exclusão mútua entre duas chamadas. (e) watermark por `created_ms`
+  só vê adições, nunca remoções; o desenho recomendado é diff por
+  `favorites/ids`. (f) o gatilho hoje é só o botão do cliente; a pesquisa
+  mostra que as refs com espelho sincronizam sozinhas. Ver
+  [auto-sync-colecao](2026-11-10-auto-sync-colecao.md).]**
 
 ## 4. Selo
 
@@ -209,11 +244,40 @@ talune shuffle tracks --filter-quality HIGH --dry-run
   `downloaded` em playlist.
 - `library.query` das kinds novas `mixes` e `videos` (wire 1.19 §6): o
   espelho já grava `video`, mas o leitor ainda não mapeia a kind.
+  **[Revisão 2026-11-10: desatualizado em dois pontos. A wire está em 1.22 e
+  o despacho aceita as duas kinds (`library_kinds::item_type`), mas
+  `LibraryKind::parse` não as conhece, então `library.query` responde
+  `invalid_request`. E o espelho só grava `video` via `library.save`, com título
+  igual ao id; o sync não o preenche. Ver
+  [videos-salvos-leitura](2026-11-10-videos-salvos-leitura.md).]**
 - Título real de playlist/vídeo salvo só aparece no próximo sync; a linha
   mínima usa o id.
 - Sync incremental por `created_ms` e reconciliação diária por IDs.
+  **[Revisão 2026-11-10: ver o desenho de incremental por `favorites/ids` em
+  [auto-sync-colecao](2026-11-10-auto-sync-colecao.md) §5; falta fixture de
+  `favorites/ids`.]**
 - Tabela `tracks` para álbum/artista offline sem chamada de API.
 - Fila persistida com `talune resume`; falta restaurar posição em segundos.
 - Filtro de favorito por álbum vs faixa (decisão de produto).
 - UI: botão de shuffle por aba e filtros combinados.
 - Backup do histórico antes de recriar o banco.
+- **[Revisão 2026-11-10]** Auto-sync no login/abertura, estados "nunca
+  sincronizado" vs "vazio" e `last_sync_ms` na wire: ver §11.
+- **[Revisão 2026-11-10]** Fila offline de favoritar: ver §11.
+- **[Revisão 2026-11-10]** Banco por usuário e id real no composition root:
+  o engine usa `with_api(client, "")` e um arquivo de banco único por máquina
+  (`talune-client/engine/src/root.rs:339`, `media.rs:73-90`), enquanto
+  `Library::open_for_user` existe. Bloqueia sync correto; ver
+  [auto-sync-colecao](2026-11-10-auto-sync-colecao.md) §1.1.
+
+## 11. Specs derivadas da pesquisa de 2026-11-10
+
+Fonte: `labs/docs/biblioteca-refs.md` (somente leitura; nada copiado).
+
+| Spec | Assunto |
+| --- | --- |
+| [2026-11-10-auto-sync-colecao.md](2026-11-10-auto-sync-colecao.md) | gatilhos, `last_sync_ms`, nunca sincronizado vs vazio, full vs incremental, botão "Atualizar" |
+| [2026-11-10-videos-salvos-leitura.md](2026-11-10-videos-salvos-leitura.md) | `library.query` de vídeos, sync de `favorites/videos`, achado de mixes |
+| [2026-11-10-fila-offline-favoritar.md](2026-11-10-fila-offline-favoritar.md) | `pending_saves`, drenagem, interação com o sync |
+| [2026-11-10-colecao-cache-first.md](2026-11-10-colecao-cache-first.md) | hidratação e stale-while-revalidate no cliente |
+| [2026-11-10-biblioteca-pede-wire.md](2026-11-10-biblioteca-pede-wire.md) | propostas de wire 1.23: estado de sync, pending, pastas v2, block list |

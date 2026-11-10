@@ -6,7 +6,8 @@ use serde_json::Value;
 use talune_api::{Catalog, CatalogError};
 use talune_protocol::payloads::{
     AlbumCredits, CatalogCreditsParams, CatalogDetailParams, CatalogExploreParams,
-    CatalogHomeParams, CatalogMoreParams, CatalogPage,
+    CatalogHomeParams, CatalogMoreParams, CatalogPage, CollectionFeedParams, CollectionFeedResult,
+    SaveLaterListParams,
 };
 use talune_protocol::{capabilities, catalog_limits, error_codes, methods, ProtocolError};
 
@@ -15,6 +16,9 @@ pub type CatalogFuture<'a> =
 
 pub type CreditsFuture<'a> =
     Pin<Box<dyn Future<Output = Result<AlbumCredits, CatalogError>> + Send + 'a>>;
+
+pub type FeedFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<CollectionFeedResult, CatalogError>> + Send + 'a>>;
 
 pub trait CatalogApi: Send + Sync {
     fn guest_available(&self) -> bool;
@@ -26,6 +30,8 @@ pub trait CatalogApi: Send + Sync {
     fn album_credits<'a>(&'a self, params: &'a CatalogCreditsParams) -> CreditsFuture<'a>;
     fn explore<'a>(&'a self, params: &'a CatalogExploreParams) -> CatalogFuture<'a>;
     fn video<'a>(&'a self, params: &'a CatalogDetailParams) -> CatalogFuture<'a>;
+    fn mixes<'a>(&'a self, params: &'a SaveLaterListParams) -> CatalogFuture<'a>;
+    fn feed<'a>(&'a self, params: &'a CollectionFeedParams) -> FeedFuture<'a>;
 }
 
 impl CatalogApi for Catalog {
@@ -64,6 +70,14 @@ impl CatalogApi for Catalog {
     fn video<'a>(&'a self, params: &'a CatalogDetailParams) -> CatalogFuture<'a> {
         Box::pin(async move { Catalog::video(self, params).await })
     }
+
+    fn mixes<'a>(&'a self, params: &'a SaveLaterListParams) -> CatalogFuture<'a> {
+        Box::pin(async move { Catalog::mixes(self, params).await })
+    }
+
+    fn feed<'a>(&'a self, params: &'a CollectionFeedParams) -> FeedFuture<'a> {
+        Box::pin(async move { Catalog::feed(self, params).await })
+    }
 }
 
 pub fn advertised(guest_available: bool) -> Vec<String> {
@@ -71,6 +85,8 @@ pub fn advertised(guest_available: bool) -> Vec<String> {
         capabilities::CATALOG,
         capabilities::CATALOG_BROWSE,
         capabilities::CATALOG_FEEDS,
+        capabilities::COLLECTION_MIXES,
+        capabilities::COLLECTION_FEED,
     ];
     if guest_available {
         names.push(capabilities::CATALOG_GUEST);
@@ -131,6 +147,20 @@ pub async fn dispatch(
             check_limit(params.limit)?;
             api.video(&params).await.map_err(failure)
         }
+        methods::COLLECTION_MIXES => {
+            let params = if params.is_null() {
+                SaveLaterListParams::default()
+            } else {
+                decode(params)?
+            };
+            check_limit(params.limit)?;
+            if params.cursor.as_deref().is_some_and(|cursor| {
+                cursor.is_empty() || cursor.len() > catalog_limits::MAX_CURSOR_LEN
+            }) {
+                return Err(invalid("cursor inválido"));
+            }
+            api.mixes(&params).await.map_err(failure)
+        }
         other => Err(ProtocolError::new(
             error_codes::UNSUPPORTED_METHOD,
             format!("método não suportado: {other}"),
@@ -147,6 +177,19 @@ pub async fn album_credits(
         return Err(invalid("id inválido"));
     }
     api.album_credits(&params).await.map_err(failure)
+}
+
+pub async fn feed(
+    api: &dyn CatalogApi,
+    params: &Value,
+) -> Result<CollectionFeedResult, ProtocolError> {
+    let params = if params.is_null() {
+        CollectionFeedParams::default()
+    } else {
+        decode(params)?
+    };
+    check_limit(params.limit)?;
+    api.feed(&params).await.map_err(failure)
 }
 
 pub fn failure(error: CatalogError) -> ProtocolError {
@@ -189,7 +232,7 @@ mod tests {
     use serde_json::json;
     use std::sync::Mutex;
     use talune_protocol::item_types;
-    use talune_protocol::payloads::{CatalogItem, CatalogSection};
+    use talune_protocol::payloads::{CatalogItem, CatalogSection, CollectionFeedEntry};
 
     struct Fake {
         seen: Mutex<Vec<String>>,
@@ -283,6 +326,32 @@ mod tests {
                 .unwrap_or_else(|error| error.into_inner())
                 .push("video".into());
             Box::pin(async move { Ok(self.page.clone()) })
+        }
+
+        fn mixes<'a>(&'a self, _params: &'a SaveLaterListParams) -> CatalogFuture<'a> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push("mixes".into());
+            Box::pin(async move { Ok(self.page.clone()) })
+        }
+
+        fn feed<'a>(&'a self, _params: &'a CollectionFeedParams) -> FeedFuture<'a> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push("feed".into());
+            Box::pin(async move {
+                Ok(CollectionFeedResult {
+                    entries: vec![CollectionFeedEntry {
+                        occurred_at: "2026-11-01".into(),
+                        seen: false,
+                        item: CatalogItem::new(item_types::ALBUM, "1", "Novo"),
+                    }],
+                    unseen_total: 1,
+                    images: None,
+                })
+            })
         }
     }
 
@@ -391,6 +460,78 @@ mod tests {
             .await
             .expect_err("unknown");
         assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD);
+    }
+
+    #[tokio::test]
+    async fn dispatch_routes_collection_mixes_and_validates_params() {
+        let fake = Fake::new();
+        let page = dispatch(&fake, methods::COLLECTION_MIXES, &json!({"limit": 10}))
+            .await
+            .expect("mixes");
+        assert_eq!(page.sections.len(), 1);
+        assert_eq!(
+            *fake.seen.lock().unwrap_or_else(|error| error.into_inner()),
+            vec!["mixes"]
+        );
+
+        let fake = Fake::new();
+        for params in [
+            json!({"limit": 0}),
+            json!({"limit": 101}),
+            json!({"cursor": ""}),
+            json!({"cursor": "x".repeat(2049)}),
+        ] {
+            let error = dispatch(&fake, methods::COLLECTION_MIXES, &params)
+                .await
+                .expect_err("params");
+            assert_eq!(error.code, error_codes::INVALID_REQUEST);
+        }
+        assert!(fake
+            .seen
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_empty());
+    }
+
+    #[test]
+    fn capabilities_announce_collection_mixes() {
+        for guest in [false, true] {
+            assert!(advertised(guest)
+                .iter()
+                .any(|name| name == capabilities::COLLECTION_MIXES));
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_routes_collection_feed_and_validates_limit() {
+        let fake = Fake::new();
+        let result = feed(&fake, &json!({"limit": 5})).await.expect("feed");
+        assert_eq!(result.entries.len(), 1);
+        assert_eq!(result.unseen_total, 1);
+        assert_eq!(
+            *fake.seen.lock().unwrap_or_else(|error| error.into_inner()),
+            vec!["feed"]
+        );
+
+        let fake = Fake::new();
+        for params in [json!({"limit": 0}), json!({"limit": 101})] {
+            let error = feed(&fake, &params).await.expect_err("limite");
+            assert_eq!(error.code, error_codes::INVALID_REQUEST);
+        }
+        assert!(fake
+            .seen
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_empty());
+    }
+
+    #[test]
+    fn capabilities_announce_collection_feed() {
+        for guest in [false, true] {
+            assert!(advertised(guest)
+                .iter()
+                .any(|name| name == capabilities::COLLECTION_FEED));
+        }
     }
 
     #[test]
