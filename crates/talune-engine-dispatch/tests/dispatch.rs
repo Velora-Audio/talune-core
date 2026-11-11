@@ -2839,6 +2839,169 @@ fn album_source() -> talune_protocol::payloads::QueueSource {
     }
 }
 
+fn bare_started_event(track_id: i64) -> talune_player::PlayerEvent {
+    match started_event(track_id) {
+        talune_player::PlayerEvent::TrackStarted(mut started) => {
+            started.title = None;
+            started.artist = None;
+            started.album = None;
+            started.image_id = None;
+            started.duration_ms = None;
+            talune_player::PlayerEvent::TrackStarted(started)
+        }
+        other => other,
+    }
+}
+
+fn track_json_server(body: &'static str, requests: usize) -> String {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        for _ in 0..requests {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let _ = read_request(&mut stream);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    base
+}
+
+fn first_recent_image(harness: &Harness) -> Option<String> {
+    let result = harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({}))
+        .unwrap();
+    result["days"][0]["entries"][0]["image_id"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+const TRACK_BODY: &str = r#"{"id":1,"title":"Faixa","artist":{"id":9,"name":"Artista"},"album":{"id":100,"title":"Álbum","cover":"0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d"},"duration":200}"#;
+
+#[test]
+fn track_started_without_metadata_fills_recents_cover_and_history_title_from_the_track_endpoint() {
+    let path = temp_library_path("recents-metadata");
+    let base = track_json_server(TRACK_BODY, 1);
+    let harness = dispatcher_with_session(&base, path.clone());
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+
+    {
+        let _guard = harness.runtime.enter();
+        harness
+            .dispatcher
+            .observe_player_event(&bare_started_event(1));
+    }
+    let mut image = None;
+    for _ in 0..200 {
+        image = first_recent_image(&harness);
+        if image.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert_eq!(
+        image.as_deref(),
+        Some("0a1b2c3d/4e5f/6a7b/8c9d/0e1f2a3b4c5d")
+    );
+
+    harness
+        .dispatcher
+        .observe_player_event(&ended_event(1, 45.0, false));
+    let history = harness
+        .dispatch(methods::LIBRARY_HISTORY, &json!({"limit": 5}))
+        .unwrap();
+    assert_eq!(history["items"][0]["title"], "Faixa");
+    assert_eq!(history["items"][0]["artist"], "Artista");
+    assert_eq!(history["items"][0]["album"], "Álbum");
+    assert_eq!(
+        history["items"][0]["image_id"],
+        "0a1b2c3d/4e5f/6a7b/8c9d/0e1f2a3b4c5d"
+    );
+}
+
+#[test]
+fn track_started_metadata_fill_announces_the_recents_change() {
+    let path = temp_library_path("recents-metadata-event");
+    let base = track_json_server(TRACK_BODY, 1);
+    let harness = dispatcher_with_session(&base, path);
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+    let mut events = harness.dispatcher.subscribe_events();
+
+    {
+        let _guard = harness.runtime.enter();
+        harness
+            .dispatcher
+            .observe_player_event(&bare_started_event(1));
+    }
+    let mut announced = 0;
+    for _ in 0..200 {
+        while let Ok(event) = events.try_recv() {
+            if event.method == talune_protocol::events::LIBRARY_RECENTS_CHANGED {
+                announced += 1;
+            }
+        }
+        if announced >= 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    assert_eq!(announced, 2);
+}
+
+#[test]
+fn track_started_metadata_fetch_failure_keeps_the_recent_without_cover() {
+    let path = temp_library_path("recents-metadata-failure");
+    let (base, seen) = mock_server(vec![500]);
+    let harness = dispatcher_with_session(&base, path);
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+
+    {
+        let _guard = harness.runtime.enter();
+        harness
+            .dispatcher
+            .observe_player_event(&bare_started_event(1));
+    }
+    for _ in 0..200 {
+        if !seen.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    let result = harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({}))
+        .unwrap();
+    assert_eq!(result["days"][0]["entries"][0]["item_id"], "10");
+    assert_eq!(first_recent_image(&harness), None);
+}
+
+#[test]
+fn track_started_with_metadata_does_not_hit_the_track_endpoint() {
+    let path = temp_library_path("recents-metadata-present");
+    let (base, seen) = mock_server(vec![200]);
+    let harness = dispatcher_with_session(&base, path);
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+
+    {
+        let _guard = harness.runtime.enter();
+        harness.dispatcher.observe_player_event(&started_event(1));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(first_recent_image(&harness).as_deref(), Some("alb/1"));
+}
+
 #[test]
 fn recents_count_completed_plays_and_publish_the_change_event() {
     let path = temp_library_path("recents");

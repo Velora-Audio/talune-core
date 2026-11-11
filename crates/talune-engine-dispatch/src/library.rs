@@ -15,7 +15,7 @@ use talune_protocol::payloads::{
     LibraryHistoryParams, LibraryHistoryResult, LibraryQueryParams, LibraryQueryResult,
     LibraryRecentAlbumsParams, LibraryRecentAlbumsResult, LibraryRecentsParams,
     LibraryRecentsRemoveParams, LibraryRecentsRemoveResult, LibraryRecentsResult,
-    LibrarySaveParams, LibrarySaveResult, QueueSource, TrackEnded, TrackStarted,
+    LibrarySaveParams, LibrarySaveResult, QueueSource, TrackDetail, TrackEnded, TrackStarted,
 };
 use talune_protocol::{
     error_codes, library_kinds, library_limits, library_save_kinds, ProtocolError,
@@ -260,6 +260,22 @@ impl PlayTracker {
         changed.recents |= touch(path, &play);
         self.started = Some(play);
         changed
+    }
+
+    pub fn complete_metadata(&mut self, detail: &TrackDetail, path: Option<&Path>) -> bool {
+        let Some(play) = self
+            .started
+            .as_mut()
+            .filter(|play| play.track_id == detail.id)
+        else {
+            return false;
+        };
+        play.title = play.title.take().or_else(|| detail.title.clone());
+        play.artist = play.artist.take().or_else(|| detail.artist.clone());
+        play.album = play.album.take().or_else(|| detail.album.clone());
+        play.image_id = play.image_id.take().or_else(|| detail.image_id.clone());
+        play.duration_ms = play.duration_ms.or(detail.duration_ms);
+        touch(path, play)
     }
 
     fn on_ended(

@@ -4,6 +4,7 @@ Data: 2026-11-11. Fase: core portátil na wire 1.23 para o player; áudio nativo
 
 ## Feito
 
+- Metadado da faixa nos Recentes e no histórico (2026-11-11). Causa: nenhum composition root instalava `TrackMetadata` no player, então `track.started` saia sem título, artista, álbum e `image_id`; `recent_origins.image_id` ficava nulo e `play_history` gravava sem título, que `library.history` descarta. `Dispatcher::observe_player_event` completa o metadado em segundo plano por `client.track` (timeout de 5 s) e refaz o agregado de Recentes, publicando `library.recentsChanged`; sem API, runtime ou rede nada muda. Quatro testes novos em `crates/talune-engine-dispatch/tests/dispatch.rs`. Gate: `cargo fmt --all --check`, `cargo clippy -p talune-engine-dispatch --all-targets -- -D warnings` e `cargo test --workspace` verdes. Não rodou: clippy do workspace inteiro, app com sessão e TIDAL reais, e a compilação Windows. Spec em `docs/specs/2026-11-11-metadado-da-faixa-no-track-started.md`.
 - Volume ao vivo em saída shared (2026-11-11). Causa: o player aplica o ganho
   ao escrever e escrevia sem limite; o anel do CoreAudio guarda 2 s, então o
   volume só era ouvido depois de esvaziar esses 2 s. `talune-player` limita o

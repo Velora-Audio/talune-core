@@ -13,6 +13,7 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Fixed
 
+- Recentes e histórico gravados sem metadado: nenhum composition root instalava `TrackMetadata` no player, então o `track.started` saia sem título, artista, álbum e `image_id`, `recent_origins.image_id` ficava nulo e `play_history` gravava sem título (que `library.history` descarta). `Dispatcher::observe_player_event` agora completa o metadado em segundo plano por `tracks/{id}` (timeout de 5 s), refaz o agregado de Recentes e publica `library.recentsChanged`; sem cliente de API, sem runtime, timeout ou erro HTTP o comportamento anterior se mantém. Wire inalterada. Testes com servidor HTTP local e banco temporário ([spec](docs/specs/2026-11-11-metadado-da-faixa-no-track-started.md)).
 - Volume e mudo passam a ser ouvidos durante o gesto em saída shared.
   O player aplicava o ganho ao escrever e escrevia o mais rápido possível, então
   uma saída com anel fundo (CoreAudio guarda 2 s) tinha até 2 s de áudio com o

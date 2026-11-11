@@ -21,6 +21,7 @@ pub use talune_protocol::ProtocolError;
 
 const EVENT_CAPACITY: usize = 64;
 const QUEUE_SAVE_INTERVAL: Duration = Duration::from_secs(5);
+const TRACK_METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 
 mod auth;
 mod cache;
@@ -54,7 +55,7 @@ pub struct Dispatcher {
     settings_path: Option<PathBuf>,
     scrobble: Option<Arc<ScrobbleService>>,
     country: String,
-    play: Mutex<library::PlayTracker>,
+    play: Arc<Mutex<library::PlayTracker>>,
     queue_save: Mutex<Option<Instant>>,
     events: tokio::sync::broadcast::Sender<Event>,
 }
@@ -75,7 +76,7 @@ impl Dispatcher {
             settings_path: None,
             scrobble: None,
             country: "BR".to_string(),
-            play: Mutex::new(library::PlayTracker::default()),
+            play: Arc::new(Mutex::new(library::PlayTracker::default())),
             queue_save: Mutex::new(None),
             events,
         }
@@ -252,6 +253,11 @@ impl Dispatcher {
         if changed.history {
             let _ = self.events.send(library::history_event());
         }
+        if let PlayerEvent::TrackStarted(started) = event {
+            if started.title.is_none() && started.image_id.is_none() {
+                self.fill_track_metadata(started.track_id);
+            }
+        }
         let force = match event {
             PlayerEvent::TrackStarted(_)
             | PlayerEvent::TrackEnded(_)
@@ -261,6 +267,35 @@ impl Dispatcher {
             _ => return,
         };
         self.persist_queue(force);
+    }
+
+    fn fill_track_metadata(&self, track_id: i64) {
+        let Some(client) = self.api_client.clone() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let play = self.play.clone();
+        let events = self.events.clone();
+        let path = self.library_path.clone();
+        runtime.spawn(async move {
+            let Ok(Ok(raw)) =
+                tokio::time::timeout(TRACK_METADATA_TIMEOUT, client.track(track_id)).await
+            else {
+                return;
+            };
+            let Some(detail) = talune_api::catalog::track_detail(&raw) else {
+                return;
+            };
+            let recents = play
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .complete_metadata(&detail, path.as_deref());
+            if recents {
+                let _ = events.send(library::recents_event());
+            }
+        });
     }
 
     fn restore_queue(&self, state: &PersistedQueue) {
