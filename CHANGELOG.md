@@ -13,6 +13,15 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Fixed
 
+- Volume e mudo passam a ser ouvidos durante o gesto em saída shared.
+  O player aplicava o ganho ao escrever e escrevia o mais rápido possível, então
+  uma saída com anel fundo (CoreAudio guarda 2 s) tinha até 2 s de áudio com o
+  ganho velho à frente do ouvido. `talune-player` agora só escreve enquanto o
+  áudio não ouvido for menor que `SHARED_LEAD_MS` (150 ms) e limita cada `pull`
+  ao espaço restante; exclusivo não muda. A taxa de envio do cliente (75 ms)
+  fica como está. Testes com saída falsa de anel fundo: avanço limitado em
+  shared, exclusivo intacto, mudança e rajada de volume ouvidas em até 600 ms.
+  Não validado: audição no app com DAC e CoreAudio reais ([spec](docs/specs/player.md) §3.1).
 - Capas da biblioteca no molde do contrato: `Library::query`,
   `Library::search` e `library.recentAlbums` devolvem `image_id` com barra
   (traço do TIDAL normalizado na leitura, validado por

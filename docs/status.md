@@ -4,6 +4,17 @@ Data: 2026-11-11. Fase: core portátil na wire 1.23 para o player; áudio nativo
 
 ## Feito
 
+- Volume ao vivo em saída shared (2026-11-11). Causa: o player aplica o ganho
+  ao escrever e escrevia sem limite; o anel do CoreAudio guarda 2 s, então o
+  volume só era ouvido depois de esvaziar esses 2 s. `talune-player` limita o
+  áudio escrito e não ouvido a `SHARED_LEAD_MS` (150 ms) em shared e pede ao
+  `Source` só o espaço restante; exclusivo, bit-perfect e a taxa de envio do
+  cliente (75 ms) não mudaram. Testes novos em
+  `crates/talune-player/tests/player.rs` com saída falsa de anel de 2 s: antes
+  da correção o avanço chegava a 16000 frames e o volume era ouvido após
+  2,2 a 2,5 s; agora o avanço fica em até 1200 frames e o volume é ouvido em menos
+  de 600 ms (limite do teste). Não rodou: audição no app. Spec em
+  [specs/player.md](specs/player.md) §3.1.
 - Faixa atual informa se está salva (2026-11-11, wire 1.23). O despacho preenche `saved` no `status` e em `track.started` a partir do espelho local (`track:{id}` em `SavedState`); ausente quando não há biblioteca ou marca, preservando o comportamento atual. `wire_event` novo no despacho, usado pelas pontes do cliente; player sem mudança de comportamento. Testes com banco temporário, sem rede. Spec em `docs/specs/2026-11-11-faixa-salva-no-status.md`.
 - Ressalvas do review na release/v1 (2026-11-10). `cover_image_id` aceita
   ticket opaco `t:` (`image_limits::is_ticket`) além do id público

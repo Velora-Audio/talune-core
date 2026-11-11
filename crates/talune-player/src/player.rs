@@ -28,6 +28,7 @@ const OPEN_RETRY: Duration = Duration::from_millis(80);
 const RECOVERY_ATTEMPTS: u32 = 5;
 const RECOVERY_BACKOFF: Duration = Duration::from_millis(500);
 const WRITE_CHUNK_FRAMES: usize = 4096;
+const SHARED_LEAD_MS: u64 = 150;
 const PRELOAD_REMAINING_SECONDS: f64 = 30.0;
 const BUFFERING_DELAY: Duration = Duration::from_millis(250);
 const EVENT_CAPACITY: usize = 256;
@@ -1329,12 +1330,16 @@ impl Engine {
         if frame_bytes == 0 {
             return WriteOutcome::Failed("formato sem bytes por frame".to_string());
         }
+        let wanted = self.writable_frames(&back.format);
+        if wanted == 0 {
+            return WriteOutcome::Wrote(0);
+        }
         let capacity = WRITE_CHUNK_FRAMES * frame_bytes;
         if self.scratch.len() < capacity {
             self.scratch.resize(capacity, 0);
         }
         let pulled = match back.source.lock() {
-            Ok(mut source) => source.pull(&mut self.scratch, WRITE_CHUNK_FRAMES),
+            Ok(mut source) => source.pull(&mut self.scratch, wanted),
             Err(_) => return WriteOutcome::Failed("source indisponível".to_string()),
         };
         match pulled {
@@ -1358,6 +1363,19 @@ impl Engine {
             Pull::End => WriteOutcome::Ended,
             Pull::Failed(error) => WriteOutcome::Failed(error.to_string()),
         }
+    }
+
+    fn writable_frames(&self, format: &AudioFormat) -> usize {
+        let Some(output) = self.output.as_ref() else {
+            return WRITE_CHUNK_FRAMES;
+        };
+        if output.mode() != OutputMode::Shared {
+            return WRITE_CHUNK_FRAMES;
+        }
+        let limit = u64::from(format.sample_rate) * SHARED_LEAD_MS / 1000;
+        let lead = self.enqueued.saturating_sub(output.played_frames());
+        usize::try_from(limit.saturating_sub(lead))
+            .map_or(WRITE_CHUNK_FRAMES, |room| room.min(WRITE_CHUNK_FRAMES))
     }
 
     fn write_pending(&mut self, back: &Segment) -> WriteOutcome {

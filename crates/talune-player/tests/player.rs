@@ -12,7 +12,7 @@ fn resume_on_stopped_starts_current_track_when_queue_exists() {
 }
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use talune_player::{
@@ -38,6 +38,9 @@ struct FakeState {
     flushes: usize,
     frozen: Arc<AtomicBool>,
     negotiated: Option<NegotiatedFormat>,
+    capacity_frames: Option<u64>,
+    peak_lead_frames: u64,
+    heard_frames: Arc<AtomicU64>,
 }
 
 struct FakeOutput {
@@ -49,6 +52,7 @@ struct FakeOutput {
     played_base: u64,
     running_since: Option<Instant>,
     frozen: Arc<AtomicBool>,
+    heard_frames: Arc<AtomicU64>,
 }
 
 impl FakeOutput {
@@ -94,7 +98,8 @@ impl Output for FakeOutput {
                 return Err(OutputError::Disconnected("device removido".to_string()));
             }
         }
-        let free = CAPACITY_FRAMES.saturating_sub(self.written - self.played_frames());
+        let capacity = state.capacity_frames.unwrap_or(CAPACITY_FRAMES);
+        let free = capacity.saturating_sub(self.written - self.played_frames());
         if free == 0 {
             drop(state);
             std::thread::sleep(Duration::from_millis(1));
@@ -106,6 +111,8 @@ impl Output for FakeOutput {
         if self.running_since.is_none() && self.played_base == 0 {
             self.running_since = Some(Instant::now());
         }
+        let lead = self.written - self.played_frames();
+        state.peak_lead_frames = state.peak_lead_frames.max(lead);
         Ok(frames)
     }
 
@@ -124,7 +131,9 @@ impl Output for FakeOutput {
                 (since.elapsed().as_secs_f64() * f64::from(self.format.sample_rate)) as u64
             })
             .unwrap_or(0);
-        (self.played_base + running).min(self.written)
+        let played = (self.played_base + running).min(self.written);
+        self.heard_frames.store(played, Ordering::SeqCst);
+        played
     }
 
     fn pause(&mut self) -> Result<(), OutputError> {
@@ -170,6 +179,7 @@ impl OutputFactory for FakeFactory {
             played_base: 0,
             running_since: None,
             frozen: state.frozen.clone(),
+            heard_frames: state.heard_frames.clone(),
         }))
     }
 
@@ -2076,6 +2086,119 @@ fn shared_output_applies_the_requested_volume() {
     let snapshot = harness.player.snapshot();
     assert_eq!(snapshot.volume_forced, Some(false));
     assert!((snapshot.volume - 0.5).abs() < f32::EPSILON);
+}
+
+const DEEP_RING_FRAMES: u64 = RATE as u64 * 2;
+const SHARED_LEAD_FRAMES: u64 = RATE as u64 * 150 / 1000;
+const AUDIBLE_DEADLINE: Duration = Duration::from_millis(600);
+const FULL_SCALE_SAMPLE: i16 = 10_000;
+
+fn deep_ring_harness() -> Harness {
+    let harness = harness(
+        vec![(1, tone(FULL_SCALE_SAMPLE, RATE as usize * 10, RATE), 0)],
+        false,
+    );
+    harness.state.lock().unwrap().capacity_frames = Some(DEEP_RING_FRAMES);
+    harness
+}
+
+fn heard_frames(harness: &Harness) -> u64 {
+    let heard = harness.state.lock().unwrap().heard_frames.clone();
+    heard.load(Ordering::SeqCst)
+}
+
+fn heard_sample(harness: &Harness) -> Option<i16> {
+    let heard = heard_frames(harness) as usize;
+    let state = harness.state.lock().unwrap();
+    let stream = state.streams.first()?;
+    let bytes = stream.get(heard * 2..heard * 2 + 2)?;
+    Some(i16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+fn wait_until(timeout: Duration, condition: impl Fn() -> bool) -> Option<Duration> {
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        if condition() {
+            return Some(started.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    None
+}
+
+#[test]
+fn shared_output_keeps_the_unheard_lead_short_on_a_deep_ring() {
+    let harness = deep_ring_harness();
+    harness.player.play(request(vec![1], false));
+    std::thread::sleep(Duration::from_millis(400));
+    let peak = harness.state.lock().unwrap().peak_lead_frames;
+    assert!(peak > 0, "nada foi escrito");
+    assert!(
+        peak <= SHARED_LEAD_FRAMES,
+        "avanço de {peak} frames passa de {SHARED_LEAD_FRAMES}"
+    );
+}
+
+#[test]
+fn exclusive_output_keeps_filling_its_buffer() {
+    let harness = deep_ring_harness();
+    harness.player.play(request(vec![1], true));
+    std::thread::sleep(Duration::from_millis(400));
+    let peak = harness.state.lock().unwrap().peak_lead_frames;
+    assert!(
+        peak > SHARED_LEAD_FRAMES * 2,
+        "exclusivo foi limitado a {peak} frames"
+    );
+}
+
+#[test]
+fn volume_change_is_heard_within_the_lead_on_a_deep_ring() {
+    let harness = deep_ring_harness();
+    harness.player.play(request(vec![1], false));
+    assert!(
+        wait_until(Duration::from_secs(2), || heard_frames(&harness) > 800).is_some(),
+        "a faixa não começou a tocar"
+    );
+    assert_eq!(heard_sample(&harness), Some(FULL_SCALE_SAMPLE));
+
+    harness.player.set_volume(0.5, false);
+
+    let elapsed = wait_until(Duration::from_secs(3), || {
+        heard_sample(&harness) == Some(FULL_SCALE_SAMPLE / 2)
+    });
+    let elapsed = elapsed.expect("o volume novo nunca foi ouvido");
+    assert!(
+        elapsed < AUDIBLE_DEADLINE,
+        "volume ouvido só após {elapsed:?}"
+    );
+}
+
+#[test]
+fn burst_of_volume_changes_ends_audible_at_the_last_value() {
+    let harness = deep_ring_harness();
+    harness.player.play(request(vec![1], false));
+    assert!(
+        wait_until(Duration::from_secs(2), || heard_frames(&harness) > 800).is_some(),
+        "a faixa não começou a tocar"
+    );
+
+    let mut last = None;
+    for step in 1..=40 {
+        last = Some(harness.player.set_volume(step as f32 / 100.0, false));
+    }
+
+    let snapshot = last.expect("rajada vazia");
+    assert!((snapshot.volume - 0.4).abs() < f32::EPSILON);
+    assert!((harness.player.snapshot().volume - 0.4).abs() < f32::EPSILON);
+    let target = (f32::from(FULL_SCALE_SAMPLE) * 0.4) as i16;
+    let elapsed = wait_until(Duration::from_secs(3), || {
+        heard_sample(&harness).is_some_and(|sample| (sample - target).abs() <= 1)
+    });
+    let elapsed = elapsed.expect("o último valor da rajada nunca foi ouvido");
+    assert!(
+        elapsed < AUDIBLE_DEADLINE,
+        "último valor ouvido só após {elapsed:?}"
+    );
 }
 
 struct FixedMeta;
