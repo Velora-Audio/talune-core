@@ -755,7 +755,27 @@ impl Dispatcher {
     }
 
     fn status_value(&self) -> Value {
-        serde_json::to_value(self.player.snapshot()).unwrap_or(Value::Null)
+        let mut snapshot = self.player.snapshot();
+        if let Some(track_id) = snapshot.track_id {
+            snapshot.saved = self.track_saved(track_id);
+        }
+        serde_json::to_value(snapshot).unwrap_or(Value::Null)
+    }
+
+    pub fn track_saved(&self, track_id: i64) -> Option<bool> {
+        let path = self.library_path.as_deref()?;
+        library::track_saved(path, track_id)
+    }
+
+    pub fn wire_event(&self, event: &PlayerEvent) -> Result<Event, ProtocolError> {
+        match event {
+            PlayerEvent::TrackStarted(started) => {
+                let mut enriched = started.clone();
+                enriched.saved = self.track_saved(started.track_id);
+                Event::with_payload(talune_protocol::events::TRACK_STARTED, &enriched)
+            }
+            _ => event.to_event(),
+        }
     }
 
     fn apply_saved(&self, page: &mut talune_protocol::payloads::CatalogPage) {

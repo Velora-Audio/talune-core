@@ -8,7 +8,7 @@ use talune_player::{
     AudioFormat, LoadFuture, Output, OutputError, OutputFactory, OutputMode, Player, Resolver,
 };
 use talune_protocol::{
-    capabilities, cover_settings, error_codes, methods, payloads::DeviceInfo,
+    capabilities, cover_settings, error_codes, events, methods, payloads::DeviceInfo,
     payloads::QueueSnapshot, payloads::QueueUnshuffleResult,
 };
 use tokio::runtime::Runtime;
@@ -2818,6 +2818,7 @@ fn started_event(track_id: i64) -> talune_player::PlayerEvent {
         output: None,
         converted: None,
         fallback: None,
+        saved: None,
     })
 }
 
@@ -3377,5 +3378,59 @@ fn recent_albums_after_sync_join_saved_albums_and_liked_tracks() {
         .unwrap();
     assert_eq!(second["total"], 2);
     assert_eq!(second["items"][0]["album"]["id"], "2002");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn status_marks_the_current_track_saved_from_the_library_mirror() {
+    let path = temp_library_path("status-saved");
+    {
+        let library = talune_library::Library::open(&path).unwrap();
+        library.mark_saved("track", "8", true).unwrap();
+    }
+    let harness = dispatcher_with_library(path.clone());
+    harness
+        .dispatch(methods::PLAY, &json!({"tracks": [7, 8], "index": 1}))
+        .unwrap();
+    let status = harness.dispatch(methods::STATUS, &Value::Null).unwrap();
+    assert_eq!(status["track_id"], 8);
+    assert_eq!(status.get("saved"), Some(&json!(true)));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn status_omits_saved_without_a_library_or_without_a_mark() {
+    let bare = Harness::stopped();
+    bare.dispatch(methods::PLAY, &json!({"tracks": [7]}))
+        .unwrap();
+    let status = bare.dispatch(methods::STATUS, &Value::Null).unwrap();
+    assert!(status.get("saved").is_none());
+
+    let path = temp_library_path("status-unsaved");
+    let harness = dispatcher_with_library(path.clone());
+    harness
+        .dispatch(methods::PLAY, &json!({"tracks": [7]}))
+        .unwrap();
+    let status = harness.dispatch(methods::STATUS, &Value::Null).unwrap();
+    assert!(status.get("saved").is_none());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn wire_event_marks_track_started_saved_from_the_library_mirror() {
+    let path = temp_library_path("event-saved");
+    {
+        let library = talune_library::Library::open(&path).unwrap();
+        library.mark_saved("track", "1", true).unwrap();
+    }
+    let harness = dispatcher_with_library(path.clone());
+    let event = harness.dispatcher.wire_event(&started_event(1)).unwrap();
+    assert_eq!(event.method, events::TRACK_STARTED);
+    assert_eq!(event.params.get("saved"), Some(&json!(true)));
+
+    let bare = Harness::stopped();
+    let event = bare.dispatcher.wire_event(&started_event(1)).unwrap();
+    assert_eq!(event.method, events::TRACK_STARTED);
+    assert!(event.params.get("saved").is_none());
     let _ = std::fs::remove_file(path);
 }

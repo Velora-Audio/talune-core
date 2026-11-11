@@ -1,9 +1,10 @@
 # Status
 
-Data: 2026-11-10. Fase: core portátil na wire 1.22 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
+Data: 2026-11-11. Fase: core portátil na wire 1.23 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
 
 ## Feito
 
+- Faixa atual informa se está salva (2026-11-11, wire 1.23). O despacho preenche `saved` no `status` e em `track.started` a partir do espelho local (`track:{id}` em `SavedState`); ausente quando não há biblioteca ou marca, preservando o comportamento atual. `wire_event` novo no despacho, usado pelas pontes do cliente; player sem mudança de comportamento. Testes com banco temporário, sem rede. Spec em `docs/specs/2026-11-11-faixa-salva-no-status.md`.
 - Ressalvas do review na release/v1 (2026-11-10). `cover_image_id` aceita
   ticket opaco `t:` (`image_limits::is_ticket`) além do id público
   normalizado, então mix favoritado não perde a capa; testes com banco

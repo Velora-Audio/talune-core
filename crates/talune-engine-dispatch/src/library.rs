@@ -183,6 +183,11 @@ pub fn saved_state(path: &Path) -> Option<talune_library::SavedState> {
     Library::open(path).ok()?.saved_state().ok()
 }
 
+pub fn track_saved(path: &Path, track_id: i64) -> Option<bool> {
+    let state = saved_state(path)?;
+    state.saved(library_save_kinds::TRACK, &track_id.to_string())
+}
+
 pub fn apply_saved(page: &mut talune_protocol::payloads::CatalogPage, state: &SavedState) {
     if let Some(item) = page.item.as_mut() {
         item.saved = state.saved(&item.item_type, &item.id);

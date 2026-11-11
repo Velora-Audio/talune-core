@@ -464,6 +464,7 @@ fn empty_snapshot() -> StatusSnapshot {
         output: None,
         converted: None,
         fallback: None,
+        saved: None,
     }
 }
 
@@ -2310,6 +2311,7 @@ impl Engine {
             output: self.negotiated.clone().filter(|_| open),
             converted: self.converted.filter(|_| open),
             fallback: self.fallback.clone(),
+            saved: None,
         }));
     }
 
@@ -2446,6 +2448,7 @@ impl Engine {
             output: self.negotiated.clone().filter(|_| self.output.is_some()),
             converted: self.converted.filter(|_| self.output.is_some()),
             fallback: self.fallback.clone(),
+            saved: None,
         }
     }
 }
