@@ -490,11 +490,16 @@ Data: 2026-11-11. Fase: core portátil na wire 1.23 para o player; áudio nativo
   domínio vive em `crates/talune-engine-dispatch` e o root fino no
   `talune-client` (ADR 0004 da raiz) — ambos existem.
 
-- Planejado (sem implementação): sorteio por escopo no core (faixas,
-  favoritos, álbuns, artistas e playlists), com escolha determinística por
-  seed e origem devolvida na fila. Depende da persistência da fila. Contrato
-  em `talune-protocol/docs/specs/2026-11-02-queue-shuffle-scope.md`; desenho
-  em [specs/2026-11-02-queue-shuffle-scope.md](specs/2026-11-02-queue-shuffle-scope.md).
+- Planejado (sem implementação), revisado em 2026-11-11: sorteio por escopo
+  no core (faixas, favoritos, álbuns, artistas e playlists), com escolha
+  determinística por seed, conteúdo do contêiner embaralhado, sem teto de 100
+  e origem devolvida na fila. Contrato em
+  `talune-protocol/docs/specs/2026-11-11-v1-24-shuffle-por-contexto.md`;
+  desenho em
+  [specs/2026-11-11-shuffle-por-contexto.md](specs/2026-11-11-shuffle-por-contexto.md).
+  Fila sem perder shuffle e "tocar a seguir" em
+  [specs/2026-11-11-fila-append.md](specs/2026-11-11-fila-append.md). A spec
+  de 2026-11-02 fica como histórico.
 - `crates/talune-engine-dispatch` cobre S0–S9 com teste de exaustividade;
   `queue.unshuffle` tem arm. Ressalva: `set_queue` mesmo com fila vazia —
   decisão do dono pendente.

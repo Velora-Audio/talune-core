@@ -1,9 +1,11 @@
 # Spec — Sorteio por escopo no core
 
-Data: 2026-11-02. Status: **planejado, sem implementação.** Esta spec só
-desenha o caminho do core. O contrato que ela atende está em
-[`queue.shuffle` com escopo](../../../talune-protocol/docs/specs/2026-11-02-queue-shuffle-scope.md),
-previsto para a v1.12 aditiva.
+Data: 2026-11-02. Status: **revisada em 2026-11-11.** O caminho vigente está em
+[`2026-11-11-shuffle-por-contexto.md`](2026-11-11-shuffle-por-contexto.md)
+(resolução e fontes) e a fila em
+[`2026-11-11-fila-append.md`](2026-11-11-fila-append.md). O texto abaixo fica
+como histórico da primeira proposta. O contrato vigente está em
+[`v1.24`](../../../talune-protocol/docs/specs/2026-11-11-v1-24-shuffle-por-contexto.md).
 
 ## 1. Problema
 
