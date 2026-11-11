@@ -55,12 +55,15 @@ impl QueueState {
         }
     }
 
-    pub fn unshuffle(&mut self) -> QueueUnshuffleResult {
+    pub fn unshuffle(&mut self, current: Option<i64>) -> QueueUnshuffleResult {
         self.seed = None;
         self.order = self.original.clone();
+        let index = current
+            .and_then(|track| self.original.iter().position(|known| *known == track))
+            .unwrap_or(0);
         QueueUnshuffleResult {
             tracks: self.order.clone(),
-            index: 0,
+            index,
             seed: None,
             shuffled: false,
             source: None,
@@ -282,7 +285,7 @@ mod tests {
             state.snapshot(again.tracks.clone(), 0, None).shuffled,
             Some(true)
         );
-        assert_eq!(state.unshuffle().tracks, tracks);
+        assert_eq!(state.unshuffle(None).tracks, tracks);
     }
 
     #[test]
@@ -320,12 +323,35 @@ mod tests {
         let mut state = QueueState::default();
         state.reset(&tracks());
         shuffle(&mut state, &tracks(), 2, true, &json!({"seed": 9})).unwrap();
-        let result = state.unshuffle();
+        let result = state.unshuffle(None);
         assert_eq!(result.tracks, tracks());
         assert_eq!(result.index, 0);
         assert_eq!(result.seed, None);
         assert!(!result.shuffled);
         assert_eq!(state.snapshot(tracks(), 0, None).seed, None);
+    }
+
+    #[test]
+    fn unshuffle_keeps_the_current_track_index() {
+        let mut state = QueueState::default();
+        state.reset(&tracks());
+        shuffle(&mut state, &tracks(), 2, true, &json!({"seed": 9})).unwrap();
+        let result = state.unshuffle(Some(4));
+        assert_eq!(result.tracks, tracks());
+        assert_eq!(result.index, 3);
+        assert_eq!(result.seed, None);
+        assert!(!result.shuffled);
+    }
+
+    #[test]
+    fn unshuffle_falls_back_to_zero_when_the_current_track_left() {
+        let mut state = QueueState::default();
+        state.reset(&tracks());
+        shuffle(&mut state, &tracks(), 0, true, &json!({"seed": 9})).unwrap();
+        let result = state.unshuffle(Some(99));
+        assert_eq!(result.tracks, tracks());
+        assert_eq!(result.index, 0);
+        assert_eq!(state.unshuffle(None).index, 0);
     }
 
     #[test]
@@ -337,7 +363,7 @@ mod tests {
         assert_eq!(result.seed, 4);
         assert!(result.shuffled);
 
-        let result = state.unshuffle();
+        let result = state.unshuffle(None);
         assert!(result.tracks.is_empty());
         assert_eq!(result.seed, None);
     }

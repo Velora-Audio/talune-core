@@ -44,9 +44,10 @@ própria.
 
 ## 3. Limites
 
-- A capa gravada é a do álbum da faixa que iniciou o item, não a da origem
-  (artista ou playlist). Capa da origem exige `image_id` em `QueueSource`
-  (contrato, fora desta entrega).
+- A capa gravada é a do álbum da faixa que iniciou o item. Para `playlist`
+  (mix incluído) ela é só o fallback: a capa da coleção vem da memória do
+  catálogo e prevalece (`2026-11-11-capa-da-colecao-nos-recentes.md`). Para
+  artista segue a capa do álbum da faixa.
 - Uma execução que termina antes da resposta é gravada sem metadado; execução
   não concluída com menos de 30 s (`PLAY_SECONDS_THRESHOLD`) não entra no
   histórico de qualquer forma.

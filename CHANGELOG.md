@@ -7,6 +7,13 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Recentes mostravam o artista da faixa 1 como subtítulo de playlist, mix e rádio. `play_origin` (despacho) atribuía `started.artist` a `subtitle` e `owner` da coleção; para `kind = playlist` agora os dois vêm ausentes (`album` e `artist` seguem como antes). Como o upsert preserva `subtitle`/`owner` antigos quando o novo vem vazio, `Library::open` passa a rodar `clear_playlist_attribution`, um `UPDATE` idempotente que zera os dois nas linhas `playlist` já gravadas, sem mudar o shape do banco nem o `user_version`. `library.recents` omite os campos; wire inalterada. Testes: 4 no `talune-library` e 4 em `tests/dispatch.rs`. Limite: enquanto a migração existir, linha `playlist` não guarda `subtitle`/`owner`; o dono real continua WIP ([spec](docs/specs/2026-11-09-recents-by-origin.md) §15).
+- Mix nos Recentes seguia com a capa da faixa 1 mesmo com `CollectionCovers`. Não era divergência de chave (cartão e detalhe usam o mesmo id em hex 30 minúsculo, hex 30 maiúsculo e uuid, travado por teste com `Catalog` real). Causa: sem imagem no `MIX_HEADER`, o detalhe devolve a capa da primeira faixa como `image_id` do mix, e a memória a adotava por cima da capa real do cartão. `CollectionCovers::remember` agora ignora o `image_id` do cabeçalho quando coincide com a capa de uma faixa da mesma página; detalhe com capa própria continua valendo. `collection.feed` passa a alimentar a memória (`remember_feed`, `catalog::feed_remembering`). Wire inalterada. Limite: critério por valor, não por proveniência; sem cartão visto e sem capa própria no cabeçalho a linha segue com a capa da faixa ([spec](docs/specs/2026-11-11-capa-da-colecao-nos-recentes.md) §6).
+- Recentes mostravam a capa da faixa 1 em vez da capa do mix. `recent_origins.image_id` gravava a capa da faixa para qualquer origem; para `playlist` (mix incluído) o despacho agora memoriza a capa da coleção das páginas do catálogo já devolvidas (`CollectionCovers`, `catalog::dispatch_remembering`, sem rede nova) e a grava como `image_id`, com a capa da faixa só como fallback (`PlayOrigin.fallback_image_id`; precedência: coleção nova, já gravada, faixa). `library.recents` omite ticket `t:` que não resolve mais. Origens `album`, `artist` e demais seguem como antes; wire inalterada. Limite: capa só assinada (ticket) expira em 30 min ou no reinício e a linha mostra o glifo até o mix ser tocado de novo ([spec](docs/specs/2026-11-11-capa-da-colecao-nos-recentes.md)).
+- Desligar o shuffle no meio da fila não pula mais para a primeira faixa. `QueueState::unshuffle` recebe a faixa atual (`view.tracks[view.index]`, que o despacho já tem) e devolve o índice dela na ordem original restaurada; quando a faixa não está na ordem original, mantém o comportamento anterior (`index: 0`). `player.set_queue` com o mesmo id de faixa já preservava a posição sem reiniciar (só reindexa o segmento, sem `start_track`), e agora tem teste travando isso. Testes novos: unidade no despacho (índice da faixa atual e fallback 0), despacho de ponta a ponta (tocando a 644 no embaralhado → `tracks` na ordem original, `index` da 644, próxima 645) e player (posição preservada sem `TrackStarted` novo).
+
 ### Added
 
 - Faixa atual informa se está salva (wire 1.23, `talune-protocol` 0.21.0). O despacho preenche `saved` no `status` e em `track.started` a partir do espelho local (`SavedState`, `track:{id}`): `true`/`false` quando o core sabe, ausente quando não sabe. `Dispatcher::wire_event` enriquece o evento antes do wire; o player continua sem conhecer biblioteca. Testes com banco temporário, sem rede ([spec](docs/specs/2026-11-11-faixa-salva-no-status.md)).
@@ -657,6 +664,16 @@ ToS explícito.
   o trim agora preenche o comprimento útil com `mvex/mehd` (duração dos
   fragmentos menos priming), e `total_frames`, clamp de seek e limite de
   decode usam esse valor.
+
+### Added
+
+- Trava de contrato do play embaralhado explícito: `play` com `shuffle: true`
+  preserva todas as faixas enviadas, sem teto — a fila explícita do cliente
+  (Coleção › Músicas) monta a base completa paginando `library.query`, e o
+  despacho embaralha sem cortar. O teto de 100 segue valendo só para o
+  sorteio por escopo (`queue.shuffle` com `scope`, WIP). Teste
+  `play_with_shuffle_keeps_every_explicit_track` em
+  `crates/talune-engine-dispatch/tests/dispatch.rs`.
 
 ## [0.1.0] - 2026-10-27
 

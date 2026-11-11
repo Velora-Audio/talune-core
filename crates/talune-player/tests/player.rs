@@ -1974,6 +1974,52 @@ fn queue_set_replaces_and_clears_source() {
 }
 
 #[test]
+fn set_queue_with_the_same_track_keeps_the_position() {
+    let mut harness = harness(
+        vec![
+            (1, tone(1, RATE as usize * 30, RATE), 0),
+            (2, tone(2, RATE as usize * 30, RATE), 0),
+            (3, tone(3, RATE as usize * 30, RATE), 0),
+        ],
+        false,
+    );
+    harness.player.play(request(vec![1, 2, 3], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(2),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 1),
+    );
+    harness.player.seek(0.5);
+    std::thread::sleep(Duration::from_millis(50));
+    let before = harness.player.snapshot();
+    assert_eq!(before.track_id, Some(1));
+    assert!(before.position_ms >= 400, "{before:?}");
+
+    harness.player.set_queue(vec![3, 2, 1], 2, None);
+    let view = harness.player.queue();
+    assert_eq!(view.tracks, vec![3, 2, 1]);
+    assert_eq!(view.index, 2);
+
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        if let Ok(event) = harness.events.try_recv() {
+            assert!(
+                !matches!(event, PlayerEvent::TrackStarted(_)),
+                "troca de ordem reiniciou a faixa: {event:?}"
+            );
+        } else {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    let after = harness.player.snapshot();
+    assert_eq!(after.track_id, Some(1));
+    assert!(
+        after.position_ms >= before.position_ms,
+        "{after:?} {before:?}"
+    );
+}
+
+#[test]
 fn queue_view_reflects_changes_after_state_and_position_events() {
     let mut harness = harness(
         vec![

@@ -225,6 +225,7 @@ pub struct PlayOrigin {
     pub item_type: Option<String>,
     pub item_id: Option<String>,
     pub image_id: Option<String>,
+    pub fallback_image_id: Option<String>,
     pub owner: Option<String>,
 }
 
@@ -474,8 +475,18 @@ impl Library {
              CREATE INDEX IF NOT EXISTS idx_fav_artist ON favorites (artist_id);
              CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);",
         )?;
+        self.clear_playlist_attribution()?;
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(())
+    }
+
+    fn clear_playlist_attribution(&self) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE recent_origins SET subtitle = NULL, owner = NULL
+             WHERE kind = ?1 AND (subtitle IS NOT NULL OR owner IS NOT NULL)",
+            params![item_types::PLAYLIST],
+        )?;
         Ok(())
     }
 
@@ -942,7 +953,7 @@ impl Library {
             "INSERT INTO recent_origins
                (origin_key, kind, title, subtitle, item_type, item_id, image_id, owner,
                 play_count, last_played_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?9)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(NULLIF(?7, ''), NULLIF(?11, '')), ?8, ?10, ?9)
              ON CONFLICT(origin_key) DO UPDATE SET
                play_count = recent_origins.play_count + excluded.play_count,
                last_played_at = MAX(recent_origins.last_played_at, excluded.last_played_at),
@@ -950,7 +961,8 @@ impl Library {
                             ELSE recent_origins.title END,
                subtitle = COALESCE(NULLIF(excluded.subtitle, ''), recent_origins.subtitle),
                item_type = COALESCE(NULLIF(excluded.item_type, ''), recent_origins.item_type),
-               image_id = COALESCE(NULLIF(excluded.image_id, ''), recent_origins.image_id),
+               image_id = COALESCE(NULLIF(?7, ''), NULLIF(recent_origins.image_id, ''),
+                                   NULLIF(?11, '')),
                owner = COALESCE(NULLIF(excluded.owner, ''), recent_origins.owner)",
             params![
                 origin.origin_key(),
@@ -962,7 +974,8 @@ impl Library {
                 origin.image_id,
                 origin.owner,
                 played_at,
-                plays
+                plays,
+                origin.fallback_image_id
             ],
         )?;
         self.conn.execute(
@@ -1856,6 +1869,7 @@ mod tests {
             item_type: Some("album".into()),
             item_id: Some("10".into()),
             image_id: Some("alb/1".into()),
+            fallback_image_id: None,
             owner: None,
         };
         assert!(library
@@ -2371,6 +2385,7 @@ mod tests {
             item_type: Some(kind.to_string()),
             item_id: Some(item_id.to_string()),
             image_id: Some("alb/1".to_string()),
+            fallback_image_id: None,
             owner: Some("Dono".to_string()),
         }
     }
@@ -2497,6 +2512,79 @@ mod tests {
         assert_eq!(entry.owner.as_deref(), Some("Dono"));
     }
 
+    fn playlist_origin(image_id: Option<&str>, fallback: Option<&str>) -> super::PlayOrigin {
+        super::PlayOrigin {
+            image_id: image_id.map(str::to_string),
+            fallback_image_id: fallback.map(str::to_string),
+            ..play_origin("playlist", "mix-1")
+        }
+    }
+
+    fn recent_image(library: &Library) -> Option<String> {
+        library
+            .recents(7, 50)
+            .unwrap()
+            .remove(0)
+            .entries
+            .remove(0)
+            .image_id
+    }
+
+    #[test]
+    fn collection_cover_wins_over_the_track_cover_fallback() {
+        let library = memory();
+        library
+            .touch_recent_origin(&playlist_origin(Some("mix/capa"), Some("alb/1")))
+            .unwrap();
+        assert_eq!(recent_image(&library).as_deref(), Some("mix/capa"));
+    }
+
+    #[test]
+    fn track_cover_fills_only_an_unknown_collection_cover() {
+        let library = memory();
+        library
+            .touch_recent_origin(&playlist_origin(None, Some("alb/1")))
+            .unwrap();
+        assert_eq!(recent_image(&library).as_deref(), Some("alb/1"));
+        library
+            .touch_recent_origin(&playlist_origin(None, Some("alb/2")))
+            .unwrap();
+        assert_eq!(recent_image(&library).as_deref(), Some("alb/1"));
+    }
+
+    #[test]
+    fn collection_cover_replaces_a_stored_track_cover() {
+        let library = memory();
+        library
+            .touch_recent_origin(&playlist_origin(None, Some("alb/1")))
+            .unwrap();
+        library
+            .touch_recent_origin(&playlist_origin(Some("mix/capa"), Some("alb/2")))
+            .unwrap();
+        assert_eq!(recent_image(&library).as_deref(), Some("mix/capa"));
+    }
+
+    #[test]
+    fn track_cover_never_replaces_a_stored_collection_cover() {
+        let library = memory();
+        library
+            .touch_recent_origin(&playlist_origin(Some("mix/capa"), Some("alb/1")))
+            .unwrap();
+        library
+            .touch_recent_origin(&playlist_origin(None, Some("alb/2")))
+            .unwrap();
+        library
+            .record_play_with(
+                1,
+                true,
+                100.0,
+                "playlist",
+                Some(&playlist_origin(Some(""), Some("alb/3"))),
+            )
+            .unwrap();
+        assert_eq!(recent_image(&library).as_deref(), Some("mix/capa"));
+    }
+
     #[test]
     fn touch_then_eligible_play_counts_once() {
         let library = memory();
@@ -2536,6 +2624,108 @@ mod tests {
         assert_eq!(entry.image_id.as_deref(), Some("alb/1"));
         assert_eq!(entry.play_count, 2);
         assert_eq!(entry.item_id.as_deref(), Some("p-1"));
+    }
+
+    fn insert_recent_with_attribution(library: &Library, kind: &str, item_id: &str) {
+        library
+            .conn
+            .execute(
+                "INSERT INTO recent_origins
+                   (origin_key, kind, title, subtitle, item_type, item_id, image_id, owner,
+                    play_count, last_played_at)
+                 VALUES (?1, ?2, 'Origem', 'Artista', ?2, ?3, 'alb/1', 'Artista', 4, 1000)",
+                params![format!("{kind}\u{1f}{item_id}"), kind, item_id],
+            )
+            .unwrap();
+    }
+
+    fn attribution_of(library: &Library, kind: &str) -> (Option<String>, Option<String>) {
+        let entries = library.recents(7, 50).unwrap();
+        let entry = entries
+            .iter()
+            .flat_map(|day| day.entries.iter())
+            .find(|entry| entry.kind == kind)
+            .unwrap();
+        (entry.subtitle.clone(), entry.owner.clone())
+    }
+
+    #[test]
+    fn migration_clears_playlist_attribution_and_keeps_album_and_artist() {
+        let library = memory();
+        insert_recent_with_attribution(&library, "playlist", "mix-1");
+        insert_recent_with_attribution(&library, "album", "10");
+        insert_recent_with_attribution(&library, "artist", "9");
+
+        library.migrate().unwrap();
+
+        assert_eq!(attribution_of(&library, "playlist"), (None, None));
+        let artist = Some("Artista".to_string());
+        assert_eq!(
+            attribution_of(&library, "album"),
+            (artist.clone(), artist.clone())
+        );
+        assert_eq!(attribution_of(&library, "artist"), (artist.clone(), artist));
+        let playlist = library
+            .recents(7, 50)
+            .unwrap()
+            .into_iter()
+            .flat_map(|day| day.entries)
+            .find(|entry| entry.kind == "playlist")
+            .unwrap();
+        assert_eq!(playlist.title, "Origem");
+        assert_eq!(playlist.image_id.as_deref(), Some("alb/1"));
+        assert_eq!(playlist.play_count, 4);
+        assert_eq!(playlist.last_played_at, 1000);
+    }
+
+    #[test]
+    fn migration_clearing_playlist_attribution_is_idempotent() {
+        let library = memory();
+        insert_recent_with_attribution(&library, "playlist", "mix-1");
+        library.migrate().unwrap();
+        library.migrate().unwrap();
+        assert_eq!(attribution_of(&library, "playlist"), (None, None));
+    }
+
+    #[test]
+    fn opening_a_database_with_old_playlist_attribution_clears_it() {
+        let path = std::env::temp_dir().join(format!(
+            "talune-library-playlist-attribution-{}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let library = Library::open(&path).unwrap();
+            insert_recent_with_attribution(&library, "playlist", "mix-1");
+            insert_recent_with_attribution(&library, "album", "10");
+        }
+        let library = Library::open(&path).unwrap();
+        assert_eq!(attribution_of(&library, "playlist"), (None, None));
+        assert_eq!(
+            attribution_of(&library, "album").0.as_deref(),
+            Some("Artista")
+        );
+        drop(library);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn playlist_without_attribution_stays_without_it_after_replay() {
+        let library = memory();
+        insert_recent_with_attribution(&library, "playlist", "mix-1");
+        library.migrate().unwrap();
+        let origin = super::PlayOrigin {
+            subtitle: None,
+            owner: None,
+            ..play_origin("playlist", "mix-1")
+        };
+        library.touch_recent_origin(&origin).unwrap();
+        library
+            .record_play_with(1, true, 100.0, "playlist", Some(&origin))
+            .unwrap();
+        assert_eq!(attribution_of(&library, "playlist"), (None, None));
+        let entry = library.recents(7, 50).unwrap().remove(0).entries.remove(0);
+        assert_eq!(entry.play_count, 5);
     }
 
     #[test]

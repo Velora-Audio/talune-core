@@ -26,6 +26,7 @@ const TRACK_METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 mod auth;
 mod cache;
 mod catalog;
+mod covers;
 mod images;
 mod library;
 mod queue;
@@ -34,6 +35,7 @@ mod search;
 mod settings;
 mod videos;
 use catalog::CatalogApi;
+pub use covers::CollectionCovers;
 use queue::QueueState;
 pub use scrobble::ScrobbleService;
 
@@ -55,6 +57,7 @@ pub struct Dispatcher {
     settings_path: Option<PathBuf>,
     scrobble: Option<Arc<ScrobbleService>>,
     country: String,
+    covers: Arc<CollectionCovers>,
     play: Arc<Mutex<library::PlayTracker>>,
     queue_save: Mutex<Option<Instant>>,
     events: tokio::sync::broadcast::Sender<Event>,
@@ -63,6 +66,7 @@ pub struct Dispatcher {
 impl Dispatcher {
     pub fn new(player: Arc<Player>) -> Self {
         let (events, _) = tokio::sync::broadcast::channel(EVENT_CAPACITY);
+        let covers = Arc::new(CollectionCovers::default());
         Self {
             player,
             queue: Mutex::new(QueueState::default()),
@@ -76,7 +80,8 @@ impl Dispatcher {
             settings_path: None,
             scrobble: None,
             country: "BR".to_string(),
-            play: Arc::new(Mutex::new(library::PlayTracker::default())),
+            play: Arc::new(Mutex::new(library::PlayTracker::new(covers.clone()))),
+            covers,
             queue_save: Mutex::new(None),
             events,
         }
@@ -160,6 +165,12 @@ impl Dispatcher {
 
     pub fn with_login(mut self, login: LoginManager) -> Self {
         self.login = Some(login);
+        self
+    }
+
+    pub fn with_collection_covers(mut self, covers: Arc<CollectionCovers>) -> Self {
+        self.play = Arc::new(Mutex::new(library::PlayTracker::new(covers.clone())));
+        self.covers = covers;
         self
     }
 
@@ -531,11 +542,12 @@ impl Dispatcher {
             }
             methods::QUEUE_UNSHUFFLE => {
                 let view = self.player.queue();
+                let current = view.tracks.get(view.index).copied();
                 let mut result = self
                     .queue
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
-                    .unshuffle();
+                    .unshuffle(current);
                 result.source = view.source.clone();
                 self.player
                     .set_queue(result.tracks.clone(), result.index, view.source.clone());
@@ -574,7 +586,8 @@ impl Dispatcher {
             | methods::CATALOG_VIDEO
             | methods::COLLECTION_MIXES => {
                 let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
-                let mut page = catalog::dispatch(api, method, params).await?;
+                let mut page =
+                    catalog::dispatch_remembering(api, &self.covers, method, params).await?;
                 self.apply_saved(&mut page);
                 serde_json::to_value(page)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "catalog inválido"))
@@ -587,7 +600,7 @@ impl Dispatcher {
             }
             methods::COLLECTION_FEED => {
                 let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
-                let feed = catalog::feed(api, params).await?;
+                let feed = catalog::feed_remembering(api, &self.covers, params).await?;
                 serde_json::to_value(feed)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "feed inválido"))
             }
