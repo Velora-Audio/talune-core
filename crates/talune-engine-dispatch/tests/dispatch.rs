@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use talune_api::{Auth, BrowserOpener, Catalog, Config, LastFmClient, LastFmTransport, V1Client};
-use talune_engine_dispatch::{Dispatcher, ScrobbleService};
+use talune_engine_dispatch::{CollectionCovers, Dispatcher, ScrobbleService};
 use talune_player::{
     AudioFormat, LoadFuture, Output, OutputError, OutputFactory, OutputMode, Player, Resolver,
 };
@@ -605,6 +605,29 @@ fn play_discards_non_integer_tracks() {
 }
 
 #[test]
+fn play_with_shuffle_keeps_every_explicit_track() {
+    let harness = Harness::stopped();
+    let tracks: Vec<i64> = (1..=150).collect();
+    harness
+        .dispatch(methods::PLAY, &json!({"tracks": tracks, "shuffle": true}))
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            .and_then(|tracks| tracks.as_array())
+            .map(|tracks| tracks.len())
+            == Some(150)
+    });
+    let queue = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+    let mut played: Vec<i64> = serde_json::from_value(queue["tracks"].clone()).unwrap();
+    played.sort_unstable();
+    assert_eq!(played, tracks);
+    assert_eq!(queue.get("shuffled"), Some(&json!(true)));
+}
+
+#[test]
 fn queue_set_roundtrips_through_queue_get() {
     let harness = Harness::stopped();
     assert_eq!(
@@ -701,7 +724,7 @@ fn queue_shuffle_rejects_an_invalid_seed() {
 }
 
 #[test]
-fn queue_unshuffle_restores_the_original_order_at_index_zero() {
+fn queue_unshuffle_restores_the_original_order_at_the_current_track() {
     let harness = Harness::stopped();
     let original = json!([1, 2, 3, 4, 5, 6]);
     harness
@@ -727,6 +750,11 @@ fn queue_unshuffle_restores_the_original_order_at_index_zero() {
             .get("tracks")
             == shuffled.get("tracks")
     });
+    let order: Vec<i64> = serde_json::from_value(shuffled["tracks"].clone()).unwrap();
+    let expected = [1, 2, 3, 4, 5, 6]
+        .iter()
+        .position(|track| *track == order[0])
+        .unwrap();
     let result: QueueUnshuffleResult = serde_json::from_value(
         harness
             .dispatch(methods::QUEUE_UNSHUFFLE, &json!({}))
@@ -734,7 +762,7 @@ fn queue_unshuffle_restores_the_original_order_at_index_zero() {
     )
     .unwrap();
     assert_eq!(result.tracks, vec![1, 2, 3, 4, 5, 6]);
-    assert_eq!(result.index, 0);
+    assert_eq!(result.index, expected);
     assert_eq!(result.seed, None);
     assert!(!result.shuffled);
     harness.poll(|| {
@@ -747,6 +775,7 @@ fn queue_unshuffle_restores_the_original_order_at_index_zero() {
     let queue = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
     assert_eq!(queue.get("seed"), None);
     assert_eq!(queue.get("shuffled"), Some(&json!(false)));
+    assert_eq!(queue.get("index"), Some(&json!(expected)));
 }
 
 #[test]
@@ -786,7 +815,7 @@ fn queue_unshuffle_preserves_source_without_params() {
     )
     .unwrap();
     assert_eq!(result.tracks, vec![11, 22, 33]);
-    assert_eq!(result.index, 0);
+    assert_eq!(result.index, 1);
     assert!(result.source.is_some());
     harness.poll(|| {
         harness
@@ -795,6 +824,82 @@ fn queue_unshuffle_preserves_source_without_params() {
             .get("tracks")
             == Some(&json!([11, 22, 33]))
     });
+}
+
+#[test]
+fn queue_unshuffle_keeps_the_current_track_mid_shuffle() {
+    let harness = Harness::stopped();
+    let original: Vec<i64> = (640..=649).collect();
+    harness
+        .dispatch(methods::QUEUE_SET, &json!({"tracks": original, "index": 4}))
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&json!([640, 641, 642, 643, 644, 645, 646, 647, 648, 649]))
+    });
+    let shuffled = harness
+        .dispatch(methods::QUEUE_SHUFFLE, &json!({"seed": 42}))
+        .unwrap();
+    let order: Vec<i64> = serde_json::from_value(shuffled["tracks"].clone()).unwrap();
+    let at = order.iter().position(|track| *track == 644).unwrap();
+    harness.player.set_queue(order.clone(), at, None);
+    harness.poll(|| harness.player.queue().index == at);
+    assert_eq!(harness.player.queue().tracks[at], 644);
+
+    let result: QueueUnshuffleResult = serde_json::from_value(
+        harness
+            .dispatch(methods::QUEUE_UNSHUFFLE, &json!({}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result.tracks, original);
+    assert_eq!(result.index, 4);
+    assert_eq!(result.seed, None);
+    assert!(!result.shuffled);
+
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&json!([640, 641, 642, 643, 644, 645, 646, 647, 648, 649]))
+    });
+    let view = harness.player.queue();
+    assert_eq!(view.tracks, original);
+    assert_eq!(view.index, 4);
+    assert_eq!(view.tracks[view.index], 644);
+    assert_eq!(view.tracks[view.index + 1], 645);
+}
+
+#[test]
+fn queue_unshuffle_falls_back_to_zero_when_the_current_track_left() {
+    let harness = Harness::stopped();
+    harness
+        .dispatch(
+            methods::QUEUE_SET,
+            &json!({"tracks": [1, 2, 3], "index": 0}),
+        )
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&json!([1, 2, 3]))
+    });
+    harness.player.set_queue(vec![7, 8, 9], 1, None);
+    harness.poll(|| harness.player.queue().index == 1);
+    let result: QueueUnshuffleResult = serde_json::from_value(
+        harness
+            .dispatch(methods::QUEUE_UNSHUFFLE, &Value::Null)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result.tracks, vec![1, 2, 3]);
+    assert_eq!(result.index, 0);
 }
 
 #[test]
@@ -1302,6 +1407,8 @@ fn play_with_shuffle_reorders_ignores_index_and_unshuffle_restores() {
         .dispatch(methods::QUEUE_UNSHUFFLE, &Value::Null)
         .unwrap();
     assert_eq!(restored["tracks"], json!(tracks));
+    let expected = tracks.iter().position(|track| *track == order[0]).unwrap();
+    assert_eq!(restored["index"], json!(expected));
 
     harness
         .dispatch(
@@ -2839,6 +2946,169 @@ fn album_source() -> talune_protocol::payloads::QueueSource {
     }
 }
 
+fn bare_started_event(track_id: i64) -> talune_player::PlayerEvent {
+    match started_event(track_id) {
+        talune_player::PlayerEvent::TrackStarted(mut started) => {
+            started.title = None;
+            started.artist = None;
+            started.album = None;
+            started.image_id = None;
+            started.duration_ms = None;
+            talune_player::PlayerEvent::TrackStarted(started)
+        }
+        other => other,
+    }
+}
+
+fn track_json_server(body: &'static str, requests: usize) -> String {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        for _ in 0..requests {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let _ = read_request(&mut stream);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    base
+}
+
+fn first_recent_image(harness: &Harness) -> Option<String> {
+    let result = harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({}))
+        .unwrap();
+    result["days"][0]["entries"][0]["image_id"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+const TRACK_BODY: &str = r#"{"id":1,"title":"Faixa","artist":{"id":9,"name":"Artista"},"album":{"id":100,"title":"Álbum","cover":"0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d"},"duration":200}"#;
+
+#[test]
+fn track_started_without_metadata_fills_recents_cover_and_history_title_from_the_track_endpoint() {
+    let path = temp_library_path("recents-metadata");
+    let base = track_json_server(TRACK_BODY, 1);
+    let harness = dispatcher_with_session(&base, path.clone());
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+
+    {
+        let _guard = harness.runtime.enter();
+        harness
+            .dispatcher
+            .observe_player_event(&bare_started_event(1));
+    }
+    let mut image = None;
+    for _ in 0..200 {
+        image = first_recent_image(&harness);
+        if image.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert_eq!(
+        image.as_deref(),
+        Some("0a1b2c3d/4e5f/6a7b/8c9d/0e1f2a3b4c5d")
+    );
+
+    harness
+        .dispatcher
+        .observe_player_event(&ended_event(1, 45.0, false));
+    let history = harness
+        .dispatch(methods::LIBRARY_HISTORY, &json!({"limit": 5}))
+        .unwrap();
+    assert_eq!(history["items"][0]["title"], "Faixa");
+    assert_eq!(history["items"][0]["artist"], "Artista");
+    assert_eq!(history["items"][0]["album"], "Álbum");
+    assert_eq!(
+        history["items"][0]["image_id"],
+        "0a1b2c3d/4e5f/6a7b/8c9d/0e1f2a3b4c5d"
+    );
+}
+
+#[test]
+fn track_started_metadata_fill_announces_the_recents_change() {
+    let path = temp_library_path("recents-metadata-event");
+    let base = track_json_server(TRACK_BODY, 1);
+    let harness = dispatcher_with_session(&base, path);
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+    let mut events = harness.dispatcher.subscribe_events();
+
+    {
+        let _guard = harness.runtime.enter();
+        harness
+            .dispatcher
+            .observe_player_event(&bare_started_event(1));
+    }
+    let mut announced = 0;
+    for _ in 0..200 {
+        while let Ok(event) = events.try_recv() {
+            if event.method == talune_protocol::events::LIBRARY_RECENTS_CHANGED {
+                announced += 1;
+            }
+        }
+        if announced >= 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    assert_eq!(announced, 2);
+}
+
+#[test]
+fn track_started_metadata_fetch_failure_keeps_the_recent_without_cover() {
+    let path = temp_library_path("recents-metadata-failure");
+    let (base, seen) = mock_server(vec![500]);
+    let harness = dispatcher_with_session(&base, path);
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+
+    {
+        let _guard = harness.runtime.enter();
+        harness
+            .dispatcher
+            .observe_player_event(&bare_started_event(1));
+    }
+    for _ in 0..200 {
+        if !seen.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    let result = harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({}))
+        .unwrap();
+    assert_eq!(result["days"][0]["entries"][0]["item_id"], "10");
+    assert_eq!(first_recent_image(&harness), None);
+}
+
+#[test]
+fn track_started_with_metadata_does_not_hit_the_track_endpoint() {
+    let path = temp_library_path("recents-metadata-present");
+    let (base, seen) = mock_server(vec![200]);
+    let harness = dispatcher_with_session(&base, path);
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+
+    {
+        let _guard = harness.runtime.enter();
+        harness.dispatcher.observe_player_event(&started_event(1));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(first_recent_image(&harness).as_deref(), Some("alb/1"));
+}
+
 #[test]
 fn recents_count_completed_plays_and_publish_the_change_event() {
     let path = temp_library_path("recents");
@@ -3015,6 +3285,307 @@ fn started_does_not_touch_origins_without_a_destination() {
         .unwrap();
     assert_eq!(result, json!({"days": []}));
     let _ = std::fs::remove_file(path);
+}
+
+fn playlist_source(id: &str) -> talune_protocol::payloads::QueueSource {
+    talune_protocol::payloads::QueueSource {
+        kind: "playlist".to_string(),
+        title: "Daily Mix 1".to_string(),
+        item_type: Some("playlist".to_string()),
+        item_id: Some(id.to_string()),
+    }
+}
+
+fn mix_page(id: &str, image_id: &str) -> talune_protocol::payloads::CatalogPage {
+    let mut item = talune_protocol::payloads::CatalogItem::new("playlist", id, "Daily Mix 1");
+    item.image_id = Some(image_id.to_string());
+    let mut page = talune_protocol::payloads::CatalogPage::new(Vec::new());
+    page.item = Some(item);
+    page
+}
+
+fn dispatcher_with_covers(path: std::path::PathBuf, covers: Arc<CollectionCovers>) -> Harness {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let player = Arc::new(
+        Player::new(
+            Box::new(StubFactory),
+            Arc::new(StubResolver),
+            runtime.handle().clone(),
+        )
+        .unwrap(),
+    );
+    let dispatcher = Dispatcher::new(player.clone())
+        .with_library(path)
+        .with_collection_covers(covers);
+    Harness {
+        runtime,
+        player,
+        dispatcher,
+    }
+}
+
+#[test]
+fn playlist_started_records_the_collection_cover_instead_of_the_first_track_cover() {
+    let path = temp_library_path("recents-mix-cover");
+    let covers = Arc::new(CollectionCovers::default());
+    covers.remember(&mix_page("mix-1", "mix/capa"));
+    let harness = dispatcher_with_covers(path.clone(), covers);
+    harness
+        .player
+        .set_queue(vec![1], 0, Some(playlist_source("mix-1")));
+
+    harness.dispatcher.observe_player_event(&started_event(1));
+
+    assert_eq!(first_recent_image(&harness).as_deref(), Some("mix/capa"));
+    let _ = std::fs::remove_file(path);
+}
+
+fn first_recent_entry(harness: &Harness) -> serde_json::Value {
+    harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({}))
+        .unwrap()["days"][0]["entries"][0]
+        .clone()
+}
+
+#[test]
+fn playlist_started_does_not_attribute_the_track_artist_to_the_collection() {
+    let path = temp_library_path("recents-playlist-no-artist");
+    let harness = dispatcher_with_library(path.clone());
+    harness
+        .player
+        .set_queue(vec![1], 0, Some(playlist_source("mix-1")));
+
+    harness.dispatcher.observe_player_event(&started_event(1));
+
+    let entry = first_recent_entry(&harness);
+    assert_eq!(entry["kind"], "playlist");
+    assert_eq!(entry["title"], "Daily Mix 1");
+    assert!(entry.get("subtitle").is_none(), "{entry}");
+    assert!(entry.get("owner").is_none(), "{entry}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn playlist_replay_and_counted_play_do_not_bring_the_artist_back() {
+    let path = temp_library_path("recents-playlist-replay");
+    let harness = dispatcher_with_library(path.clone());
+    harness
+        .player
+        .set_queue(vec![1], 0, Some(playlist_source("mix-1")));
+
+    harness.dispatcher.observe_player_event(&started_event(1));
+    harness
+        .dispatcher
+        .observe_player_event(&ended_event(1, 45.0, false));
+    harness.dispatcher.observe_player_event(&started_event(1));
+    harness
+        .dispatcher
+        .observe_player_event(&ended_event(1, 100.0, true));
+
+    let entry = first_recent_entry(&harness);
+    assert_eq!(entry["play_count"], 2);
+    assert!(entry.get("subtitle").is_none(), "{entry}");
+    assert!(entry.get("owner").is_none(), "{entry}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn playlist_row_saved_with_the_artist_loses_it_on_the_next_open_and_play() {
+    let path = temp_library_path("recents-playlist-legacy-row");
+    let harness = dispatcher_with_library(path.clone());
+    let library = talune_library::Library::open(&path).unwrap();
+    library
+        .touch_recent_origin(&talune_library::PlayOrigin {
+            kind: "playlist".to_string(),
+            title: "Daily Mix 1".to_string(),
+            subtitle: Some("Artista".to_string()),
+            item_type: Some("playlist".to_string()),
+            item_id: Some("mix-1".to_string()),
+            owner: Some("Artista".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    drop(library);
+    let migrated = first_recent_entry(&harness);
+    assert!(migrated.get("subtitle").is_none(), "{migrated}");
+    assert!(migrated.get("owner").is_none(), "{migrated}");
+
+    harness
+        .player
+        .set_queue(vec![1], 0, Some(playlist_source("mix-1")));
+    harness.dispatcher.observe_player_event(&started_event(1));
+
+    let entry = first_recent_entry(&harness);
+    assert!(entry.get("subtitle").is_none(), "{entry}");
+    assert!(entry.get("owner").is_none(), "{entry}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn artist_origin_keeps_the_track_artist_as_subtitle_and_owner() {
+    let path = temp_library_path("recents-artist-keeps-artist");
+    let harness = dispatcher_with_library(path.clone());
+    harness.player.set_queue(
+        vec![1],
+        0,
+        Some(talune_protocol::payloads::QueueSource {
+            kind: "artist".to_string(),
+            title: "Artista".to_string(),
+            item_type: Some("artist".to_string()),
+            item_id: Some("9".to_string()),
+        }),
+    );
+
+    harness.dispatcher.observe_player_event(&started_event(1));
+
+    let entry = first_recent_entry(&harness);
+    assert_eq!(entry["subtitle"], "Artista");
+    assert_eq!(entry["owner"], "Artista");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn playlist_without_a_known_collection_cover_falls_back_to_the_track_cover() {
+    let path = temp_library_path("recents-mix-fallback");
+    let covers = Arc::new(CollectionCovers::default());
+    covers.remember(&mix_page("outro-mix", "mix/capa"));
+    let harness = dispatcher_with_covers(path.clone(), covers);
+    harness
+        .player
+        .set_queue(vec![1], 0, Some(playlist_source("mix-1")));
+
+    harness.dispatcher.observe_player_event(&started_event(1));
+
+    assert_eq!(first_recent_image(&harness).as_deref(), Some("alb/1"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_collection_cover_learned_later_replaces_the_track_cover_and_survives_the_counted_play() {
+    let path = temp_library_path("recents-mix-late-cover");
+    let covers = Arc::new(CollectionCovers::default());
+    let harness = dispatcher_with_covers(path.clone(), covers.clone());
+    harness
+        .player
+        .set_queue(vec![1, 2], 0, Some(playlist_source("mix-1")));
+    harness.dispatcher.observe_player_event(&started_event(1));
+    assert_eq!(first_recent_image(&harness).as_deref(), Some("alb/1"));
+
+    covers.remember(&mix_page("mix-1", "mix/capa"));
+    harness.dispatcher.observe_player_event(&started_event(2));
+    assert_eq!(first_recent_image(&harness).as_deref(), Some("mix/capa"));
+
+    harness
+        .dispatcher
+        .observe_player_event(&ended_event(2, 45.0, false));
+    let result = harness
+        .dispatch(methods::LIBRARY_RECENTS, &json!({}))
+        .unwrap();
+    assert_eq!(result["days"][0]["entries"][0]["play_count"], 1);
+    assert_eq!(first_recent_image(&harness).as_deref(), Some("mix/capa"));
+    let _ = std::fs::remove_file(path);
+}
+
+fn mix_list_page(id: &str, image_id: &str) -> talune_protocol::payloads::CatalogPage {
+    let mut item = talune_protocol::payloads::CatalogItem::new("playlist", id, "Daily Mix 1");
+    item.image_id = Some(image_id.to_string());
+    talune_protocol::payloads::CatalogPage::new(vec![
+        talune_protocol::payloads::CatalogSection::new("mixes", "mix_list", "Mixes", vec![item]),
+    ])
+}
+
+fn mix_detail_page_borrowing_the_first_track_cover(
+    id: &str,
+    track_cover: &str,
+) -> talune_protocol::payloads::CatalogPage {
+    let mut track = talune_protocol::payloads::CatalogItem::new("track", "1", "Faixa");
+    track.image_id = Some(track_cover.to_string());
+    let mut page = mix_page(id, track_cover);
+    page.sections = vec![talune_protocol::payloads::CatalogSection::new(
+        "tracks",
+        "tracks",
+        "Faixas",
+        vec![track],
+    )];
+    page
+}
+
+#[test]
+fn opening_the_mix_detail_after_the_list_keeps_the_list_cover_in_the_recents() {
+    for id in [
+        "016415b1665217ceed218a8b0799db",
+        "002EF4CA065843A952CC93AE430C40",
+        "55b2c563-a238-4ebf-9a45-284fd5fbfa53",
+    ] {
+        let path = temp_library_path("recents-mix-detail-fallback");
+        let covers = Arc::new(CollectionCovers::default());
+        covers.remember(&mix_list_page(id, "mix/capa"));
+        covers.remember(&mix_detail_page_borrowing_the_first_track_cover(
+            id, "alb/1",
+        ));
+        let harness = dispatcher_with_covers(path.clone(), covers);
+        harness
+            .player
+            .set_queue(vec![1], 0, Some(playlist_source(id)));
+
+        harness.dispatcher.observe_player_event(&started_event(1));
+
+        assert_eq!(
+            first_recent_image(&harness).as_deref(),
+            Some("mix/capa"),
+            "{id}"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn album_origin_keeps_the_track_cover_even_when_a_playlist_with_the_same_id_is_known() {
+    let path = temp_library_path("recents-album-cover");
+    let covers = Arc::new(CollectionCovers::default());
+    covers.remember(&mix_page("10", "mix/capa"));
+    let harness = dispatcher_with_covers(path.clone(), covers);
+    harness.player.set_queue(vec![1], 0, Some(album_source()));
+
+    harness.dispatcher.observe_player_event(&started_event(1));
+
+    assert_eq!(first_recent_image(&harness).as_deref(), Some("alb/1"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn recents_keep_a_live_cover_ticket_and_hide_a_dead_one() {
+    let live = talune_api::image_ticket::ticket_for(
+        "https://images.tidal.com/0/fixture/capa.jpg?token=SYNTHETIC-TOKEN",
+    )
+    .expect("ticket");
+    let dead = format!("t:{}", "0".repeat(32));
+    for (tag, image_id, expected) in [
+        ("recents-live-ticket", live.as_str(), Some(live.as_str())),
+        ("recents-dead-ticket", dead.as_str(), None),
+    ] {
+        let path = temp_library_path(tag);
+        let harness = dispatcher_with_library(path.clone());
+        let library = talune_library::Library::open(&path).unwrap();
+        library
+            .touch_recent_origin(&talune_library::PlayOrigin {
+                kind: "playlist".to_string(),
+                title: "Daily Mix 1".to_string(),
+                item_type: Some("playlist".to_string()),
+                item_id: Some("mix-1".to_string()),
+                image_id: Some(image_id.to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        drop(library);
+
+        assert_eq!(first_recent_image(&harness).as_deref(), expected, "{tag}");
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[test]

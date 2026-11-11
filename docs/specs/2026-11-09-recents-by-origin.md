@@ -50,7 +50,8 @@ padrão 7 dias / 50 entradas) com resultado:
 - `kind` string extensível; no agregado só entram `album`, `artist` e
   `playlist` (§10). Desconhecido nunca chega ao agregado.
 - `subtitle` é o dono/artista como veio no snapshot; `owner` repete o artista
-  da faixa quando conhecido. Sem lookup de perfil nesta fatia (ver §7).
+  da faixa quando conhecido. Sem lookup de perfil nesta fatia (ver §7). Em
+  origem `playlist` (mix e rádio incluídos) os dois ficam ausentes (§15).
 - `image_id` é o identificador de capa do snapshot da faixa, nunca URL.
 - `play_count` = execuções elegíveis (§9).
 - `entry_limit` corta o total de entradas antes do agrupamento; `day_limit`
@@ -124,9 +125,12 @@ CREATE INDEX idx_recent_origins_recency ON recent_origins (last_played_at DESC);
 - `origin_key` = `kind || '\x1f' || item_id` quando há `item_id`; senão
   `kind || '\x1f' || title`.
 - `subtitle`: dono/artista da origem como veio no snapshot (o cliente monta
-  "Tipo • Dono" a partir de `kind` + `owner`/`subtitle`, nunca deriva).
+  "Tipo • Dono" a partir de `kind` + `owner`/`subtitle`, nunca deriva). Para
+  `kind = playlist` fica `NULL` (§15).
 - `image_id`: identificador de capa do snapshot da faixa (mesma semântica de
-  `favorites.cover_path`: identificador, nunca URL nem caminho). Só preenche
+  `favorites.cover_path`: identificador, nunca URL nem caminho). Em origem
+  `playlist` a capa da coleção prevalece e a da faixa é só fallback
+  (`2026-11-11-capa-da-colecao-nos-recentes.md`). Só preenche
   ou atualiza quando o snapshot traz valor não vazio; valor vazio nunca
   apaga o existente. Sem `image_id` a linha continua válida; o cliente
   mostra o espaço de capa (R8).
@@ -261,3 +265,37 @@ aparecer com o play, em segundos, análogo ao limiar do "anterior" do player
 - `search`, `library`, `section`, `unknown` e origem sem `item_id` não tocam e
   não emitem evento.
 - Campo vazio no toque não apaga valor existente.
+
+## 15. Playlist não carrega o artista da faixa (2026-11-11)
+
+Problema do dono: em "Tocados recentemente", origem playlist/mix/rádio mostrava
+o artista da faixa 1 como subtítulo. O dado estava errado: `play_origin`
+atribuía `started.artist` a `subtitle` e `owner` da coleção. O artista é da
+faixa, não da playlist; o dono real da playlist continua WIP (§7).
+
+- `kind = playlist` (mix e rádio viajam como `playlist`, §10) grava `subtitle` e
+  `owner` ausentes. `album` e `artist` seguem com o artista da faixa.
+- `library.recents` omite os dois campos na linha de playlist; mesmo
+  resultado, campos omitidos, sem mudança de wire. O cliente já trata ausente.
+- O upsert preserva `subtitle`/`owner` antigos quando o novo vem vazio (§8), então
+  enviar ausente não limpa o histórico. `Library::open` roda
+  `clear_playlist_attribution` após o schema: `UPDATE recent_origins SET
+  subtitle = NULL, owner = NULL WHERE kind = 'playlist'` nas linhas que ainda os
+  têm. Idempotente, sem mudar o shape do banco nem o `user_version`; `play_count`,
+  `title`, `image_id` e `last_played_at` ficam como estão, e `album`/`artist` não
+  são tocados.
+- Consequência: enquanto a migração existir, nenhuma linha `playlist` mantém
+  `subtitle`/`owner`. Quando o dono real vier (§7), a migração precisa ser
+  removida ou restringida ao valor legado.
+
+### 15.1 Testes de aceitação
+
+- `track.started` de playlist não grava artista: `library.recents` sem
+  `subtitle` nem `owner`.
+- Repetir o toque e contar execução (45 s e completa) não traz o artista de
+  volta e `play_count` segue correto.
+- Linha antiga de playlist com artista perde `subtitle`/`owner` ao abrir o
+  banco e continua sem eles após novo play.
+- Migração preserva `album` e `artist` com artista, e `title`, `image_id`,
+  `play_count` e `last_played_at` da playlist.
+- Migração repetida não altera nada; origem `artist` mantém `subtitle` e `owner`.

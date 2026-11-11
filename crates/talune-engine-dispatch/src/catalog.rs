@@ -4,6 +4,8 @@ use std::pin::Pin;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use talune_api::{Catalog, CatalogError};
+
+use crate::covers::CollectionCovers;
 use talune_protocol::payloads::{
     AlbumCredits, CatalogCreditsParams, CatalogDetailParams, CatalogExploreParams,
     CatalogHomeParams, CatalogMoreParams, CatalogPage, CollectionFeedParams, CollectionFeedResult,
@@ -168,6 +170,17 @@ pub async fn dispatch(
     }
 }
 
+pub async fn dispatch_remembering(
+    api: &dyn CatalogApi,
+    covers: &CollectionCovers,
+    method: &str,
+    params: &Value,
+) -> Result<CatalogPage, ProtocolError> {
+    let page = dispatch(api, method, params).await?;
+    covers.remember(&page);
+    Ok(page)
+}
+
 pub async fn album_credits(
     api: &dyn CatalogApi,
     params: &Value,
@@ -190,6 +203,16 @@ pub async fn feed(
     };
     check_limit(params.limit)?;
     api.feed(&params).await.map_err(failure)
+}
+
+pub async fn feed_remembering(
+    api: &dyn CatalogApi,
+    covers: &CollectionCovers,
+    params: &Value,
+) -> Result<CollectionFeedResult, ProtocolError> {
+    let result = feed(api, params).await?;
+    covers.remember_feed(&result);
+    Ok(result)
 }
 
 pub fn failure(error: CatalogError) -> ProtocolError {
@@ -342,12 +365,18 @@ mod tests {
                 .unwrap_or_else(|error| error.into_inner())
                 .push("feed".into());
             Box::pin(async move {
+                let mut entries = vec![CollectionFeedEntry {
+                    occurred_at: "2026-11-01".into(),
+                    seen: false,
+                    item: CatalogItem::new(item_types::ALBUM, "1", "Novo"),
+                }];
+                entries.extend(self.page.item.iter().map(|item| CollectionFeedEntry {
+                    occurred_at: "2026-11-02".into(),
+                    seen: false,
+                    item: item.clone(),
+                }));
                 Ok(CollectionFeedResult {
-                    entries: vec![CollectionFeedEntry {
-                        occurred_at: "2026-11-01".into(),
-                        seen: false,
-                        item: CatalogItem::new(item_types::ALBUM, "1", "Novo"),
-                    }],
+                    entries,
                     unseen_total: 1,
                     images: None,
                 })
@@ -372,6 +401,70 @@ mod tests {
         assert_eq!(
             *fake.seen.lock().unwrap_or_else(|error| error.into_inner()),
             vec!["home", "artist", "album", "playlist", "more"]
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_pages_feed_the_collection_covers() {
+        let mut item = CatalogItem::new(item_types::PLAYLIST, "p-1", "Mix");
+        item.image_id = Some("aa/bb/cc".to_string());
+        let mut page = CatalogPage::new(Vec::new());
+        page.item = Some(item);
+        let fake = Fake {
+            seen: Mutex::new(Vec::new()),
+            page,
+        };
+        let covers = CollectionCovers::default();
+
+        let invalid = dispatch_remembering(
+            &fake,
+            &covers,
+            methods::CATALOG_PLAYLIST,
+            &json!({"id": " "}),
+        )
+        .await
+        .expect_err("id inválido");
+        assert_eq!(invalid.code, error_codes::INVALID_REQUEST);
+        assert_eq!(covers.cover_of(item_types::PLAYLIST, "p-1"), None);
+
+        dispatch_remembering(
+            &fake,
+            &covers,
+            methods::CATALOG_PLAYLIST,
+            &json!({"id": "p-1"}),
+        )
+        .await
+        .expect("playlist");
+        assert_eq!(
+            covers.cover_of(item_types::PLAYLIST, "p-1").as_deref(),
+            Some("aa/bb/cc")
+        );
+    }
+
+    #[tokio::test]
+    async fn collection_feed_feeds_the_collection_covers() {
+        let mut item = CatalogItem::new(item_types::PLAYLIST, "p-1", "Mix");
+        item.image_id = Some("aa/bb/cc".to_string());
+        let mut page = CatalogPage::new(Vec::new());
+        page.item = Some(item);
+        let fake = Fake {
+            seen: Mutex::new(Vec::new()),
+            page,
+        };
+        let covers = CollectionCovers::default();
+
+        let invalid = feed_remembering(&fake, &covers, &json!({"limit": 0}))
+            .await
+            .expect_err("limite");
+        assert_eq!(invalid.code, error_codes::INVALID_REQUEST);
+        assert_eq!(covers.cover_of(item_types::PLAYLIST, "p-1"), None);
+
+        feed_remembering(&fake, &covers, &json!({"limit": 5}))
+            .await
+            .expect("feed");
+        assert_eq!(
+            covers.cover_of(item_types::PLAYLIST, "p-1").as_deref(),
+            Some("aa/bb/cc")
         );
     }
 

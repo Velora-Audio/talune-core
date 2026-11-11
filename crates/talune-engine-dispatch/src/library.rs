@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde::de::DeserializeOwned;
@@ -11,15 +12,18 @@ use talune_library::{
 };
 use talune_player::PlayerEvent;
 use talune_protocol::events;
+use talune_protocol::item_types;
 use talune_protocol::payloads::{
     LibraryHistoryParams, LibraryHistoryResult, LibraryQueryParams, LibraryQueryResult,
     LibraryRecentAlbumsParams, LibraryRecentAlbumsResult, LibraryRecentsParams,
     LibraryRecentsRemoveParams, LibraryRecentsRemoveResult, LibraryRecentsResult,
-    LibrarySaveParams, LibrarySaveResult, QueueSource, TrackEnded, TrackStarted,
+    LibrarySaveParams, LibrarySaveResult, QueueSource, TrackDetail, TrackEnded, TrackStarted,
 };
 use talune_protocol::{
     error_codes, library_kinds, library_limits, library_save_kinds, ProtocolError,
 };
+
+use crate::covers::{self, CollectionCovers};
 
 pub type LibraryFuture<'a> =
     Pin<Box<dyn Future<Output = Result<QueryPage, QueryError>> + Send + 'a>>;
@@ -131,9 +135,14 @@ pub fn recents(path: &Path, params: &Value) -> Result<LibraryRecentsResult, Prot
         return Err(invalid("limite inválido"));
     }
     let library = Library::open(path).map_err(database)?;
-    let days = library
+    let mut days = library
         .recents(params.day_limit(), params.entry_limit())
         .map_err(database)?;
+    for entry in days.iter_mut().flat_map(|day| day.entries.iter_mut()) {
+        entry
+            .image_id
+            .take_if(|image_id| !covers::is_live(image_id));
+    }
     Ok(LibraryRecentsResult { days })
 }
 
@@ -202,6 +211,7 @@ pub fn apply_saved(page: &mut talune_protocol::payloads::CatalogPage, state: &Sa
 #[derive(Default)]
 pub struct PlayTracker {
     started: Option<StartedPlay>,
+    covers: Arc<CollectionCovers>,
 }
 
 struct StartedPlay {
@@ -216,6 +226,13 @@ struct StartedPlay {
 }
 
 impl PlayTracker {
+    pub fn new(covers: Arc<CollectionCovers>) -> Self {
+        Self {
+            started: None,
+            covers,
+        }
+    }
+
     pub fn observe(
         &mut self,
         event: &PlayerEvent,
@@ -240,6 +257,7 @@ impl PlayTracker {
             let seconds = previous.started_at.elapsed().as_secs_f64();
             changed = record(
                 path,
+                &self.covers,
                 previous.track_id,
                 false,
                 seconds,
@@ -257,9 +275,25 @@ impl PlayTracker {
             duration_ms: started.duration_ms,
             source: source.cloned(),
         };
-        changed.recents |= touch(path, &play);
+        changed.recents |= touch(path, &self.covers, &play);
         self.started = Some(play);
         changed
+    }
+
+    pub fn complete_metadata(&mut self, detail: &TrackDetail, path: Option<&Path>) -> bool {
+        let Some(play) = self
+            .started
+            .as_mut()
+            .filter(|play| play.track_id == detail.id)
+        else {
+            return false;
+        };
+        play.title = play.title.take().or_else(|| detail.title.clone());
+        play.artist = play.artist.take().or_else(|| detail.artist.clone());
+        play.album = play.album.take().or_else(|| detail.album.clone());
+        play.image_id = play.image_id.take().or_else(|| detail.image_id.clone());
+        play.duration_ms = play.duration_ms.or(detail.duration_ms);
+        touch(path, &self.covers, play)
     }
 
     fn on_ended(
@@ -278,6 +312,7 @@ impl PlayTracker {
             .or(source);
         record(
             path,
+            &self.covers,
             ended.track_id,
             ended.completed,
             ended.seconds,
@@ -289,6 +324,7 @@ impl PlayTracker {
 
 fn record(
     path: Option<&Path>,
+    covers: &CollectionCovers,
     track_id: i64,
     completed: bool,
     seconds: f64,
@@ -301,7 +337,7 @@ fn record(
     let Ok(library) = Library::open(path) else {
         return PlayRecord::default();
     };
-    let origin = play_origin(source, started);
+    let origin = play_origin(source, started, covers);
     let track = started.map(|play| PlayedTrack {
         title: play.title.clone(),
         artist: play.artist.clone(),
@@ -323,11 +359,11 @@ fn record(
         .unwrap_or_default()
 }
 
-fn touch(path: Option<&Path>, started: &StartedPlay) -> bool {
+fn touch(path: Option<&Path>, covers: &CollectionCovers, started: &StartedPlay) -> bool {
     let Some(path) = path else {
         return false;
     };
-    let Some(origin) = play_origin(started.source.as_ref(), Some(started)) else {
+    let Some(origin) = play_origin(started.source.as_ref(), Some(started), covers) else {
         return false;
     };
     let Ok(library) = Library::open(path) else {
@@ -336,16 +372,38 @@ fn touch(path: Option<&Path>, started: &StartedPlay) -> bool {
     library.touch_recent_origin(&origin).unwrap_or_default()
 }
 
-fn play_origin(source: Option<&QueueSource>, started: Option<&StartedPlay>) -> Option<PlayOrigin> {
-    let origin = source.map(|source| PlayOrigin {
+fn play_origin(
+    source: Option<&QueueSource>,
+    started: Option<&StartedPlay>,
+    covers: &CollectionCovers,
+) -> Option<PlayOrigin> {
+    let source = source?;
+    let track_image = started.and_then(|play| play.image_id.clone());
+    let is_playlist = source.kind == item_types::PLAYLIST;
+    let track_artist = if is_playlist {
+        None
+    } else {
+        started.and_then(|play| play.artist.clone())
+    };
+    let (image_id, fallback_image_id) = if is_playlist {
+        let collection_image = source
+            .item_id
+            .as_deref()
+            .and_then(|id| covers.cover_of(item_types::PLAYLIST, id));
+        (collection_image, track_image)
+    } else {
+        (track_image, None)
+    };
+    let origin = PlayOrigin {
         kind: source.kind.clone(),
         title: source.title.clone(),
-        subtitle: started.and_then(|play| play.artist.clone()),
+        subtitle: track_artist.clone(),
         item_type: source.item_type.clone(),
         item_id: source.item_id.clone(),
-        image_id: started.and_then(|play| play.image_id.clone()),
-        owner: started.and_then(|play| play.artist.clone()),
-    })?;
+        image_id,
+        fallback_image_id,
+        owner: track_artist,
+    };
     Some(with_title(
         &origin,
         started.and_then(|play| play.title.clone()),

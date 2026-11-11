@@ -5054,6 +5054,116 @@ mod tests {
             .any(|line| line.contains("/pages/data/mixes") && line.contains("offset=2")));
     }
 
+    fn mix_list_body(id: &str) -> String {
+        serde_json::json!({"rows": [{"modules": [{
+            "id": "mod-my-mixes",
+            "type": "MIX_LIST",
+            "title": "Seus mixes",
+            "pagedList": {"offset": 0, "totalNumberOfItems": 1, "items": [{
+                "id": id,
+                "title": "Meu Mix",
+                "subTitle": "A, B",
+                "mixType": "DAILY_MIX",
+                "images": {"MEDIUM": {"url": "https://images.tidal.com/0/fixture/mix.jpg?token=SYNTHETIC-TOKEN"}}
+            }]}
+        }]}]})
+        .to_string()
+    }
+
+    fn mix_detail_body(id: &str, header_images: Option<Value>) -> String {
+        let mut mix = serde_json::json!({"id": id, "title": "Meu Mix", "subTitle": "A, B"});
+        if let Some(images) = header_images {
+            mix["images"] = images;
+        }
+        serde_json::json!({"rows": [{"modules": [
+            {"type": "MIX_HEADER", "mix": mix},
+            {"type": "TRACK_LIST", "pagedList": {"totalNumberOfItems": 1, "items": [
+                {"id": 1, "title": "Faixa", "duration": 180, "album": {"cover": "aa-bb"}}
+            ]}}
+        ]}]})
+        .to_string()
+    }
+
+    fn detail_params(id: &str) -> CatalogDetailParams {
+        CatalogDetailParams {
+            id: id.to_string(),
+            limit: None,
+            country: None,
+            locale: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn mix_card_and_detail_page_share_the_same_collection_key_in_both_hex_cases() {
+        for id in [
+            "016415b1665217ceed218a8b0799db",
+            "002EF4CA065843A952CC93AE430C40",
+        ] {
+            let (base, _seen) = server(vec![
+                response("200 OK", &mix_list_body(id)),
+                response("200 OK", &mix_detail_body(id, None)),
+            ]);
+            let catalog = catalog_with_token().with_base_url(base);
+            let list = catalog
+                .mixes(&SaveLaterListParams::default())
+                .await
+                .expect("mixes");
+            let card = &list.sections[0].items[0];
+            let detail = catalog
+                .playlist(&detail_params(&card.id))
+                .await
+                .expect("detalhe");
+            let header = detail.item.expect("item");
+            assert_eq!(card.id, id);
+            assert_eq!(header.id, card.id, "{id}");
+            assert_eq!(header.item_type, card.item_type, "{id}");
+            assert_eq!(header.item_type, item_types::PLAYLIST);
+        }
+    }
+
+    #[tokio::test]
+    async fn playlist_card_and_detail_page_share_the_same_collection_key_for_uuid_ids() {
+        let uuid = "55b2c563-a238-4ebf-9a45-284fd5fbfa53";
+        let card_json: Value = serde_json::from_value(serde_json::json!({
+            "items": [{"uuid": uuid, "title": "Fresh House", "type": "EDITORIAL"}]
+        }))
+        .expect("json");
+        let card = map_items("PLAYLIST", &card_json, 20).remove(0);
+        let (base, _seen) = server(vec![
+            response(
+                "200 OK",
+                &serde_json::json!({"uuid": uuid, "title": "Fresh House", "type": "EDITORIAL"})
+                    .to_string(),
+            ),
+            response("200 OK", r#"{"items":[],"totalNumberOfItems":0}"#),
+        ]);
+        let detail = catalog_with_token()
+            .with_base_url(base)
+            .playlist(&detail_params(&card.id))
+            .await
+            .expect("detalhe");
+        let header = detail.item.expect("item");
+        assert_eq!(card.id, uuid);
+        assert_eq!(header.id, card.id);
+        assert_eq!(header.item_type, card.item_type);
+        assert_eq!(header.item_type, item_types::PLAYLIST);
+    }
+
+    #[tokio::test]
+    async fn mix_detail_without_header_image_reports_the_first_track_cover_as_its_own() {
+        let id = "016415b1665217ceed218a8b0799db";
+        let (base, _seen) = server(vec![response("200 OK", &mix_detail_body(id, None))]);
+        let detail = catalog_with_token()
+            .with_base_url(base)
+            .playlist(&detail_params(id))
+            .await
+            .expect("detalhe");
+        let header = detail.item.expect("item");
+        let first_track = &detail.sections[0].items[0];
+        assert_eq!(header.image_id, first_track.image_id);
+        assert_eq!(header.image_id.as_deref(), Some("aa/bb"));
+    }
+
     #[tokio::test]
     async fn mixes_without_session_are_unauthorized_before_network() {
         let error = test_catalog()
