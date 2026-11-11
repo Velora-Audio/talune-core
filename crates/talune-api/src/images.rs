@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -245,9 +246,17 @@ pub(crate) fn digest_hex(key: &str) -> String {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheUsage {
+    pub files: u64,
+    pub bytes: u64,
+    pub oldest: Option<SystemTime>,
+    pub newest: Option<SystemTime>,
+}
+
 pub struct ImageCache {
     dir: PathBuf,
-    budget_bytes: u64,
+    budget_bytes: AtomicU64,
     formats: Formats,
     max_entry_bytes: u64,
     gate: Mutex<()>,
@@ -271,11 +280,19 @@ impl ImageCache {
     ) -> Self {
         Self {
             dir,
-            budget_bytes,
+            budget_bytes: AtomicU64::new(budget_bytes),
             formats,
             max_entry_bytes,
             gate: Mutex::new(()),
         }
+    }
+
+    pub fn budget_bytes(&self) -> u64 {
+        self.budget_bytes.load(Ordering::SeqCst)
+    }
+
+    pub fn set_budget(&self, budget_bytes: u64) {
+        self.budget_bytes.store(budget_bytes, Ordering::SeqCst);
     }
 
     pub fn dir(&self) -> &Path {
@@ -320,11 +337,47 @@ impl ImageCache {
             let _ = std::fs::remove_file(&temporary);
             return;
         }
-        self.prune(&target);
+        self.evict(self.budget_bytes(), Some(&target));
     }
 
     pub fn total_bytes(&self) -> u64 {
         self.entries().iter().map(|entry| entry.1).sum()
+    }
+
+    pub fn usage(&self) -> CacheUsage {
+        let entries = self.entries();
+        let mut usage = CacheUsage {
+            files: entries.len() as u64,
+            ..CacheUsage::default()
+        };
+        for (_, length, modified) in entries {
+            usage.bytes += length;
+            usage.oldest = Some(match usage.oldest {
+                Some(current) if current <= modified => current,
+                _ => modified,
+            });
+            usage.newest = Some(match usage.newest {
+                Some(current) if current >= modified => current,
+                _ => modified,
+            });
+        }
+        usage
+    }
+
+    pub fn prune_to(&self, budget_bytes: u64) -> (u64, u64) {
+        let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+        self.evict(budget_bytes, None)
+    }
+
+    pub fn clear(&self) -> u64 {
+        let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+        let mut removed = 0;
+        for (path, _, _) in self.entries() {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     fn entries(&self) -> Vec<(PathBuf, u64, SystemTime)> {
@@ -343,24 +396,29 @@ impl ImageCache {
             .collect()
     }
 
-    fn prune(&self, keep: &Path) {
+    fn evict(&self, budget_bytes: u64, keep: Option<&Path>) -> (u64, u64) {
         let mut entries = self.entries();
         let mut total: u64 = entries.iter().map(|entry| entry.1).sum();
-        if total <= self.budget_bytes {
-            return;
+        if total <= budget_bytes {
+            return (0, 0);
         }
         entries.sort_by_key(|entry| entry.2);
+        let mut removed = 0;
+        let mut freed = 0;
         for (path, length, _) in entries {
-            if total <= self.budget_bytes {
+            if total <= budget_bytes {
                 break;
             }
-            if path == keep {
+            if keep == Some(path.as_path()) {
                 continue;
             }
             if std::fs::remove_file(&path).is_ok() {
                 total = total.saturating_sub(length);
+                removed += 1;
+                freed += length;
             }
         }
+        (removed, freed)
     }
 }
 
@@ -396,43 +454,39 @@ impl ImageService {
         &self.cache
     }
 
+    pub fn set_cache_budget(&self, max_bytes: u64) {
+        let (image_bytes, _) = crate::cover_cache::split_budget(max_bytes);
+        self.cache.set_budget(image_bytes);
+    }
+
     pub async fn get(&self, params: &ImageGetParams) -> Result<ImageGetResult, ImageError> {
-        let size = params.size();
-        if !image_limits::is_size(size) {
+        if params.size.is_some_and(|size| !image_limits::is_size(size)) {
             return Err(ImageError::InvalidRequest("size inválido"));
         }
         let image_id = params.image_id.as_str();
-        let is_ticket = image_limits::is_ticket(image_id);
-        let (url, key) = if is_ticket {
-            let url = self
-                .tickets
-                .resolve(image_id)
-                .ok_or(ImageError::TicketExpired)?;
-            let key = format!("url:{url}");
-            (url, key)
-        } else if image_limits::is_template_id(image_id) {
-            (
-                TEMPLATE_URL
-                    .replace("{id}", image_id)
-                    .replace("{size}", &size.to_string()),
-                format!("id:{image_id}:{size}"),
+        let ticket_url = if image_limits::is_ticket(image_id) {
+            Some(
+                self.tickets
+                    .resolve(image_id)
+                    .ok_or(ImageError::TicketExpired)?,
             )
+        } else if image_limits::is_template_id(image_id) {
+            None
         } else {
             return Err(ImageError::InvalidRequest("image_id inválido"));
+        };
+        let key = match &ticket_url {
+            Some(url) => format!("url:{url}"),
+            None => format!("id:{image_id}:max"),
         };
         let name = digest_hex(&key);
         if let Some((mime, bytes)) = self.cache.read(&name) {
             return Ok(encode(mime, &bytes));
         }
-        let fetched = self.fetcher.fetch(&url).await.map_err(|error| {
-            if is_ticket && error == ImageError::Rejected {
-                ImageError::TicketExpired
-            } else if error == ImageError::Rejected {
-                ImageError::NotFound
-            } else {
-                error
-            }
-        })?;
+        let fetched = match &ticket_url {
+            Some(url) => self.fetch_ticket(url).await?,
+            None => self.fetch_template(image_id).await?,
+        };
         let mime = normalize_mime(&fetched.content_type);
         if extension_for(&mime).is_none() {
             return Err(ImageError::Invalid("tipo de imagem não suportado"));
@@ -442,6 +496,32 @@ impl ImageService {
         }
         self.cache.store(&name, &mime, &fetched.bytes);
         Ok(encode(&mime, &fetched.bytes))
+    }
+
+    async fn fetch_ticket(&self, url: &str) -> Result<FetchedImage, ImageError> {
+        self.fetcher.fetch(url).await.map_err(|error| match error {
+            ImageError::Rejected => ImageError::TicketExpired,
+            error => error,
+        })
+    }
+
+    async fn fetch_template(&self, image_id: &str) -> Result<FetchedImage, ImageError> {
+        for size in image_limits::SIZES
+            .iter()
+            .rev()
+            .copied()
+            .filter(|size| *size <= image_limits::MAX_SIZE)
+        {
+            let url = TEMPLATE_URL
+                .replace("{id}", image_id)
+                .replace("{size}", &size.to_string());
+            match self.fetcher.fetch(&url).await {
+                Ok(fetched) => return Ok(fetched),
+                Err(ImageError::Rejected | ImageError::NotFound) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(ImageError::NotFound)
     }
 }
 
@@ -522,15 +602,57 @@ mod tests {
         }
     }
 
+    struct Ladder {
+        calls: AtomicUsize,
+        urls: Mutex<Vec<String>>,
+        available: Vec<u32>,
+    }
+
+    impl Ladder {
+        fn serving(available: &[u32]) -> Arc<Self> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+                urls: Mutex::new(Vec::new()),
+                available: available.to_vec(),
+            })
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl ImageFetcher for Ladder {
+        fn fetch<'a>(&'a self, url: &'a str) -> FetchFuture<'a> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.urls.lock().unwrap().push(url.to_owned());
+            let size = url
+                .rsplit('/')
+                .next()
+                .and_then(|file| file.split('x').next())
+                .and_then(|value| value.parse::<u32>().ok());
+            let served = size.is_some_and(|size| self.available.contains(&size));
+            Box::pin(async move {
+                if served {
+                    Ok(FetchedImage {
+                        content_type: "image/jpeg".to_owned(),
+                        bytes: PIXEL.to_vec(),
+                    })
+                } else {
+                    Err(ImageError::Rejected)
+                }
+            })
+        }
+    }
+
     fn registry() -> Arc<TicketRegistry> {
         Arc::new(TicketRegistry::new(Duration::from_secs(600), 16))
     }
 
-    fn service(
-        scratch: &Scratch,
-        fetcher: Arc<Scripted>,
-        tickets: Arc<TicketRegistry>,
-    ) -> ImageService {
+    fn service<F>(scratch: &Scratch, fetcher: Arc<F>, tickets: Arc<TicketRegistry>) -> ImageService
+    where
+        F: ImageFetcher + 'static,
+    {
         ImageService::with_parts(fetcher, tickets, scratch.cache(DEFAULT_CACHE_BUDGET_BYTES))
     }
 
@@ -572,31 +694,69 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn template_id_builds_the_public_url_per_size_and_caches_per_size() {
+    async fn template_id_builds_the_max_url_and_ignores_the_requested_size() {
         let scratch = Scratch::new();
         let fetcher = Scripted::ok("image/jpeg", PIXEL);
         let service = service(&scratch, fetcher.clone(), registry());
         service.get(&params("aa/bb/cc", Some(320))).await.unwrap();
         service.get(&params("aa/bb/cc", Some(640))).await.unwrap();
-        service.get(&params("aa/bb/cc", Some(320))).await.unwrap();
+        service.get(&params("aa/bb/cc", None)).await.unwrap();
         assert_eq!(
             fetcher.urls.lock().unwrap().as_slice(),
-            [
-                "https://resources.tidal.com/images/aa/bb/cc/320x320.jpg",
-                "https://resources.tidal.com/images/aa/bb/cc/640x640.jpg",
-            ]
+            ["https://resources.tidal.com/images/aa/bb/cc/1280x1280.jpg"]
         );
     }
 
     #[tokio::test]
-    async fn default_size_is_320() {
+    async fn template_id_falls_back_to_the_largest_size_the_origin_serves() {
+        let scratch = Scratch::new();
+        let fetcher = Ladder::serving(&[750]);
+        let service = service(&scratch, fetcher.clone(), registry());
+        let result = service.get(&params("aa/bb", None)).await.unwrap();
+        assert_eq!(result.mime, "image/jpeg");
+        assert_eq!(STANDARD.decode(result.data_base64).unwrap(), PIXEL);
+        assert_eq!(
+            fetcher.urls.lock().unwrap().as_slice(),
+            [
+                "https://resources.tidal.com/images/aa/bb/1280x1280.jpg",
+                "https://resources.tidal.com/images/aa/bb/1080x1080.jpg",
+                "https://resources.tidal.com/images/aa/bb/750x750.jpg",
+            ]
+        );
+        let cached = service.get(&params("aa/bb", Some(320))).await.unwrap();
+        assert_eq!(cached.mime, "image/jpeg");
+        assert_eq!(fetcher.calls(), 3);
+    }
+
+    #[tokio::test]
+    async fn template_id_rejected_at_every_size_is_not_found() {
+        let scratch = Scratch::new();
+        let fetcher = Ladder::serving(&[]);
+        let service = service(&scratch, fetcher.clone(), registry());
+        let error = service.get(&params("aa/bb", None)).await.unwrap_err();
+        assert_eq!(error, ImageError::NotFound);
+        assert_eq!(fetcher.calls(), image_limits::SIZES.len());
+    }
+
+    #[tokio::test]
+    async fn template_id_network_failure_does_not_descend() {
+        let scratch = Scratch::new();
+        let fetcher = Scripted::failing(ImageError::Upstream("falha de rede na imagem"));
+        let service = service(&scratch, fetcher.clone(), registry());
+        let error = service.get(&params("aa/bb", None)).await.unwrap_err();
+        assert_eq!(error, ImageError::Upstream("falha de rede na imagem"));
+        assert_eq!(fetcher.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn default_size_is_the_max() {
         let scratch = Scratch::new();
         let fetcher = Scripted::ok("image/jpeg", PIXEL);
         let service = service(&scratch, fetcher.clone(), registry());
         service.get(&params("aa/bb", None)).await.unwrap();
         assert_eq!(
             fetcher.urls.lock().unwrap().as_slice(),
-            ["https://resources.tidal.com/images/aa/bb/320x320.jpg"]
+            ["https://resources.tidal.com/images/aa/bb/1280x1280.jpg"]
         );
     }
 
@@ -742,6 +902,22 @@ mod tests {
     }
 
     #[test]
+    fn store_prunes_with_the_effective_service_budget() {
+        let scratch = Scratch::new();
+        let service = service(&scratch, Scripted::ok("image/png", PIXEL), registry());
+        service.set_cache_budget(30);
+        assert_eq!(service.cache().budget_bytes(), 10);
+        service.cache().store("aa", "image/png", &[1u8; 10]);
+        std::thread::sleep(Duration::from_millis(30));
+        service.cache().store("bb", "image/png", &[2u8; 10]);
+        std::thread::sleep(Duration::from_millis(30));
+        service.cache().store("cc", "image/png", &[3u8; 10]);
+        assert!(service.cache().total_bytes() <= 10);
+        assert!(service.cache().read("cc").is_some());
+        assert!(service.cache().read("aa").is_none());
+    }
+
+    #[test]
     fn cache_prunes_least_recently_used_over_budget() {
         let scratch = Scratch::new();
         let cache = scratch.cache(25);
@@ -756,6 +932,47 @@ mod tests {
         assert!(cache.read("aa").is_some());
         assert!(cache.read("bb").is_none());
         assert!(cache.read("cc").is_some());
+    }
+
+    #[test]
+    fn cache_usage_reports_files_bytes_and_modified_window() {
+        let scratch = Scratch::new();
+        let cache = scratch.cache(DEFAULT_CACHE_BUDGET_BYTES);
+        assert_eq!(cache.usage(), CacheUsage::default());
+        cache.store("aa", "image/png", &[1u8; 10]);
+        cache.store("bb", "image/png", &[2u8; 20]);
+        let usage = cache.usage();
+        assert_eq!(usage.files, 2);
+        assert_eq!(usage.bytes, 30);
+        assert!(usage.oldest.is_some() && usage.newest.is_some());
+        assert!(usage.oldest <= usage.newest);
+    }
+
+    #[test]
+    fn prune_to_the_configured_budget_removes_oldest_entries() {
+        let scratch = Scratch::new();
+        let cache = scratch.cache(DEFAULT_CACHE_BUDGET_BYTES);
+        cache.store("aa", "image/png", &[1u8; 10]);
+        std::thread::sleep(Duration::from_millis(30));
+        cache.store("bb", "image/png", &[2u8; 10]);
+        let (removed, freed) = cache.prune_to(10);
+        assert_eq!(removed, 1);
+        assert_eq!(freed, 10);
+        assert_eq!(cache.usage().files, 1);
+        assert!(cache.read("bb").is_some());
+        assert_eq!(cache.prune_to(10), (0, 0));
+    }
+
+    #[test]
+    fn clear_removes_only_known_entries() {
+        let scratch = Scratch::new();
+        let cache = scratch.cache(DEFAULT_CACHE_BUDGET_BYTES);
+        cache.store("aa", "image/png", &[1u8; 10]);
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        std::fs::write(scratch.0.join("note.txt"), b"keep").unwrap();
+        assert_eq!(cache.clear(), 1);
+        assert_eq!(cache.usage().files, 0);
+        assert!(scratch.0.join("note.txt").exists());
     }
 
     #[test]

@@ -18,24 +18,6 @@
       "directory": "talune-design",
       "url": "git@github.com:Velora-Audio/talune-design.git",
       "version": "v0.1.0"
-    },
-    {
-      "name": "talune-windows",
-      "directory": "talune-windows",
-      "url": "git@github.com:Velora-Audio/talune-windows.git",
-      "version": "v0.1.0"
-    },
-    {
-      "name": "talune-apple",
-      "directory": "talune-apple",
-      "url": "git@github.com:Velora-Audio/talune-apple.git",
-      "version": "v0.1.0"
-    },
-    {
-      "name": "talune-android",
-      "directory": "talune-android",
-      "url": "git@github.com:Velora-Audio/talune-android.git",
-      "version": "v0.1.0"
     }
   ]
 }

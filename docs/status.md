@@ -1,23 +1,223 @@
 # Status
 
-Data: 2026-11-08. Fase: core portátil na wire 1.16 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
+Data: 2026-11-11. Fase: core portátil na wire 1.23 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
 
 ## Feito
 
+- Volume ao vivo em saída shared (2026-11-11). Causa: o player aplica o ganho
+  ao escrever e escrevia sem limite; o anel do CoreAudio guarda 2 s, então o
+  volume só era ouvido depois de esvaziar esses 2 s. `talune-player` limita o
+  áudio escrito e não ouvido a `SHARED_LEAD_MS` (150 ms) em shared e pede ao
+  `Source` só o espaço restante; exclusivo, bit-perfect e a taxa de envio do
+  cliente (75 ms) não mudaram. Testes novos em
+  `crates/talune-player/tests/player.rs` com saída falsa de anel de 2 s: antes
+  da correção o avanço chegava a 16000 frames e o volume era ouvido após
+  2,2 a 2,5 s; agora o avanço fica em até 1200 frames e o volume é ouvido em menos
+  de 600 ms (limite do teste). Não rodou: audição no app. Spec em
+  [specs/player.md](specs/player.md) §3.1.
+- Faixa atual informa se está salva (2026-11-11, wire 1.23). O despacho preenche `saved` no `status` e em `track.started` a partir do espelho local (`track:{id}` em `SavedState`); ausente quando não há biblioteca ou marca, preservando o comportamento atual. `wire_event` novo no despacho, usado pelas pontes do cliente; player sem mudança de comportamento. Testes com banco temporário, sem rede. Spec em `docs/specs/2026-11-11-faixa-salva-no-status.md`.
+- Ressalvas do review na release/v1 (2026-11-10). `cover_image_id` aceita
+  ticket opaco `t:` (`image_limits::is_ticket`) além do id público
+  normalizado, então mix favoritado não perde a capa; testes com banco
+  temporário cobrem id público, ticket válido, ticket malformado, URL e
+  segmentos inválidos em `query_normalizes_raw_cover_id_to_the_contract_shape`
+  e `search_returns_the_cover_in_the_contract_shape`. `library.write`
+  documentada em `docs/specs/library.md` §2.3: a capability anuncia
+  `library.save`/`library.remove` quando biblioteca e cliente de API existem e
+  a sessão decide o `unauthorized`, travado por
+  `library_save_without_a_session_user_is_unauthorized_and_makes_no_request` e
+  `library_write_is_unsupported_without_a_library_and_unauthorized_without_session`.
+  Cabeçalhos de contrato das specs de 2026-11-09 ainda em wire 1.18/1.20 foram
+  atualizados para 1.22 (`talune-protocol` 0.20.0). Gate: `cargo fmt --check`,
+  `clippy -D warnings`, `cargo test` e `cargo test --workspace` verdes; o
+  `build --release` não rodou.
+- Toque da origem ao iniciar a faixa (2026-11-10). Decisão do dono: "Tocados
+  recentemente" hidrata com o play, não aos 30 s. `track.started` com
+  `QueueSource` de `album`/`artist`/`playlist` com `item_id` chama
+  `Library::touch_recent_origin` (`crates/talune-library/src/lib.rs`) pelo
+  `PlayTracker` (`crates/talune-engine-dispatch/src/library.rs`): atualiza
+  `last_played_at` (ordenação) e título, subtítulo, capa e dono quando não
+  vazios, sem incrementar `play_count`, e emite `library.recentsChanged`.
+  Toque ≠ execução contada: `play_count`, `play_history` e scrobble continuam
+  exigindo `completed` ou 30 s; `PLAY_SECONDS_THRESHOLD` e o limiar do
+  "anterior" do player não mudaram. Kinds `search`, `library`, `section`,
+  `unknown` e origem sem `item_id` não tocam. Sem wire nova. Testes:
+  `touch_*` em `talune-library` (6) e, no despacho,
+  `started_touches_the_origin_and_only_an_eligible_play_counts`,
+  `started_does_not_touch_origins_without_a_destination` e os dois testes de
+  recentes/histórico ajustados ao evento no `started`. Gate: `cargo fmt
+  --check`, `clippy -D warnings`, `cargo test` e `cargo build --release`
+  verdes. Não rodou: o app em execução. Spec em
+  [specs/2026-11-09-recents-by-origin.md](specs/2026-11-09-recents-by-origin.md) §14.
+
+- Capas da biblioteca no molde do contrato (2026-11-10). `Library::query`,
+  `Library::search` e `library.recentAlbums` (via `item_from_row`)
+  normalizam o id cru do `cover_path` na leitura — traço vira barra e só
+  passa o que `image_limits::is_template_id` aceita — em
+  `crates/talune-library/src/lib.rs` (`cover_image_id`) e
+  `crates/talune-library/src/search.rs`. A busca com escopo `library`
+  devolvia `image_id` com traço e o `image.get`/esquema `talune-cover`
+  rejeitavam; agora resolve sem depender da UI. Testes com banco temporário,
+  sem rede: `query_normalizes_raw_cover_id_to_the_contract_shape` e
+  `search_returns_the_cover_in_the_contract_shape`. Gap: sync descarta capa
+  em forma de URL; validar com o dono em runtime. Specs em
+  [specs/library.md](specs/library.md) §§2.1–3 e [specs/search.md](specs/search.md)
+  §8.
+
+- Usuário da sessão no `library.sync` (2026-11-10). Causa do `404` em
+  `users//favorites/tracks`: o root chamava `with_api(client, "")` e nada lia o
+  id, que existe como claim `uid` do access token. `V1Client::session_user_id`
+  lê o token vivo (`TokenSource`) e `Dispatcher::with_session_api` resolve o
+  usuário a cada chamada; sem id, `library.sync`, `library.save` e
+  `library.remove` respondem `unauthorized` antes da rede, e
+  `V1Client::favorite_*`/`add_favorite`/`remove_favorite` recusam usuário vazio
+  ou inseguro sem montar a URL. Testes em `v1.rs` e `tests/dispatch.rs` com
+  servidor local; sem rede real do TIDAL. Banco por usuário segue pendente.
+  Spec em
+  [specs/2026-11-10-usuario-da-sessao-na-biblioteca.md](specs/2026-11-10-usuario-da-sessao-na-biblioteca.md).
+- `for_you` logada sem base genérica (2026-11-11). `Catalog::home` com sessão
+  de usuário consulta só `pages/for_you` (fallback `pages/my_collection_my_mixes`)
+  e nunca `pages/home`; as seções genéricas ("New Tracks", "New Albums") vinham
+  da base concatenada no `for_you`, não do editorial nem do `for_you` em si, por
+  isso a seleção de fonte ficou no core (R1/R2), sem filtro por título na UI.
+  `resolve_for_you_sections` recebe os fetchers e escolhe pela audiência;
+  testes com fetcher injetado provam que a genérica nunca é chamada para
+  logada. Specs `2026-11-07-home-feed.md` (§4) e
+  `2026-11-01-home-personalized.md` (§9).
+- Wire 1.22 no core (protocolo 0.20.0): `collection.feed { limit? }` entrega
+  as novidades de quem o usuário segue como `CollectionFeedResult { entries,
+  unseen_total, images }`. Lê `feed/activities` na base openapi com
+  `deviceType=BROWSER` e locale do contexto; atividade de lançamento vira
+  `CatalogItem` de álbum/single/EP e de mix vira `playlist`/`mix` com capa em
+  ticket. Tipo desconhecido, payload sem parse e data inválida são pulados;
+  lista vazia não é erro; `seen` ausente conta como visto; `unseen_total` vem
+  de `stats.totalNotSeenActivities` com fallback local. `limit` 1–100, padrão
+  20; sem sessão responde `unauthorized` antes da rede. Capability
+  `collection.feed` só com `Catalog`; sem cursor. Spec em
+  [specs/2026-11-10-feed-por-atividade.md](specs/2026-11-10-feed-por-atividade.md).
+- Wire 1.21 no core (protocolo 0.19.0): `collection.mixes { limit?, cursor? }`
+  devolve os mixes pessoais e favoritos numa chamada, como `CatalogPage` com
+  seções `mix_list`; lê `pages/my_collection_my_mixes` (BROWSER, fallback
+  DESKTOP), filtra `mix_list`, mantém capa em ticket e segue o cursor de
+  `catalog.more`. Sem sessão de usuário responde `unauthorized` antes da rede;
+  página vazia devolve `sections: []`. Capability `collection.mixes` só com
+  `Catalog`; rádio não entra porque a fonte não tem rádio salvo. Spec em
+  [specs/2026-11-09-colecao-mixes.md](specs/2026-11-09-colecao-mixes.md).
+- Wire 1.20 no core (protocolo 0.18.0): `library.history` lê `play_history`
+  por execução elegível (completa ou ≥ 30 s), mais nova primeiro, com cursor
+  opaco e evento `library.historyChanged`; `library.recentAlbums` junta álbum
+  salvo e faixa curtida numa lista única ordenada pela adição mais recente, com
+  `album_saved` e `tracks` na ordem do disco quando só há faixas. Schema 8 da
+  `talune-library` (`favorites.album_title`, `track_number`, `volume_number`)
+  preenchido no `library.sync`. Capability `library`. Spec em
+  [specs/2026-11-09-historico-e-adicoes-por-album.md](specs/2026-11-09-historico-e-adicoes-por-album.md).
+- Snapshot do player publicado antes de cada evento: `status` lido logo após
+  `playback.state` ou `track.started` já reflete a mudança, sem corrida entre a
+  publicação do fim do tick e a entrega do evento. A fila é publicada só quando
+  muda (fila, índice ou origem); eventos `position` não clonam a fila.
+- Catálogo da wire 1.19 no core e no despacho. `catalog.albumCredits` devolve
+  review TiVo (404 = ausente, texto limpo, teto de 2000) e créditos de
+  lançamento e por faixa (100 por página, teto de 1000; papel verbatim,
+  `artist_id` só quando o TIDAL tem artista). `catalog.artist` emite
+  `latest_release` (só álbum com `release_date` entre o mesmo dia do ano
+  anterior e hoje, em UTC), `videos` (`artists/{id}/videos`) e
+  `similar_artists` (openapi, até 50 em 3 páginas). `catalog.explore` normaliza
+  `pages/explore` e segue até 2 links `pages/explore_*`; `catalog.video` lê
+  metadados de `videos/{id}` e monta `similar_videos` por
+  `suggestedVideos`, com fallback para os vídeos do artista; thumbnail 16:9
+  fica sem `image_id` porque o molde é quadrado. `CatalogPage.feeds` vem de
+  `header.vibes` (`STATIC`/`EDITORIAL`/`UPLOADS`) e, sem ele, anuncia
+  `for_you` e `editorial`; `uploads` segue sem fonte v1 e responde
+  `invalid_request`; guest não recebe a aba. Specs:
+  `2026-11-09-album-review-credits.md` §8,
+  `2026-11-09-artist-enrichment.md` §8,
+  `2026-11-09-videos-lastfm-explore.md` §8 e
+  `2026-11-09-guest-feeds.md` §8.
+- Scrobble Last.fm opt-in no core (wire 1.19): `scrobble.status`,
+  `scrobble.login`, `scrobble.complete` e `scrobble.logout`, capability
+  `scrobble` anunciada só com `TALUNE_LASTFM_API_KEY` e
+  `TALUNE_LASTFM_API_SECRET` e `with_scrobble` (cofre injetado +
+  `with_library`/`with_settings`). O cliente assinado (MD5, sem dependência
+  nova) está em `talune-api/src/lastfm.rs`; a sessão `{ key, username }` fica
+  só no `SecretStore` (conta `lastfm.session`); a fila fica na tabela
+  `scrobbles` da `talune-library`, com reenvio e backoff. O login usa o fluxo
+  web com callback de loopback no core: `verification_uri` leva só a chave
+  pública e o `cb`, o token chega ao callback e vira `auth.getSession` assinado
+  dentro do core; `auth.getToken` é proibido. Regra de envio: faixa de 30 s ou
+  mais, 50% ou 4 min, com `now playing` no início da faixa. Sem chave,
+  `scrobble.*` responde `unsupported_method` com motivo e a capability não
+  aparece. Spec em `docs/specs/2026-11-09-videos-lastfm-explore.md` §8.
+
+- Coleção extra (wire 1.19): `collection.saveLater`, `collection.saveLaterAdd`,
+  `collection.saveLaterRemove` e `collection.purchases` respondem
+  `unsupported_method` com motivo ("sem fonte na API do core para
+  save-for-later e compras"). `collection.extras` não é anunciada (R8); a API
+  ainda não tem cliente para os endpoints e a forma de 2ª página/compras com
+  item real não foi medida. Spec em
+  `docs/specs/2026-11-09-collection-extra.md` §8.
+- Wire 1.19, fatia de biblioteca no core (`talune-library`, `talune-api`,
+  `talune-engine-dispatch`):
+  - `library.save` e `library.remove` (capability `library.write`) escrevem
+    favoritos do usuário logado na API v1 (`POST` e `DELETE` em
+    `users/{id}/favorites/{tracks|albums|artists|videos}`, plural com queda
+    para singular em 400) e playlist/mix na coleção v2
+    (`my-collection/playlists/folders/add-favorites` e `remove`,
+    `favorites/mixes/add` e `remove`; mix = `playlist` com id de 30 hex). A API
+    vem primeiro e o espelho local (`favorites`) depois; erro de rede não grava
+    nada. `CatalogItem.saved` é preenchido no despacho a partir do espelho
+    local: `true` quando presente, `false` só depois de um `library.sync`
+    (antes disso o campo fica ausente, nunca simulado).
+  - Recentes por origem: tabela `recent_origins` (schema 6) com chave
+    `kind` + separador `\x1f` + `item_id`, contagem a partir de `track.ended`
+    (`completed` ou ≥ 30 s), dedupe por origem, poda em 100 e exclusão de
+    `search`/`library`/`section`/`unknown`/`mix`/`radio`/`video`. A gravação
+    roda no core por `Dispatcher::observe_player_event`, que o composition root
+    repassa; `library.recents` agrupa por dia local e `library.recentsRemove`
+    apaga só o agregado. Evento `library.recentsChanged` sai por
+    `Dispatcher::subscribe_events`.
+  - `library.query` aceita `downloaded` e filtra no SQLite local (faixa
+    baixada; álbum/artista com ao menos uma faixa favoritada e baixada;
+    playlist devolve vazio porque não há tabela de faixas por playlist).
+  - Limitações registradas: sem rede real medida nesta fatia; a contagem por
+    origem usa o snapshot de `track.started` (`title`, `artist`, `image_id`) e a
+    `QueueSource` vigente; linhas antigas do bruto sem origem ficam fora do
+    agregado. Specs em `2026-11-09-recents-by-origin.md` e `library.md`.
+
+- Wire 1.19 no core (protocolo 0.17.0, bump MINOR do artefato para 0.2.0):
+  `cover.quality` depreciada — `settings.get` devolve sempre `maximum` e
+  `settings.set` aceita os quatro valores antigos, aplica `maximum` e devolve
+  `maximum`; `video.get` usa sempre o maior degrau da escada (1280) e
+  `image.get` começa em 1280 e desce a escada de `image_limits` até o maior
+  tamanho que a origem servir (403/404); erro de rede não desce e o `size`
+  explícito de `image.get` segue validado na escada e ignorado. A chave de
+  cache do molde é estável (`id:{id}:max`), então a segunda chamada não repete
+  os 403.
+  `cover.cache_budget_mb` (escada `256`/`1024`/`10240`/`30720` MiB, padrão
+  `1024`) persiste no SQLite. `cache.stats`, `cache.prune` e `cache.clear` com
+  `scope: "covers"` operam o cache real de imagem e clipe de
+  `Dispatcher::with_images` (imagem no diretório, clipe no subdiretório
+  `video`), com o orçamento dividido em 1/3 e 2/3 e LRU por data de
+  modificação; o mesmo teto efetivo poda na gravação (`store`), reaplicado na
+  inicialização e a cada `settings.set` de `cover.cache_budget_mb`;
+  `cache_covers` só é anunciada com capas, clipes e settings.
+  `scope: "audio"` e os métodos de domínio da 1.19 fora desta fatia respondem
+  `unsupported_method`. O hello anuncia a wire 1.19. Spec do protocolo em
+  `2026-11-09-v1-19.md` §2.
+
 - Capa animada de álbum e preferências de capa (wire 1.18, protocolo 0.16.0,
-  bump MINOR aprovado pelo dono em 2026-11-08): `videoCover` de `albums/{id}`
-  vira `CatalogItem.video_cover_id` (molde, mesma validação do `image_id`;
-  ausente ou inválido vira campo vazio). Método `video.get` (capability
-  `videos`) no `talune-engine-dispatch` devolve `{ mime: "video/mp4",
-  data_base64 }` via `talune-api/src/videos.rs`: `https://resources.tidal.com/videos/{id}/{n}x{n}.mp4`,
-  host exato, HTTPS sem redirecionamento e sem autorização, teto de 4 MiB,
-  cache próprio no subdiretório `video` do diretório de `Dispatcher::with_images`
-  (512 MiB, LRU, só bytes). `settings.get` e `settings.set` (capability
-  `settings`) persistem `cover.quality` (`economy`/`standard`/`high`/`maximum`,
-  padrão `standard`) e `cover.animated` (padrão `true`) na tabela `settings` da
-  `talune-library` (`Dispatcher::with_settings(path)`; `with_library` também
-  habilita). O core resolve o lado do clipe pela qualidade (320, 640, 750,
-  1280); o cliente não escolhe. `ImageCache` e o download de `images.rs`
+  bump MINOR aprovado pelo dono em 2026-11-08; qualidade depreciada na 1.19):
+  `videoCover` de `albums/{id}` vira `CatalogItem.video_cover_id` (molde, mesma
+  validação do `image_id`; ausente ou inválido vira campo vazio). Método
+  `video.get` (capability `videos`) no `talune-engine-dispatch` devolve
+  `{ mime: "video/mp4", data_base64 }` via `talune-api/src/videos.rs`:
+  `https://resources.tidal.com/videos/{id}/{n}x{n}.mp4`, host exato, HTTPS sem
+  redirecionamento e sem autorização, teto de 4 MiB, cache próprio no
+  subdiretório `video` do diretório de `Dispatcher::with_images` (512 MiB, LRU,
+  só bytes). `settings.get` e `settings.set` (capability `settings`) persistem
+  `cover.animated` (padrão `true`) e `cover.cache_budget_mb` na tabela
+  `settings` da `talune-library` (`Dispatcher::with_settings(path)`;
+  `with_library` também habilita). O core sempre usa o maior lado do clipe
+  (1280); o cliente não escolhe. `ImageCache` e o download de `images.rs`
   viraram genéricos por formato, teto e política. Rede real e payload real do
   `videoCover` não verificados. Spec em
   `docs/specs/2026-11-08-media-content.md` §5.
@@ -30,8 +230,11 @@ Data: 2026-11-08. Fase: core portátil na wire 1.16 para o player; áudio nativo
   `talune-api/src/images.rs`: HTTPS sem redirecionamento, teto de 3 MiB, mime
   `image/jpeg|png|webp|avif|gif`, cache em disco de 256 MiB com LRU, nome =
   sha256 da chave, só bytes. O cache recebe o diretório por
-  `Dispatcher::with_images`. Rede real e payload real do TIDAL não verificados.
-  Spec em `docs/specs/2026-11-08-media-content.md` §13.3.
+  `Dispatcher::with_images`. Payload real de `pages/for_you` medido em
+  2026-11-08: placeholder `dummy-placeholder` de `graphic.images` é ignorado e
+  o ticket ganha dele; os 23 mixes medidos saem com ticket e a URL assinada
+  responde 200 `image/jpeg`. Spec em
+  `docs/specs/2026-11-08-media-content.md` §13.3.
 - Wire 1.17 no core: `queue.shuffle` com `pivot: null` sem âncora, tier
   `hi_res_192`, rótulo `AAC 320 kbps`/`AAC 96 kbps` para lossy,
   `CatalogItem.quality_tier`, capa de mix e rádio por URL pública não quadrada,

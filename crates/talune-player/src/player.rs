@@ -4,6 +4,7 @@ use crate::output::{Output, OutputError, OutputFactory, OutputMode};
 use crate::quality::{resolved_label, resolved_tier};
 use crate::resolver::Resolver;
 use crate::source::{Pull, Source, SourceError, SourceHandle};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -27,6 +28,7 @@ const OPEN_RETRY: Duration = Duration::from_millis(80);
 const RECOVERY_ATTEMPTS: u32 = 5;
 const RECOVERY_BACKOFF: Duration = Duration::from_millis(500);
 const WRITE_CHUNK_FRAMES: usize = 4096;
+const SHARED_LEAD_MS: u64 = 150;
 const PRELOAD_REMAINING_SECONDS: f64 = 30.0;
 const BUFFERING_DELAY: Duration = Duration::from_millis(250);
 const EVENT_CAPACITY: usize = 256;
@@ -132,6 +134,15 @@ enum Command {
         source: Option<QueueSource>,
         reply: Option<mpsc::Sender<()>>,
     },
+    Restore {
+        tracks: Vec<i64>,
+        index: usize,
+        source: Option<QueueSource>,
+        position_ms: u64,
+        duration_ms: u64,
+        repeat: Repeat,
+        reply: Option<mpsc::Sender<()>>,
+    },
     SetRepeat {
         repeat: Repeat,
         reply: Option<mpsc::Sender<()>>,
@@ -144,7 +155,10 @@ enum Command {
         quality: String,
         reply: Option<mpsc::Sender<StatusSnapshot>>,
     },
-    SetQualityPreference(String),
+    SetQualityPreference {
+        quality: String,
+        reply: Option<mpsc::Sender<StatusSnapshot>>,
+    },
     SetMute {
         muted: bool,
         reply: Option<mpsc::Sender<StatusSnapshot>>,
@@ -285,6 +299,28 @@ impl Player {
         let _ = rx.recv();
     }
 
+    pub fn restore(
+        &self,
+        tracks: Vec<i64>,
+        index: usize,
+        source: Option<QueueSource>,
+        position_ms: u64,
+        duration_ms: u64,
+        repeat: Repeat,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Restore {
+            tracks,
+            index,
+            source,
+            position_ms,
+            duration_ms,
+            repeat,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
+    }
+
     pub fn set_repeat(&self, repeat: Repeat) {
         let (tx, rx) = mpsc::channel();
         self.send(Command::SetRepeat {
@@ -316,8 +352,13 @@ impl Player {
         rx.recv().unwrap_or_else(|_| self.snapshot())
     }
 
-    pub fn set_quality_preference(&self, quality: impl Into<String>) {
-        self.send(Command::SetQualityPreference(quality.into()));
+    pub fn set_quality_preference(&self, quality: impl Into<String>) -> StatusSnapshot {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetQualityPreference {
+            quality: quality.into(),
+            reply: Some(tx),
+        });
+        rx.recv().unwrap_or_else(|_| self.snapshot())
     }
 
     pub fn set_mute(&self, muted: bool) -> StatusSnapshot {
@@ -424,6 +465,7 @@ fn empty_snapshot() -> StatusSnapshot {
         output: None,
         converted: None,
         fallback: None,
+        saved: None,
     }
 }
 
@@ -554,6 +596,7 @@ struct Engine {
     scratch: Vec<u8>,
     pending: Vec<u8>,
     back_ended: bool,
+    queue_dirty: Cell<bool>,
 }
 
 impl Engine {
@@ -622,6 +665,7 @@ impl Engine {
             scratch: Vec::new(),
             pending: Vec::new(),
             back_ended: false,
+            queue_dirty: Cell::new(true),
         }
     }
 
@@ -742,6 +786,21 @@ impl Engine {
                     let _ = reply.send(());
                 }
             }
+            Command::Restore {
+                tracks,
+                index,
+                source,
+                position_ms,
+                duration_ms,
+                repeat,
+                reply,
+            } => {
+                self.restore(tracks, index, source, position_ms, duration_ms, repeat);
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
             Command::SetRepeat { repeat, reply } => {
                 self.repeat = repeat;
                 self.reset_next();
@@ -766,9 +825,12 @@ impl Engine {
                     let _ = reply.send(self.current_snapshot());
                 }
             }
-            Command::SetQualityPreference(quality) => {
+            Command::SetQualityPreference { quality, reply } => {
                 self.quality_requested = quality;
                 self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(self.current_snapshot());
+                }
             }
             Command::SetMute { muted, reply } => {
                 self.muted = muted;
@@ -826,6 +888,7 @@ impl Engine {
             .unwrap_or_else(|| self.quality_requested.clone());
         self.reload = None;
         self.source = request.source;
+        self.mark_queue_dirty();
         self.device = request.device;
         self.autoplay = request.autoplay;
         self.radio_exhausted = false;
@@ -867,6 +930,7 @@ impl Engine {
         self.recovery = None;
         self.paused_frame = None;
         self.index = index;
+        self.mark_queue_dirty();
         self.error = None;
         self.next_failed = false;
         self.set_status(Status::Playing);
@@ -1006,6 +1070,7 @@ impl Engine {
         });
         self.write_frame = frame as usize;
         self.index = index;
+        self.mark_queue_dirty();
         if self.status == Status::Paused {
             self.paused_frame = Some(frame as usize);
             self.emit_started();
@@ -1022,6 +1087,7 @@ impl Engine {
         self.loading_current = false;
         self.segments.clear();
         self.index = backup.segment.index;
+        self.mark_queue_dirty();
         let sample_rate = backup.segment.format.sample_rate;
         let total_frames = backup.segment.total_frames;
         let frame = seconds_to_frames(backup.position_seconds, sample_rate);
@@ -1264,12 +1330,16 @@ impl Engine {
         if frame_bytes == 0 {
             return WriteOutcome::Failed("formato sem bytes por frame".to_string());
         }
+        let wanted = self.writable_frames(&back.format);
+        if wanted == 0 {
+            return WriteOutcome::Wrote(0);
+        }
         let capacity = WRITE_CHUNK_FRAMES * frame_bytes;
         if self.scratch.len() < capacity {
             self.scratch.resize(capacity, 0);
         }
         let pulled = match back.source.lock() {
-            Ok(mut source) => source.pull(&mut self.scratch, WRITE_CHUNK_FRAMES),
+            Ok(mut source) => source.pull(&mut self.scratch, wanted),
             Err(_) => return WriteOutcome::Failed("source indisponível".to_string()),
         };
         match pulled {
@@ -1293,6 +1363,19 @@ impl Engine {
             Pull::End => WriteOutcome::Ended,
             Pull::Failed(error) => WriteOutcome::Failed(error.to_string()),
         }
+    }
+
+    fn writable_frames(&self, format: &AudioFormat) -> usize {
+        let Some(output) = self.output.as_ref() else {
+            return WRITE_CHUNK_FRAMES;
+        };
+        if output.mode() != OutputMode::Shared {
+            return WRITE_CHUNK_FRAMES;
+        }
+        let limit = u64::from(format.sample_rate) * SHARED_LEAD_MS / 1000;
+        let lead = self.enqueued.saturating_sub(output.played_frames());
+        usize::try_from(limit.saturating_sub(lead))
+            .map_or(WRITE_CHUNK_FRAMES, |room| room.min(WRITE_CHUNK_FRAMES))
     }
 
     fn write_pending(&mut self, back: &Segment) -> WriteOutcome {
@@ -1374,6 +1457,7 @@ impl Engine {
             }
             if let Some(front) = self.segments.front() {
                 self.index = front.index;
+                self.mark_queue_dirty();
             }
             self.reset_buffering();
             self.emit_started();
@@ -1434,6 +1518,7 @@ impl Engine {
                     served_quality: loaded.served_quality,
                 });
                 self.index = loaded.index;
+                self.mark_queue_dirty();
                 self.write_frame = 0;
                 if self.open_for_front() {
                     self.emit_started();
@@ -1554,6 +1639,7 @@ impl Engine {
         front.offset = frame as usize;
         self.write_frame = front.offset;
         self.index = front.index;
+        self.mark_queue_dirty();
         self.segments.push_back(front);
         Ok(())
     }
@@ -1613,7 +1699,15 @@ impl Engine {
             return;
         }
         self.set_status(Status::Playing);
-        if self.loading_current || self.segments.is_empty() {
+        if self.loading_current {
+            return;
+        }
+        if self.segments.is_empty() {
+            if !self.queue.is_empty() {
+                let index = self.index.min(self.queue.len().saturating_sub(1));
+                let seconds = self.position().position_ms as f64 / 1000.0;
+                self.start_track(index, seconds);
+            }
             return;
         }
         if let Some(output) = self.output.as_mut() {
@@ -1728,6 +1822,14 @@ impl Engine {
 
     fn seek(&mut self, seconds: f64) {
         let Some(front) = self.segments.front() else {
+            if let Some(retained) = self.retained.as_mut() {
+                let limit = if retained.duration_ms > 0 {
+                    retained.duration_ms as f64
+                } else {
+                    f64::MAX
+                };
+                retained.position_ms = (seconds.max(0.0) * 1000.0).min(limit) as u64;
+            }
             return;
         };
         let sample_rate = front.format.sample_rate;
@@ -1766,8 +1868,37 @@ impl Engine {
         }
     }
 
+    fn restore(
+        &mut self,
+        tracks: Vec<i64>,
+        index: usize,
+        source: Option<QueueSource>,
+        position_ms: u64,
+        duration_ms: u64,
+        repeat: Repeat,
+    ) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.clear_playback();
+        self.queue = tracks;
+        self.index = index.min(self.queue.len().saturating_sub(1));
+        self.source = source;
+        self.repeat = repeat;
+        self.autoplay = false;
+        self.error = None;
+        self.retained = Some(Position {
+            position_ms,
+            duration_ms,
+        });
+        self.mark_queue_dirty();
+        self.set_status(Status::Paused);
+        self.emit_queue();
+    }
+
     fn set_queue(&mut self, tracks: Vec<i64>, index: usize, source: Option<QueueSource>) {
         self.source = source;
+        self.mark_queue_dirty();
         if tracks.is_empty() {
             self.queue.clear();
             self.index = 0;
@@ -2055,6 +2186,7 @@ impl Engine {
             self.pending.clear();
             self.back_ended = false;
             self.index = index;
+            self.mark_queue_dirty();
             self.error = None;
             self.spawn_track(
                 LoadKind::Current {
@@ -2197,10 +2329,12 @@ impl Engine {
             output: self.negotiated.clone().filter(|_| open),
             converted: self.converted.filter(|_| open),
             fallback: self.fallback.clone(),
+            saved: None,
         }));
     }
 
     fn emit_queue(&self) {
+        self.mark_queue_dirty();
         self.emit(PlayerEvent::QueueChanged(QueueChanged {
             length: self.queue.len(),
             index: self.index,
@@ -2225,6 +2359,7 @@ impl Engine {
     }
 
     fn emit(&self, event: PlayerEvent) {
+        self.publish();
         let _ = self.events.send(event);
     }
 
@@ -2259,15 +2394,21 @@ impl Engine {
         self.exclusive || self.volume_forced
     }
 
+    fn mark_queue_dirty(&self) {
+        self.queue_dirty.set(true);
+    }
+
     fn publish(&self) {
         let snapshot = self.current_snapshot();
         if let Ok(mut shared) = self.shared.snapshot.lock() {
             *shared = snapshot;
         }
-        if let Ok(mut queue) = self.shared.queue.lock() {
-            queue.tracks.clone_from(&self.queue);
-            queue.index = self.index;
-            queue.source = self.source.clone();
+        if self.queue_dirty.replace(false) {
+            if let Ok(mut queue) = self.shared.queue.lock() {
+                queue.tracks.clone_from(&self.queue);
+                queue.index = self.index;
+                queue.source = self.source.clone();
+            }
         }
     }
 
@@ -2325,6 +2466,7 @@ impl Engine {
             output: self.negotiated.clone().filter(|_| self.output.is_some()),
             converted: self.converted.filter(|_| self.output.is_some()),
             fallback: self.fallback.clone(),
+            saved: None,
         }
     }
 }

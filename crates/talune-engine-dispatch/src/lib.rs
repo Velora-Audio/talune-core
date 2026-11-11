@@ -1,29 +1,40 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use talune_api::{parse_quality, Catalog, ImageService, LoginManager, V1Client, VideoService};
-use talune_player::{OutputError, PlayRequest, Player, Repeat};
+use talune_api::{
+    parse_quality, Catalog, ImageService, LoginManager, SecretStore, V1Client, VideoService,
+};
+use talune_library::{Library, QueueState as PersistedQueue};
+use talune_player::{OutputError, PlayRequest, Player, PlayerEvent, Repeat};
 use talune_protocol::{
     capabilities, error_codes, methods,
     payloads::{
         DeviceSelectParams, ExclusiveSetParams, PlayParams, QualitySetParams, QueueSetParams,
         RepeatSetParams, SeekParams, VolumeSetParams,
     },
+    Event,
 };
 
 pub use talune_protocol::ProtocolError;
 
+const EVENT_CAPACITY: usize = 64;
+const QUEUE_SAVE_INTERVAL: Duration = Duration::from_secs(5);
+
 mod auth;
+mod cache;
 mod catalog;
 mod images;
 mod library;
 mod queue;
+mod scrobble;
 mod search;
 mod settings;
 mod videos;
 use catalog::CatalogApi;
 use queue::QueueState;
+pub use scrobble::ScrobbleService;
 
 pub struct Snapshot {
     pub status: Value,
@@ -41,11 +52,16 @@ pub struct Dispatcher {
     images: Option<ImageService>,
     videos: Option<VideoService>,
     settings_path: Option<PathBuf>,
+    scrobble: Option<Arc<ScrobbleService>>,
     country: String,
+    play: Mutex<library::PlayTracker>,
+    queue_save: Mutex<Option<Instant>>,
+    events: tokio::sync::broadcast::Sender<Event>,
 }
 
 impl Dispatcher {
     pub fn new(player: Arc<Player>) -> Self {
+        let (events, _) = tokio::sync::broadcast::channel(EVENT_CAPACITY);
         Self {
             player,
             queue: Mutex::new(QueueState::default()),
@@ -57,7 +73,11 @@ impl Dispatcher {
             images: None,
             videos: None,
             settings_path: None,
+            scrobble: None,
             country: "BR".to_string(),
+            play: Mutex::new(library::PlayTracker::default()),
+            queue_save: Mutex::new(None),
+            events,
         }
     }
 
@@ -69,11 +89,13 @@ impl Dispatcher {
 
     pub fn with_image_service(mut self, service: ImageService) -> Self {
         self.images = Some(service);
+        self.apply_cache_budget();
         self
     }
 
     pub fn with_video_service(mut self, service: VideoService) -> Self {
         self.videos = Some(service);
+        self.apply_cache_budget();
         self
     }
 
@@ -84,7 +106,21 @@ impl Dispatcher {
             }
         }
         self.settings_path = Some(path);
+        self.apply_cache_budget();
         self
+    }
+
+    fn apply_cache_budget(&self) {
+        let Some(path) = self.settings_path.as_deref() else {
+            return;
+        };
+        let budget = settings::cache_budget_bytes(path);
+        if let Some(images) = &self.images {
+            images.set_cache_budget(budget);
+        }
+        if let Some(videos) = &self.videos {
+            videos.set_cache_budget(budget);
+        }
     }
 
     pub fn with_catalog(mut self, catalog: Catalog) -> Self {
@@ -98,14 +134,24 @@ impl Dispatcher {
         self
     }
 
+    pub fn with_session_api(mut self, client: V1Client) -> Self {
+        self.api_client = Some(client);
+        self.api_user = None;
+        self
+    }
+
     pub fn with_library(mut self, path: PathBuf) -> Self {
-        if let Ok(lib) = talune_library::Library::open(&path) {
+        if let Ok(lib) = Library::open(&path) {
             if let Ok(quality) = lib.load_requested_quality() {
                 self.player.set_quality_preference(quality.to_string());
+            }
+            if let Ok(Some(state)) = lib.load_queue() {
+                self.restore_queue(&state);
             }
         }
         if self.settings_path.is_none() {
             self.settings_path = Some(path.clone());
+            self.apply_cache_budget();
         }
         self.library_path = Some(path);
         self
@@ -118,6 +164,34 @@ impl Dispatcher {
 
     pub fn with_country(mut self, country: impl Into<String>) -> Self {
         self.country = country.into();
+        self
+    }
+
+    pub fn with_scrobble(mut self, store: Arc<dyn SecretStore>) -> Self {
+        let Some(client) = talune_api::LastFmClient::from_env() else {
+            return self;
+        };
+        let Some(path) = self
+            .library_path
+            .clone()
+            .or_else(|| self.settings_path.clone())
+        else {
+            return self;
+        };
+        let service = ScrobbleService::new(
+            client,
+            self.api_client.clone(),
+            store,
+            path,
+            self.player.clone(),
+            Arc::new(talune_api::SystemBrowser),
+        );
+        self.scrobble = Some(Arc::new(service));
+        self
+    }
+
+    pub fn with_scrobble_service(mut self, service: Arc<ScrobbleService>) -> Self {
+        self.scrobble = Some(service);
         self
     }
 
@@ -135,6 +209,9 @@ impl Dispatcher {
         if self.library_path.is_some() {
             names.push(capabilities::LIBRARY.to_owned());
         }
+        if self.library_path.is_some() && self.api_client.is_some() {
+            names.push(capabilities::LIBRARY_WRITE.to_owned());
+        }
         if self.login.is_some() {
             names.push(capabilities::AUTH.to_owned());
             names.push(capabilities::AUTH_DEVICE.to_owned());
@@ -149,7 +226,123 @@ impl Dispatcher {
         if self.settings_path.is_some() {
             names.push(capabilities::SETTINGS.to_owned());
         }
+        if self.covers_cache_complete() {
+            names.push(capabilities::CACHE_COVERS.to_owned());
+        }
+        if self.scrobble.is_some() {
+            names.push(capabilities::SCROBBLE.to_owned());
+        }
         names
+    }
+
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    pub fn observe_player_event(&self, event: &PlayerEvent) {
+        let view = self.player.queue();
+        let changed = self
+            .play
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .observe(event, view.source.as_ref(), self.library_path.as_deref());
+        if changed.recents {
+            let _ = self.events.send(library::recents_event());
+        }
+        if changed.history {
+            let _ = self.events.send(library::history_event());
+        }
+        let force = match event {
+            PlayerEvent::TrackStarted(_)
+            | PlayerEvent::TrackEnded(_)
+            | PlayerEvent::QueueChanged(_) => true,
+            PlayerEvent::State(state) => state.status != talune_protocol::playback_states::PLAYING,
+            PlayerEvent::Position(_) => false,
+            _ => return,
+        };
+        self.persist_queue(force);
+    }
+
+    fn restore_queue(&self, state: &PersistedQueue) {
+        if state.tracks.is_empty() {
+            return;
+        }
+        let original = if state.shuffle && !state.original.is_empty() {
+            Some(state.original.as_slice())
+        } else {
+            None
+        };
+        self.queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .restore(&state.tracks, original, state.seed);
+        let repeat = Repeat::parse(&state.repeat).unwrap_or(Repeat::Off);
+        self.player.restore(
+            state.tracks.clone(),
+            state.index,
+            state.source.clone(),
+            state.position_ms,
+            state.duration_ms,
+            repeat,
+        );
+    }
+
+    fn persisted_queue(&self) -> Option<PersistedQueue> {
+        let view = self.player.queue();
+        if view.tracks.is_empty() {
+            return None;
+        }
+        let status = self.player.snapshot();
+        let state = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+        let seed = state.seed();
+        Some(PersistedQueue {
+            tracks: view.tracks,
+            index: view.index,
+            position_ms: status.position_ms,
+            duration_ms: status.duration_ms,
+            seed,
+            shuffle: seed.is_some(),
+            repeat: status.repeat,
+            quality: status.quality_requested.unwrap_or_default(),
+            source: view.source,
+            original: if seed.is_some() {
+                state.original().to_vec()
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        })
+    }
+
+    fn persist_queue(&self, force: bool) {
+        let Some(path) = self.library_path.as_deref() else {
+            return;
+        };
+        {
+            let mut saved_at = self
+                .queue_save
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if !force
+                && saved_at
+                    .as_ref()
+                    .is_some_and(|saved| saved.elapsed() < QUEUE_SAVE_INTERVAL)
+            {
+                return;
+            }
+            *saved_at = Some(Instant::now());
+        }
+        let Ok(library) = Library::open(path) else {
+            return;
+        };
+        match self.persisted_queue() {
+            Some(state) => {
+                let _ = library.save_queue(&state);
+            }
+            None => {
+                let _ = library.clear_queue();
+            }
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -160,32 +353,41 @@ impl Dispatcher {
     }
 
     pub async fn dispatch(&self, method: &str, params: &Value) -> Result<Value, ProtocolError> {
+        if let Some(service) = self.scrobble.as_ref() {
+            service.ensure_started();
+        }
         match method {
             methods::STATUS => Ok(self.status_value()),
             methods::QUEUE_GET => Ok(self.queue_value()),
             methods::PAUSE => {
                 self.player.pause();
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::RESUME => {
                 self.player.resume();
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::STOP => {
                 self.player.stop();
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::SEEK => {
                 let seconds = seek_seconds(params)?;
                 self.player.seek(seconds);
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::NEXT => {
                 self.player.next();
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::PREVIOUS => {
                 self.player.previous();
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::VOLUME_SET => {
@@ -207,6 +409,7 @@ impl Dispatcher {
                     serde_json::from_value(params.clone()).map_err(|_| invalid("mode ausente"))?;
                 let repeat = Repeat::parse(&parsed.mode).ok_or_else(|| invalid("mode inválido"))?;
                 self.player.set_repeat(repeat);
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::EXCLUSIVE_SET => {
@@ -258,6 +461,7 @@ impl Dispatcher {
                     max_seconds: parsed.max_seconds,
                     source: parsed.source,
                 });
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::QUEUE_SET => {
@@ -268,6 +472,7 @@ impl Dispatcher {
                     .reset(&parsed.tracks);
                 self.player
                     .set_queue(parsed.tracks, parsed.index, parsed.source);
+                self.persist_queue(true);
                 Ok(json!({}))
             }
             methods::QUEUE_SHUFFLE => {
@@ -285,6 +490,7 @@ impl Dispatcher {
                 result.source = view.source.clone();
                 self.player
                     .set_queue(result.tracks.clone(), result.index, view.source.clone());
+                self.persist_queue(true);
                 serde_json::to_value(&result)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "shuffle inválido"))
             }
@@ -298,6 +504,7 @@ impl Dispatcher {
                 result.source = view.source.clone();
                 self.player
                     .set_queue(result.tracks.clone(), result.index, view.source.clone());
+                self.persist_queue(true);
                 serde_json::to_value(&result)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "unshuffle inválido"))
             }
@@ -327,11 +534,27 @@ impl Dispatcher {
             | methods::CATALOG_ARTIST
             | methods::CATALOG_ALBUM
             | methods::CATALOG_PLAYLIST
-            | methods::CATALOG_MORE => {
+            | methods::CATALOG_MORE
+            | methods::CATALOG_EXPLORE
+            | methods::CATALOG_VIDEO
+            | methods::COLLECTION_MIXES => {
                 let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
-                let page = catalog::dispatch(api, method, params).await?;
+                let mut page = catalog::dispatch(api, method, params).await?;
+                self.apply_saved(&mut page);
                 serde_json::to_value(page)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "catalog inválido"))
+            }
+            methods::CATALOG_ALBUM_CREDITS => {
+                let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
+                let credits = catalog::album_credits(api, params).await?;
+                serde_json::to_value(credits)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "créditos inválidos"))
+            }
+            methods::COLLECTION_FEED => {
+                let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
+                let feed = catalog::feed(api, params).await?;
+                serde_json::to_value(feed)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "feed inválido"))
             }
             methods::IMAGE_GET => {
                 let service = self.images.as_ref().ok_or_else(|| unsupported(method))?;
@@ -339,15 +562,21 @@ impl Dispatcher {
             }
             methods::VIDEO_GET => {
                 let service = self.videos.as_ref().ok_or_else(|| unsupported(method))?;
-                let quality = settings::cover_quality(self.settings_path.as_deref());
-                videos::dispatch(service, &quality, params).await
+                videos::dispatch(service, params).await
+            }
+            methods::CACHE_STATS | methods::CACHE_PRUNE | methods::CACHE_CLEAR => {
+                self.cache_dispatch(method, params)
             }
             methods::SETTINGS_GET | methods::SETTINGS_SET => {
                 let path = self
                     .settings_path
                     .as_deref()
                     .ok_or_else(|| unsupported(method))?;
-                settings::dispatch(path, method, params)
+                let result = settings::dispatch(path, method, params)?;
+                if method == methods::SETTINGS_SET {
+                    self.apply_cache_budget();
+                }
+                Ok(result)
             }
             methods::SEARCH => {
                 let client = self
@@ -427,11 +656,60 @@ impl Dispatcher {
                     .api_client
                     .as_ref()
                     .ok_or_else(|| unsupported(method))?;
-                let user = self
-                    .api_user
+                let user = self.session_user(client)?;
+                library::sync_with(path, client, &user).await
+            }
+            methods::LIBRARY_SAVE | methods::LIBRARY_REMOVE => {
+                let path = self.library_path.as_deref().ok_or_else(|| {
+                    unsupported_reason(method, "biblioteca local não configurada")
+                })?;
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unauthorized("sessão necessária"))?;
+                let user = self.session_user(client)?;
+                let result = library::save(path, client, &user, method, params).await?;
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "biblioteca inválida"))
+            }
+            methods::LIBRARY_RECENTS => {
+                let path = self
+                    .library_path
                     .as_deref()
                     .ok_or_else(|| unsupported(method))?;
-                library::sync_with(path, client, user).await
+                let result = library::recents(path, params)?;
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "recentes inválidos"))
+            }
+            methods::LIBRARY_RECENTS_REMOVE => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                let result = library::recents_remove(path, params)?;
+                if result.removed {
+                    let _ = self.events.send(library::recents_event());
+                }
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "recentes inválidos"))
+            }
+            methods::LIBRARY_HISTORY => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                let result = library::history(path, params)?;
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "histórico inválido"))
+            }
+            methods::LIBRARY_RECENT_ALBUMS => {
+                let path = self
+                    .library_path
+                    .as_deref()
+                    .ok_or_else(|| unsupported(method))?;
+                let result = library::recent_albums(path, params)?;
+                serde_json::to_value(result)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "adições inválidas"))
             }
             methods::AUTH_STATUS
             | methods::AUTH_LOGIN
@@ -440,6 +718,25 @@ impl Dispatcher {
                 let api = self.login.as_ref().ok_or_else(|| unsupported(method))?;
                 auth::dispatch(api, method, params, &self.country).await
             }
+            methods::SCROBBLE_STATUS
+            | methods::SCROBBLE_LOGIN
+            | methods::SCROBBLE_COMPLETE
+            | methods::SCROBBLE_LOGOUT => {
+                let service = self.scrobble.as_ref().ok_or_else(|| {
+                    unsupported_reason(
+                        method,
+                        "Last.fm não configurado no core: defina TALUNE_LASTFM_API_KEY e TALUNE_LASTFM_API_SECRET",
+                    )
+                })?;
+                scrobble::dispatch(service, method, params).await
+            }
+            methods::COLLECTION_SAVE_LATER
+            | methods::COLLECTION_SAVE_LATER_ADD
+            | methods::COLLECTION_SAVE_LATER_REMOVE
+            | methods::COLLECTION_PURCHASES => Err(unsupported_reason(
+                method,
+                "sem fonte na API do core para save-for-later e compras",
+            )),
             other => Err(ProtocolError::new(
                 error_codes::UNSUPPORTED_METHOD,
                 format!("método não suportado: {other}"),
@@ -447,8 +744,73 @@ impl Dispatcher {
         }
     }
 
+    fn session_user(&self, client: &V1Client) -> Result<String, ProtocolError> {
+        self.api_user
+            .as_deref()
+            .map(str::trim)
+            .filter(|user| !user.is_empty())
+            .map(str::to_owned)
+            .or_else(|| client.session_user_id())
+            .ok_or_else(|| unauthorized("sessão necessária"))
+    }
+
     fn status_value(&self) -> Value {
-        serde_json::to_value(self.player.snapshot()).unwrap_or(Value::Null)
+        let mut snapshot = self.player.snapshot();
+        if let Some(track_id) = snapshot.track_id {
+            snapshot.saved = self.track_saved(track_id);
+        }
+        serde_json::to_value(snapshot).unwrap_or(Value::Null)
+    }
+
+    pub fn track_saved(&self, track_id: i64) -> Option<bool> {
+        let path = self.library_path.as_deref()?;
+        library::track_saved(path, track_id)
+    }
+
+    pub fn wire_event(&self, event: &PlayerEvent) -> Result<Event, ProtocolError> {
+        match event {
+            PlayerEvent::TrackStarted(started) => {
+                let mut enriched = started.clone();
+                enriched.saved = self.track_saved(started.track_id);
+                Event::with_payload(talune_protocol::events::TRACK_STARTED, &enriched)
+            }
+            _ => event.to_event(),
+        }
+    }
+
+    fn apply_saved(&self, page: &mut talune_protocol::payloads::CatalogPage) {
+        if self.api_client.is_none() {
+            return;
+        }
+        let Some(path) = self.library_path.as_deref() else {
+            return;
+        };
+        let Some(state) = library::saved_state(path) else {
+            return;
+        };
+        library::apply_saved(page, &state);
+    }
+
+    fn cache_dispatch(&self, method: &str, params: &Value) -> Result<Value, ProtocolError> {
+        if cache::scope(params)? != talune_protocol::cache_scopes::COVERS {
+            return Err(unsupported(method));
+        }
+        let images = self.images.as_ref().ok_or_else(|| unsupported(method))?;
+        let videos = self.videos.as_ref().ok_or_else(|| unsupported(method))?;
+        let path = self
+            .settings_path
+            .as_deref()
+            .ok_or_else(|| unsupported(method))?;
+        cache::dispatch(
+            method,
+            images.cache(),
+            videos.cache(),
+            settings::cache_budget_bytes(path),
+        )
+    }
+
+    fn covers_cache_complete(&self) -> bool {
+        self.images.is_some() && self.videos.is_some() && self.settings_path.is_some()
     }
 
     fn queue_value(&self) -> Value {
@@ -468,6 +830,17 @@ fn unsupported(method: &str) -> ProtocolError {
         error_codes::UNSUPPORTED_METHOD,
         format!("método não suportado: {method}"),
     )
+}
+
+fn unsupported_reason(method: &str, reason: &str) -> ProtocolError {
+    ProtocolError::new(
+        error_codes::UNSUPPORTED_METHOD,
+        format!("método não suportado: {method} ({reason})"),
+    )
+}
+
+fn unauthorized(message: &str) -> ProtocolError {
+    ProtocolError::new(error_codes::UNAUTHORIZED, message)
 }
 
 fn internal_retryable(error: impl std::fmt::Display) -> ProtocolError {

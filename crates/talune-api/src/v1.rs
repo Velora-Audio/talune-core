@@ -1,4 +1,4 @@
-use crate::auth::TokenSource;
+use crate::auth::{token_user_id, TokenSource};
 use crate::manifest::PlaybackInfo;
 use crate::search::{SearchResults, Suggestion};
 use crate::v2::ManifestDocument;
@@ -78,6 +78,83 @@ pub struct MixSummary {
     pub subtitle: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FavoriteError {
+    Unauthorized,
+    NotFound,
+    RateLimited(Option<u64>),
+    Rejected,
+    Invalid(&'static str),
+    Internal(&'static str),
+}
+
+impl FavoriteError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Unauthorized => "unauthorized",
+            Self::NotFound => "not_found",
+            Self::RateLimited(_) => "rate_limited",
+            Self::Rejected | Self::Invalid(_) => "invalid_request",
+            Self::Internal(_) => "internal",
+        }
+    }
+
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Unauthorized | Self::RateLimited(_) | Self::Internal(_)
+        )
+    }
+
+    pub fn retry_after_seconds(&self) -> Option<u64> {
+        match self {
+            Self::RateLimited(value) => *value,
+            _ => None,
+        }
+    }
+
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::Unauthorized => "sessão necessária",
+            Self::NotFound => "conteúdo não encontrado",
+            Self::RateLimited(_) => "limite do serviço",
+            Self::Rejected | Self::Invalid(_) => "pedido recusado",
+            Self::Internal(text) => text,
+        }
+    }
+
+    fn from_status(status: u16, retry_after: Option<u64>) -> Self {
+        match status {
+            400 => Self::Rejected,
+            401 | 403 => Self::Unauthorized,
+            404 => Self::NotFound,
+            429 => Self::RateLimited(retry_after.map(|value| value.min(MAX_RETRY_AFTER_SECS))),
+            422 => Self::Invalid("pedido recusado"),
+            _ => Self::Internal("serviço indisponível"),
+        }
+    }
+}
+
+fn is_user_segment(user: &str) -> bool {
+    !user.is_empty()
+        && user
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn ensure_user_segment(user: &str) -> Result<()> {
+    if is_user_segment(user) {
+        Ok(())
+    } else {
+        Err(anyhow!("sessão necessária"))
+    }
+}
+
+fn is_mix_favorite_id(id: &str) -> bool {
+    let value = id.trim();
+    value.len() == 30 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 #[derive(Clone)]
 pub struct V1Client {
     http: reqwest::Client,
@@ -85,6 +162,7 @@ pub struct V1Client {
     source: Option<Arc<dyn TokenSource>>,
     country: String,
     base: String,
+    base_v2: String,
     openapi_base: String,
 }
 
@@ -160,12 +238,18 @@ impl V1Client {
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let base: String = base.into();
+        let base_v2 = match base.strip_suffix("/v1") {
+            Some(prefix) => format!("{prefix}/v2"),
+            None => format!("{base}/v2"),
+        };
         Self {
             http,
             token: Arc::new(RwLock::new(token)),
             source: None,
             country: country.into(),
-            base: base.into(),
+            base,
+            base_v2,
             openapi_base: OPENAPI_BASE.to_owned(),
         }
     }
@@ -185,6 +269,16 @@ impl V1Client {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    pub fn session_user_id(&self) -> Option<String> {
+        let live = self
+            .source
+            .as_ref()
+            .map(|source| source.access_token())
+            .filter(|token| !token.is_empty());
+        let token = live.unwrap_or_else(|| self.current_token());
+        token_user_id(&token).filter(|user| is_user_segment(user))
     }
 
     fn store_token(&self, token: String) {
@@ -249,6 +343,7 @@ impl V1Client {
     }
 
     pub async fn favorite_tracks(&self, user: &str, limit: u32, offset: u32) -> Result<Value> {
+        ensure_user_segment(user)?;
         self.get_json(
             &format!("users/{user}/favorites/tracks"),
             &[
@@ -261,6 +356,7 @@ impl V1Client {
     }
 
     pub async fn favorite_albums(&self, user: &str, limit: u32, offset: u32) -> Result<Value> {
+        ensure_user_segment(user)?;
         self.get_json(
             &format!("users/{user}/favorites/albums"),
             &[
@@ -273,6 +369,7 @@ impl V1Client {
     }
 
     pub async fn favorite_artists(&self, user: &str, limit: u32, offset: u32) -> Result<Value> {
+        ensure_user_segment(user)?;
         self.get_json(
             &format!("users/{user}/favorites/artists"),
             &[
@@ -285,6 +382,7 @@ impl V1Client {
     }
 
     pub async fn favorite_playlists(&self, user: &str, limit: u32, offset: u32) -> Result<Value> {
+        ensure_user_segment(user)?;
         self.get_json(
             &format!("users/{user}/favorites/playlists"),
             &[
@@ -589,6 +687,189 @@ impl V1Client {
             }
             return serde_json::from_str(&text).context("parse JSON");
         }
+    }
+}
+
+impl V1Client {
+    pub async fn add_favorite(
+        &self,
+        user: &str,
+        item_type: &str,
+        id: &str,
+    ) -> std::result::Result<(), FavoriteError> {
+        if item_type == talune_protocol::item_types::PLAYLIST {
+            return self.add_favorite_playlist(id).await;
+        }
+        if !is_user_segment(user) {
+            return Err(FavoriteError::Unauthorized);
+        }
+        let (segment, key) = favorite_form(item_type)?;
+        let url = format!("{}/users/{user}/favorites/{segment}", self.base);
+        let query = [("countryCode", self.country.clone())];
+        let plural = format!("{key}s");
+        match self
+            .send_favorite(
+                reqwest::Method::POST,
+                &url,
+                &query,
+                Some(vec![(plural.clone(), id.to_string())]),
+            )
+            .await
+        {
+            Err(FavoriteError::Rejected) => {
+                self.send_favorite(
+                    reqwest::Method::POST,
+                    &url,
+                    &query,
+                    Some(vec![(key.to_string(), id.to_string())]),
+                )
+                .await
+            }
+            other => other,
+        }
+    }
+
+    pub async fn remove_favorite(
+        &self,
+        user: &str,
+        item_type: &str,
+        id: &str,
+    ) -> std::result::Result<(), FavoriteError> {
+        if item_type == talune_protocol::item_types::PLAYLIST {
+            return self.remove_favorite_playlist(id).await;
+        }
+        if !is_user_segment(user) {
+            return Err(FavoriteError::Unauthorized);
+        }
+        let (segment, _) = favorite_form(item_type)?;
+        let url = format!("{}/users/{user}/favorites/{segment}/{id}", self.base);
+        self.send_favorite(
+            reqwest::Method::DELETE,
+            &url,
+            &[("countryCode", self.country.clone())],
+            None,
+        )
+        .await
+    }
+
+    async fn add_favorite_playlist(&self, id: &str) -> std::result::Result<(), FavoriteError> {
+        if is_mix_favorite_id(id) {
+            let url = format!("{}/favorites/mixes/add", self.base_v2);
+            return self
+                .send_favorite(
+                    reqwest::Method::PUT,
+                    &url,
+                    &[
+                        ("mixIds", id.to_string()),
+                        ("onArtifactNotFound", "FAIL".to_string()),
+                    ],
+                    None,
+                )
+                .await;
+        }
+        let url = format!(
+            "{}/my-collection/playlists/folders/add-favorites",
+            self.base_v2
+        );
+        self.send_favorite(
+            reqwest::Method::PUT,
+            &url,
+            &[("folderId", "root".to_string()), ("uuids", id.to_string())],
+            None,
+        )
+        .await
+    }
+
+    async fn remove_favorite_playlist(&self, id: &str) -> std::result::Result<(), FavoriteError> {
+        if is_mix_favorite_id(id) {
+            let url = format!("{}/favorites/mixes/remove", self.base_v2);
+            return self
+                .send_favorite(
+                    reqwest::Method::PUT,
+                    &url,
+                    &[("mixIds", id.to_string())],
+                    None,
+                )
+                .await;
+        }
+        let url = format!("{}/my-collection/playlists/folders/remove", self.base_v2);
+        self.send_favorite(
+            reqwest::Method::PUT,
+            &url,
+            &[("trns", format!("trn:playlist:{id}"))],
+            None,
+        )
+        .await
+    }
+
+    async fn send_favorite(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        query: &[(&str, String)],
+        form: Option<Vec<(String, String)>>,
+    ) -> std::result::Result<(), FavoriteError> {
+        self.send_favorite_request(method, url, query, form)
+            .await
+            .map(|_| ())
+    }
+
+    async fn send_favorite_request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        query: &[(&str, String)],
+        form: Option<Vec<(String, String)>>,
+    ) -> std::result::Result<Value, FavoriteError> {
+        let mut refreshed = false;
+        let mut attempt = 0usize;
+        loop {
+            let mut request = self
+                .http
+                .request(method.clone(), url)
+                .query(query)
+                .header(AUTHORIZATION, format!("Bearer {}", self.current_token()))
+                .header(ACCEPT, "application/json")
+                .header(USER_AGENT, "Talune/0.1 (Windows)");
+            if let Some(form) = form.as_ref() {
+                request = request.form(form);
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|_| FavoriteError::Internal("falha de rede"))?;
+            let status = response.status().as_u16();
+            let retry_after = retry_after_seconds(response.headers());
+            let text = response.text().await.unwrap_or_default();
+            if status == 429 && attempt + 1 < MAX_PLAYBACK_ATTEMPTS {
+                attempt += 1;
+                tokio::time::sleep(retry_delay(retry_after)).await;
+                continue;
+            }
+            if status == 401 && !refreshed && self.refresh_token().await {
+                refreshed = true;
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                return Err(FavoriteError::from_status(status, retry_after));
+            }
+            if text.trim().is_empty() {
+                return Ok(Value::Null);
+            }
+            return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
+        }
+    }
+}
+
+fn favorite_form(
+    item_type: &str,
+) -> std::result::Result<(&'static str, &'static str), FavoriteError> {
+    match item_type {
+        talune_protocol::item_types::TRACK => Ok(("tracks", "trackId")),
+        talune_protocol::item_types::ALBUM => Ok(("albums", "albumId")),
+        talune_protocol::item_types::ARTIST => Ok(("artists", "artistId")),
+        talune_protocol::item_types::VIDEO => Ok(("videos", "videoId")),
+        _ => Err(FavoriteError::Invalid("tipo de favorito inválido")),
     }
 }
 
@@ -1013,6 +1294,102 @@ mod tests {
         let text = error.to_string();
         assert!(!text.contains("recusado"), "{text}");
         assert_eq!(requests.lock().expect("requests").len(), 1);
+    }
+
+    const TOKEN_UID_777: &str = "cabecalho.eyJ1aWQiOjc3N30.assinatura";
+    const TOKEN_UID_NUMERIC_901: &str = "cabecalho.eyJ1aWQiOjkwMX0.assinatura";
+
+    struct LiveTokenSource(&'static str);
+
+    impl TokenSource for LiveTokenSource {
+        fn access_token(&self) -> String {
+            self.0.to_string()
+        }
+
+        fn refresh(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send + '_>> {
+            let token = self.0.to_string();
+            Box::pin(async move { Ok(token) })
+        }
+    }
+
+    #[test]
+    fn session_user_id_reads_the_uid_of_the_client_token() {
+        let client = V1Client::new(TOKEN_UID_777.to_string(), "BR");
+        assert_eq!(client.session_user_id().as_deref(), Some("777"));
+        let numeric = V1Client::new(TOKEN_UID_NUMERIC_901.to_string(), "BR");
+        assert_eq!(numeric.session_user_id().as_deref(), Some("901"));
+    }
+
+    #[test]
+    fn session_user_id_prefers_the_live_token_source_after_login() {
+        let client = V1Client::new(String::new(), "BR")
+            .with_token_source(Arc::new(LiveTokenSource(TOKEN_UID_777)));
+        assert_eq!(client.session_user_id().as_deref(), Some("777"));
+    }
+
+    #[test]
+    fn session_user_id_is_absent_without_a_session_or_with_an_opaque_token() {
+        assert_eq!(V1Client::new(String::new(), "BR").session_user_id(), None);
+        assert_eq!(
+            V1Client::new("token-opaco".to_string(), "BR").session_user_id(),
+            None
+        );
+        let logged_out =
+            V1Client::new(String::new(), "BR").with_token_source(Arc::new(LiveTokenSource("")));
+        assert_eq!(logged_out.session_user_id(), None);
+    }
+
+    #[tokio::test]
+    async fn favorites_refuse_a_blank_or_unsafe_user_without_any_request() {
+        let (base, requests) = recording_server(&[&ok_json("{}")]);
+        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base url");
+        for user in ["", "  ", "../admin", "a/b", "a?b"] {
+            assert!(
+                client.favorite_tracks(user, 100, 0).await.is_err(),
+                "{user:?}"
+            );
+            assert!(
+                client.favorite_albums(user, 100, 0).await.is_err(),
+                "{user:?}"
+            );
+            assert!(
+                client.favorite_artists(user, 100, 0).await.is_err(),
+                "{user:?}"
+            );
+            assert!(
+                client.favorite_playlists(user, 100, 0).await.is_err(),
+                "{user:?}"
+            );
+            assert_eq!(
+                client.add_favorite(user, "track", "1").await,
+                Err(FavoriteError::Unauthorized),
+                "{user:?}"
+            );
+            assert_eq!(
+                client.remove_favorite(user, "track", "1").await,
+                Err(FavoriteError::Unauthorized),
+                "{user:?}"
+            );
+        }
+        assert!(requests.lock().expect("requests").is_empty());
+    }
+
+    #[tokio::test]
+    async fn favorite_tracks_builds_the_path_with_the_user_id() {
+        let (base, requests) = recording_server(&[&ok_json("{}")]);
+        let client = V1Client::with_base_url("token".to_string(), "BR", base).expect("base url");
+        client
+            .favorite_tracks("777", 100, 0)
+            .await
+            .expect("favorites");
+        let requests = requests.lock().expect("requests");
+        assert!(
+            requests[0].starts_with("GET /v1/users/777/favorites/tracks?")
+                || requests[0].starts_with("GET /users/777/favorites/tracks?"),
+            "{}",
+            requests[0]
+        );
+        assert!(!requests[0].contains("users//"), "{}", requests[0]);
     }
 
     #[tokio::test]

@@ -1,11 +1,13 @@
 pub mod auth;
 pub mod catalog;
 pub mod config;
+pub mod cover_cache;
 pub mod credential;
 #[cfg(feature = "legacy-desktop-session")]
 pub mod desktop_session;
 pub mod image_ticket;
 pub mod images;
+pub mod lastfm;
 pub mod manifest;
 pub mod quality;
 pub mod search;
@@ -25,11 +27,15 @@ pub use catalog::{Catalog, CatalogError, CatalogSource};
 pub use config::Config;
 pub use credential::{Candidates, Credential, Flow};
 pub use images::{ImageError, ImageService};
+pub use lastfm::{
+    BrowserOpener, LastFmClient, LastFmError, LastFmSession, LastFmTransport, ScrobbleTrack,
+    SystemBrowser,
+};
 pub use manifest::{BtsManifest, PlaybackInfo};
 pub use quality::{from_playback_info, parse_quality, Ceiling};
 pub use search::{EntityKind, SearchEntry, SearchResults, Suggestion};
 pub use secret::SecretStore;
 pub use store::StoredTokens;
-pub use v1::{MixSummary, PlaybackError, V1Client};
+pub use v1::{FavoriteError, MixSummary, PlaybackError, V1Client};
 pub use v2::V2Client;
-pub use videos::{size_for_quality, VideoError, VideoService};
+pub use videos::{VideoError, VideoService};

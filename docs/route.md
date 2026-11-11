@@ -1,6 +1,6 @@
 # Rota do Talune Core
 
-Atualizado em 2026-11-05. Este repositório inicia um histórico novo.
+Atualizado em 2026-11-09. Este repositório inicia um histórico novo.
 
 Leia este arquivo antes de qualquer tarefa. Se código e documento divergirem,
 o código vence: corrija o documento antes de continuar.
@@ -17,8 +17,7 @@ o código vence: corrija o documento antes de continuar.
   pipe); o composition root fino fica no `talune-client` (ADR 0004 da raiz).
 - Player compartilhado em `talune-player`, sobre traits de saída sem device.
 - Áudio nativo em `talune-audio`: sidecar WASAPI, servidor do pipe, DPAPI,
-  armazenamento de segredo e CoreAudio. `talune-windows`, `talune-apple` e
-  `talune-android` estão arquivados e servem de referência.
+  armazenamento de segredo e CoreAudio.
 - Core consome `talune-protocol` por path, com a versão exigida declarada no
   workspace.
 
@@ -41,13 +40,13 @@ o código vence: corrija o documento antes de continuar.
 | Cache write-through `.part` | `talune-playback/src/cache.rs` | feito |
 | FLAC + AAC-LC (Symphonia 0.6.1) | `talune-playback/src/lib.rs` | feito |
 | WASAPI shared/exclusive + bit-perfect | `talune-audio/windows/sidecar/src/win.rs` | feito |
-| Controller (pause/resume/seek/next) | `talune-windows/engine/src/player.rs` (arquivado) | feito; migra para o root do `talune-client` sobre `talune-player` |
+| Controller (pause/resume/seek/next) | engine nativo aposentado | feito; migra para o root do `talune-client` sobre `talune-player` |
 | Player compartilhado (fila, preload, gapless, recuperação, origem, tier de qualidade, volume forçado) | `crates/talune-player` | feito; sem saída de plataforma |
 | SQLite: favoritos/downloads/labels/histórico/fila + listagem paginada (`library.query`) | `talune-library` | feito; spec em [specs/library.md](specs/library.md) |
 | Busca multi-entidade + topResult/autocomplete | `search.rs` | feito |
 | Shuffle com seed/pivot e escopos | `queue.rs` + CLI | feito |
 | `resume` | CLI + library | feito |
-| Histórico de reprodução | `talune-windows/engine` (arquivado) | feito |
+| Histórico de reprodução | engine nativo aposentado | feito |
 | Letras (texto e sincronizada) | `v1.rs` + CLI | feito |
 | Cache de faixa LRU | `cache.rs` | feito |
 | Preload da próxima faixa (últimos 30 s) | `crates/talune-player` | feito |
@@ -59,13 +58,42 @@ o código vence: corrija o documento antes de continuar.
 | Transporte do engine (cliente) | `crates/talune-engine-pipe` | feito; framing, cliente do named pipe, handshake, sessão, snapshot, `seq`, `Resync`, `Subscribe`, encerramento anunciado, supervisão e fake server ([spec](specs/2026-11-04-engine-pipe-session-protocol.md)); lado servidor no `talune-audio` |
 | Catálogo v1.6 no core (`home`, `artist`, `album`, `playlist`, `more`) | `talune-api/src/catalog.rs` + CLI `catalog-home` | feito no core; home de usuário usa `pages/for_you` antes de `pages/home`, com fallback `pages/my_collection_my_mixes`; adaptadores e cliente pendentes ([spec](specs/2026-10-31-catalog-guest.md), [home personalizada](specs/2026-11-01-home-personalized.md)) |
 | Feed por aba na home (wire 1.15) | `talune-api/src/catalog.rs` | feito; `feed` `for_you`/`editorial`/`uploads`, desconhecido `invalid_request`, dedupe por seção, teto de 24 e `compact` ([spec](specs/2026-11-07-home-feed.md)) |
-| Bytes de capa (`image.get`) e ticket de mix | `talune-api/src/image_ticket.rs`, `images.rs`, `talune-engine-dispatch` | feito no core, com fetcher injetado nos testes; wire 1.18; o cliente consome por esquema de URI local ([spec](specs/2026-11-08-media-content.md) §13.3) |
-| Capa animada (`video.get`, `video_cover_id`) e preferências de capa (`settings.get`/`settings.set`) | `talune-api/src/videos.rs`, `talune-library`, `talune-engine-dispatch` | feito no core, com fetcher injetado; wire 1.18; o composition root chama `with_images(dir)` e `with_settings(path)` ([spec](specs/2026-11-08-media-content.md) §5) |
-| Contrato de mensagens | `talune-protocol` | wire 1.18 (crate 0.16.0); core consome 0.16.0 |
+| Review e créditos de álbum (wire 1.19) | `talune-api/src/catalog.rs`, `talune-engine-dispatch/src/catalog.rs` | feito; `catalog.albumCredits` com review TiVo (404 = ausente, texto limpo), créditos do lançamento e por faixa (100 por página, teto de 1000), papel verbatim ([spec](specs/2026-11-09-album-review-credits.md) §8) |
+| Enriquecimento de artista (wire 1.19) | `talune-api/src/catalog.rs` | feito; `catalog.artist` com `latest_release` (álbum do último ano em UTC), `videos` e `similar_artists` (openapi, até 50); falha de fonte omite a seção ([spec](specs/2026-11-09-artist-enrichment.md) §8) |
+| Explorar e vídeo (wire 1.19) | `talune-api/src/catalog.rs`, `talune-engine-dispatch/src/catalog.rs` | feito; `catalog.explore` normaliza `pages/explore` e segue até 2 links `pages/explore_*`; `catalog.video` lê `videos/{id}` e monta `similar_videos` com fallback no artista; sem playback e sem thumbnail 16:9 ([spec](specs/2026-11-09-videos-lastfm-explore.md) §8) |
+| Feeds guest (wire 1.19) | `talune-api/src/catalog.rs` | feito; `CatalogPage.feeds` de `header.vibes` e, sem ele, `for_you` + `editorial`; `uploads` sem fonte v1 segue `invalid_request` ([spec](specs/2026-11-09-guest-feeds.md) §8) |
+| Bytes de capa (`image.get`) e ticket de mix | `talune-api/src/image_ticket.rs`, `images.rs`, `talune-engine-dispatch` | feito no core, com fetcher injetado nos testes; wire 1.19; molde começa em 1280 e desce a escada até o maior tamanho que a origem servir (403/404), erro de rede propaga e o `size` é validado na escada e ignorado; cache estável em `id:{id}:max`; o cliente consome por esquema de URI local ([spec](specs/2026-11-08-media-content.md) §13.3) |
+| Capa animada (`video.get`, `video_cover_id`) e preferências de capa (`settings.get`/`settings.set`) | `talune-api/src/videos.rs`, `talune-library`, `talune-engine-dispatch` | feito no core, com fetcher injetado; wire 1.19; sempre 1280 e `cover.quality` depreciada (responde `maximum` e aceita os quatro valores antigos); o composition root chama `with_images(dir)` e `with_settings(path)` ([spec](specs/2026-11-08-media-content.md) §5) |
+| Cache de capas (`cache.stats`, `cache.prune`, `cache.clear` com `scope: "covers"` e `cover.cache_budget_mb`) | `talune-api/src/cover_cache.rs`, `talune-engine-dispatch/src/cache.rs` | feito no core; imagem e clipe no diretório de `with_images` (subdiretório `video`), orçamento fechado `[256, 1024, 10240, 30720]` MiB com padrão 1024 dividido em 1/3 e 2/3; capability `cache_covers` só com capas, clipes e settings; `scope: "audio"` segue `unsupported_method` (spec do protocolo, `2026-11-09-v1-19.md` §2.2) |
+| Scrobble Last.fm opt-in (`scrobble.status`, `login`, `complete`, `logout`) | `talune-api/src/lastfm.rs`, `talune-library` (tabela `scrobbles`), `talune-engine-dispatch/src/scrobble.rs` | feito no core; cliente assinado por MD5 próprio, sessão só no `SecretStore`, fluxo web com callback de loopback (o core abre o navegador; o token chega só ao callback; `auth.getToken` proibido), fila com backoff e `now playing`, regra de 30 s/50%/4 min; capability `scrobble` só com `TALUNE_LASTFM_API_KEY` e `TALUNE_LASTFM_API_SECRET` ([spec](specs/2026-11-09-videos-lastfm-explore.md) §8) |
+| Coleção extra (`collection.saveLater*`, `collection.purchases`) | `talune-engine-dispatch/src/lib.rs` | `unsupported_method` com motivo e sem `collection.extras`; falta fonte em `talune-api` ([spec](specs/2026-11-09-collection-extra.md) §8) |
+| Mixes do usuário (wire 1.21) | `talune-api/src/catalog.rs`, `talune-engine-dispatch/src/catalog.rs` | feito; `collection.mixes { limit?, cursor? }` lê `pages/my_collection_my_mixes` (BROWSER, fallback DESKTOP), filtra seções `mix_list` e reaproveita `CatalogPage`; capa em ticket, cursor de `catalog.more`, `unauthorized` sem sessão e capability `collection.mixes` só com `Catalog` ([spec](specs/2026-11-09-colecao-mixes.md) §8) |
+| Feed de novidades (wire 1.22) | `talune-api/src/catalog.rs`, `talune-engine-dispatch/src/catalog.rs` | feito; `collection.feed { limit? }` lê `feed/activities` na base openapi, normaliza lançamentos e mixes em `CollectionFeedResult` com `seen` e `unseen_total`, pula atividade desconhecida ou sem parse, exige sessão e anuncia `collection.feed` só com `Catalog` ([spec](specs/2026-11-10-feed-por-atividade.md) §8) |
+| Contrato de mensagens | `talune-protocol` | wire 1.23 (crate 0.21.0); core consome 0.21.0 |
+| Faixa salva no `status`/`track.started` (wire 1.23) | `crates/talune-engine-dispatch` | feito; `saved?` do espelho local (`SavedState`), `wire_event` enriquece o evento; sem biblioteca ou marca o campo sai ausente ([spec](specs/2026-11-11-faixa-salva-no-status.md)) |
+| Escrita de biblioteca (`library.save`, `library.remove`, capability `library.write`) | `talune-api/src/v1.rs`, `talune-library`, `talune-engine-dispatch/src/library.rs` | feito no core; API primeiro, espelho SQLite depois; playlist/mix na coleção v2; `CatalogItem.saved` sai do espelho local ([spec](specs/2026-11-09-artist-enrichment.md)) |
+| Recentes por origem (`library.recents`, `library.recentsRemove`, evento `library.recentsChanged`) | `talune-library` (schema 6), `talune-engine-dispatch` | feito no core; `Dispatcher::observe_player_event` conta fim de faixa ou 30 s, poda em 100 e exclui origens sem destino ([spec](specs/2026-11-09-recents-by-origin.md)) |
+| Faixas no histórico (schema 7) | `talune-library`, `talune-engine-dispatch` | armazenamento feito no core; `play_history` guarda título, artista, álbum, capa, duração, segundos e origem; leitura pela wire 1.20 em `library.history` ([spec](specs/2026-11-09-historico-faixas.md)) |
+| Histórico e adições por álbum (wire 1.20, schema 8) | `talune-library/src/history.rs`, `recent_albums.rs`, `talune-engine-dispatch/src/library.rs` | feito no core; `library.history` por execução elegível com cursor opaco e evento `library.historyChanged`; `library.recentAlbums` junta álbum salvo e faixa curtida por `album_id`, ordenado pela adição mais recente ([spec](specs/2026-11-09-historico-e-adicoes-por-album.md)) |
+| Fila persistida e boot pausado | `talune-library` (payload v1), `talune-player`, `talune-engine-dispatch` | feito no core; `Dispatcher` salva a fila, restaura no boot com faixa, posição, repeat e origem em `Paused`, sem abrir áudio ([spec](specs/2026-11-01-queue-persistence.md)) |
+| Filtro `downloaded` de `library.query` | `talune-library`, `talune-engine-dispatch/src/library.rs` | feito no SQLite local; playlist devolve vazio (sem tabela de faixas) ([spec](specs/library.md) §7) |
 
 ## 3. Não implementado
 
 Não afirmar que existe:
+
+- Métodos da wire 1.19 fora desta fatia: `collection.saveLater`,
+  `collection.saveLaterAdd`, `collection.saveLaterRemove` e
+  `collection.purchases` respondem `unsupported_method` com o motivo "sem fonte
+  na API do core"; a capability `collection.extras` não é anunciada. Os demais
+  métodos da wire 1.19 estão na tabela de implementado: catálogo
+  (`catalog.albumCredits`, `catalog.explore`, `catalog.video` e as seções novas
+  de `catalog.artist`), `scrobble.*`, `library.save`/`library.remove`,
+  `library.recents`/`library.recentsRemove` e o filtro `downloaded` de
+  `library.query`. `cache.stats`, `cache.prune` e `cache.clear` só cobrem
+  `scope: "covers"`; `scope: "audio"` segue `unsupported_method`. A aba
+  `uploads` da home segue sem fonte v1 (`invalid_request`); o v2
+  `home/feed/*` com `client_credentials` não foi medido.
 
 - UI do cliente Tauri nos cinco alvos.
 - Despacho de domínio (`crates/talune-engine-dispatch`) e composition root do
@@ -100,12 +128,12 @@ está hoje.
 
 | Item | Saiu de | Onde está hoje |
 | --- | --- | --- |
-| `taluned` | core | `talune-windows/engine` como `taluned-win` (arquivado); o binário é o root do `talune-client` (planejado) |
+| `taluned` | core | engine nativo aposentado; o binário é o root do `talune-client` (planejado) |
 | `win.rs` | core | `talune-audio/windows/sidecar/src/win.rs` |
-| `player.rs` | core | `talune-windows/engine` (arquivado); o controller migra para o root do `talune-client` |
+| `player.rs` | core | engine nativo aposentado; o controller migra para o root do `talune-client` |
 | `mac.rs` | core | `talune-audio/apple/apple-audio/src/coreaudio.rs` |
-| `app/src/engine/{wire,connector,supervisor,exit,fake}.rs` | `talune-windows/app` | `crates/talune-engine-pipe` como transporte |
-| despacho de domínio (`driver.rs`, `mod.rs`) | `talune-windows/app` | `crates/talune-engine-dispatch` (planejado), portátil; o root fino fica no `talune-client` |
+| `app/src/engine/{wire,connector,supervisor,exit,fake}.rs` | app nativo aposentado | `crates/talune-engine-pipe` como transporte |
+| despacho de domínio (`driver.rs`, `mod.rs`) | app nativo aposentado | `crates/talune-engine-dispatch` (planejado), portátil; o root fino fica no `talune-client` |
 
 Pendente: implementar `talune-engine-dispatch`, começando por `status` e
 `snapshot`, e validar `StreamMode::Streaming` no WASAPI exclusive (shared
@@ -126,7 +154,6 @@ no workspace.
    do cliente.
 5. Validar `StreamMode::Streaming` em exclusive/DAC (shared validado em
    2026-10-30; default continua `Buffered`).
-6. Arquivar o `talune-windows/engine` pelo inventário depois da extração.
 
 ## 6. Comandos
 

@@ -84,6 +84,28 @@ Implementação TIDAL: `talune_playback::resolver::TidalResolver`, com
 | `snapshot()`, `queue()`, `devices()` | leitura |
 | `take_finished()` | devolve e limpa as faixas encerradas |
 
+### 3.1 Volume ao vivo
+
+O ganho (volume e mudo) é aplicado nas amostras no momento em que o player as
+escreve na saída. O que já foi escrito mantém o ganho antigo até ser ouvido.
+
+- Em shared, o player só escreve enquanto o áudio escrito e ainda não ouvido
+  (`enqueued - played_frames`) for menor que `SHARED_LEAD_MS` (150 ms). Cada
+  `pull` pede no máximo o espaço que falta até esse limite. Uma mudança de volume
+  é ouvida em no máximo esse avanço mais um ciclo do laço (5 ms).
+- Antes, uma saída com anel fundo (CoreAudio guarda 2 s) deixava até 2 s de áudio
+  com o ganho velho à frente do ouvido: arrastar o controle não mudava o som
+  durante o gesto.
+- Em exclusivo o limite não existe: o ganho é 1.0, o buffer cheio é o que
+  mantém o bit-perfect e a saída segue enchendo o dispositivo.
+- O limite não depende do tamanho do buffer da saída. Em WASAPI shared o buffer
+  do dispositivo já é menor que 150 ms e o limite não age.
+- A taxa de envio do cliente (`volume.set` coalescido a cada 75 ms durante o
+  gesto, mais o valor pendente no soltar) não mudou. Latência do gesto até o
+  som: no máximo 75 ms de janela do cliente, 150 ms de avanço e o ciclo do laço.
+- Gap: mudo em exclusivo continua escrevendo à frente e só é ouvido quando o
+  buffer do dispositivo esvazia.
+
 ## 4. Snapshot
 
 `StatusSnapshot` (payload `status`): `status` (`Stopped`, `Playing`,
@@ -93,6 +115,8 @@ Implementação TIDAL: `talune_playback::resolver::TidalResolver`, com
 `device_id`, `mode` e `fallback_reason`.
 
 - `finished` acumula `FinishedTrack { track_id, seconds, completed }`.
+- O snapshot publicado acompanha o último evento emitido: cada evento publica o
+  snapshot antes de sair.
 - `max_seconds` conta áudio ouvido em toda a sessão de reprodução. Pausa não
   conta.
 
@@ -175,7 +199,11 @@ Testes de integração com saída e resolver falsos (`crates/talune-player/tests
 - `Pull::End`, `Pending` e seek da source;
 - `Repeat::One` reabre a faixa.
 - exclusivo recusado cai para shared;
-- evento igual ao fixture do protocolo.
+- evento igual ao fixture do protocolo;
+- saída shared com anel de 2 s mantém o avanço em até 150 ms, e o exclusivo
+  segue enchendo o buffer;
+- mudança e rajada de volume são ouvidas em até 600 ms no anel fundo, e a rajada
+  termina no último valor.
 
 Mais 3 testes unitários. O core inteiro passa com 39 testes.
 

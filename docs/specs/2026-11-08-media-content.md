@@ -215,20 +215,16 @@ Desenho (wire 1.18, decisão do dono em 2026-11-08):
    `image.get` por falhar fechado e por ter mime, teto e escada próprios
    (spec do protocolo, `2026-11-08-v1-18-image-get.md`). O tamanho não é
    parâmetro.
-3. **Qualidade resolvida no core.** Preferência `cover.quality`
-   (`settings.get` e `settings.set`, persistida em SQLite no mesmo padrão de
-   `quality.requested` da `talune-library`) mapeia para o lado do clipe:
-
-   | Qualidade | Lado | Peso aproximado do clipe |
-   | --- | --- | --- |
-   | `economy` | 320 | ~240 KB |
-   | `standard` (padrão) | 640 | ~540 KB |
-   | `high` | 750 | ~700 KB |
-   | `maximum` | 1280 | ~1,9 MB |
-
-   A tabela vem do pedido do dono; os pesos são estimativa e não foram
-   medidos com rede real. Os degraus 80 e 160 existem na escada
-   (`video_limits::SIZES`) mas nenhuma qualidade os usa.
+3. **Qualidade resolvida no core.** A wire 1.19 deprecia `cover.quality`: só
+   existe a qualidade máxima, estática e animada. `settings.get` devolve sempre
+   `maximum`; `settings.set` continua aceitando os quatro valores de 1.18
+   (`economy`, `standard`, `high`, `maximum`), aplica `maximum` e devolve
+   `maximum`; valor fora do conjunto responde `invalid_request`. `video.get`
+   usa sempre `video_limits::MAX_SIZE` (1280) e `image.get` usa sempre
+   `image_limits::MAX_SIZE` (1280); o campo `size` de `image.get` continua
+   aceito na escada por compatibilidade, é validado e ignorado no efeito.
+   `cover.animated` (bool, padrão `true`) continua ligando e desligando a capa
+   animada. Spec do protocolo, `2026-11-09-v1-19.md` §2.1.
 4. **Interruptor.** `cover.animated` (bool, padrão `true`). O core só
    persiste e devolve; quem decide montar o `<video>` é o cliente, junto com
    `prefers-reduced-motion`. `video.get` não consulta o interruptor, para um
@@ -243,16 +239,28 @@ Desenho (wire 1.18, decisão do dono em 2026-11-08):
    `not_found`, 429 `rate_limited`, rede e 5xx `internal` com `retryable`).
    Nenhuma mensagem leva URL ou texto do cliente HTTP.
 6. **Cache em disco.** Separado do cache de imagens: subdiretório `video` do
-   diretório injetado em `Dispatcher::with_images`, orçamento de 512 MiB, LRU
-   por data de modificação (hit renova), nome `sha256(video:{id}:{n})` em hex
-   mais `.mp4`, só bytes. O cache de imagens ignora o subdiretório e o de
-   vídeo ignora arquivo que não é `.mp4`.
-7. **Mini player e tela cheia.** Fora de escopo do core: o core entrega o id e
+   diretório injetado em `Dispatcher::with_images`, orçamento próprio do
+   serviço, LRU por data de modificação (hit renova), nome
+   `sha256(video:{id}:{n})` em hex mais `.mp4`, só bytes. O cache de imagens
+   ignora o subdiretório e o de vídeo ignora arquivo que não é `.mp4`. A poda
+   explícita das capas aplica o orçamento de §7.
+7. **Orçamento e limpeza das capas.** `cover.cache_budget_mb` (escada fechada
+   `256`/`1024`/`10240`/`30720` MiB, padrão `1024`) mora na tabela `settings`.
+   O orçamento é dividido no core em 1/3 para imagem e 2/3 para clipe. O mesmo
+   teto vale na gravação: cada `store` poda com a fração do serviço, e o teto é
+   reaplicado na inicialização e a cada `settings.set` de
+   `cover.cache_budget_mb`. `cache.stats`, `cache.prune` e `cache.clear` com
+   `scope: "covers"` operam os dois diretórios juntos; `cache.prune` aplica o
+   orçamento escolhido e `cache.stats` devolve `max_bytes` efetivo.
+   `scope: "audio"` mantém a
+   resposta anterior do core (`unsupported_method`). Capability `cache_covers`
+   só é anunciada com capas, clipes e settings.
+8. **Mini player e tela cheia.** Fora de escopo do core: o core entrega o id e
    os bytes; o cliente decide onde anima.
 
 Testes com fetcher injetado e diretório temporário, sem rede real, cobrindo
 `videoCover` ausente, inválido e válido, host e URL, escada, teto, mime, cache,
-LRU, erro sem URL e mapeamento qualidade para tamanho.
+LRU, erro sem URL, tamanho máximo fixo, orçamento de capas, poda e limpeza.
 
 ## 6. Texto longo
 
@@ -399,7 +407,12 @@ Desenho (implementado no core e no protocolo, wire 1.18):
    userinfo, sem fragmento, porta padrão e no máximo 2048 bytes. Em vez de
    descartar, guarda a URL inteira só em memória (`talune-api::image_ticket`) e
    devolve `image_id = "t:" + 32 hex` aleatórios (16 bytes do SO, sem relação
-   com a URL). Mesma URL reaproveita o ticket e renova o TTL.
+   com a URL). Mesma URL reaproveita o ticket e renova o TTL. Ordem completa:
+   URL pública, campo público (`squareImage`, `imageId`, `cover`), ticket e,
+   por último, `graphic.images[].id`. Id de `graphic` cujo primeiro segmento
+   (separado por `-` ou `/`) é `dummy`, em qualquer caixa, é placeholder e é
+   ignorado: o payload real traz `dummy-placeholder`, que virava o molde
+   `dummy/placeholder` e respondia 403 no CDN.
 2. **Escolha da URL.** v1 por chave: `MEDIUM` (640), `SMALL` (320), `LARGE`
    (1500). v2 (`mixImages[]`, `detailMixImages[]`) e `imageLinks`: primeira URL
    válida na ordem do servidor, pois a fonte não declara o nominal por item.
@@ -439,8 +452,12 @@ Desenho (implementado no core e no protocolo, wire 1.18):
 9. **Fora do fio.** `CatalogItem` nunca leva URL assinada nem token; teste
    serializa o item e procura a URL e o token.
 
-Limites conhecidos: payload real de `images`/`mixImages` e o formato exato da URL
-assinada não foram reconferidos com a rede; o desenho trata a URL como opaca. As
+Medido em 2026-11-08 em `pages/for_you` (BR): os 23 mixes (`DISCOVERY_MIX`,
+`NEW_RELEASE_MIX`, `DAILY_MIX`, `ARTIST_MIX`) trazem `images` v1 com `SMALL`
+(320), `MEDIUM` (640) e `LARGE` (1500) assinados em `images.tidal.com`, e
+`graphic.images` só com `dummy-placeholder`. A URL `MEDIUM` respondeu 200
+`image/jpeg` direto, sem redirecionamento. O desenho segue tratando a URL como
+opaca. As
 citações da fonte (`tidal-api.md:613`, `s4-library-endpoints.md:34,62,99-101`,
 `tidal-api.md:184`) vêm do acervo `labs/` e não foram reconferidas; `titleTextInfo`
 e `subtitleTextInfo` já eram lidos por `mix_title` e `mix_subtitle`.
