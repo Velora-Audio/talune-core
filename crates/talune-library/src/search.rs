@@ -735,9 +735,21 @@ mod tests {
                 [],
             )
             .unwrap();
+        library
+            .conn
+            .execute(
+                "UPDATE favorites SET cover_path = 't:00112233445566778899aabbccddeeff' WHERE entity_id = '3'",
+                [],
+            )
+            .unwrap();
         let results = library.search(&search_request("bjork aria")).unwrap();
         assert_eq!(results.tracks[0].image_id.as_deref(), Some("aa/bb/cc"));
         let results = library.search(&search_request("zeta")).unwrap();
         assert_eq!(results.tracks[0].image_id, None);
+        let results = library.search(&search_request("gamma")).unwrap();
+        assert_eq!(
+            results.tracks[0].image_id.as_deref(),
+            Some("t:00112233445566778899aabbccddeeff")
+        );
     }
 }

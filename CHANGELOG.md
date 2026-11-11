@@ -12,7 +12,9 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 - Capas da biblioteca no molde do contrato: `Library::query`,
   `Library::search` e `library.recentAlbums` devolvem `image_id` com barra
   (traço do TIDAL normalizado na leitura, validado por
-  `image_limits::is_template_id`), como o catálogo já fazia no core. Antes o
+  `image_limits::is_template_id`, e ticket opaco `t:` preservado por
+  `image_limits::is_ticket` para o mix favoritado não perder a capa), como o
+  catálogo já fazia no core. Antes o
   id cru com traço falhava na validação do `image.get` e do esquema
   `talune-cover`, e só a normalização da UI salvava alguns pontos — a busca
   com escopo `library` e qualquer consumidor fora do `urlDaCapa` ficavam sem
@@ -23,6 +25,12 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Added
 
+- `library.write` documentada em [library.md](docs/specs/library.md) §2.3: a
+  capability anuncia `library.save` e `library.remove` quando a biblioteca local
+  e o cliente de API existem, e quem decide o resultado é a sessão — sem usuário
+  no token os dois métodos respondem `unauthorized` antes da rede, e sem
+  biblioteca local respondem `unsupported_method`. Documentação e teste, sem
+  mudança de código.
 - Toque da origem ao iniciar a faixa: `track.started` com `QueueSource` de
   `album`, `artist` ou `playlist` com `item_id` atualiza o agregado
   `recent_origins` na hora (`last_played_at`, título, subtítulo, capa e dono

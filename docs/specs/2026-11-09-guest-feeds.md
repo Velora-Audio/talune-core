@@ -1,7 +1,7 @@
 # Feeds guest e origem do feed uploads (guest-feeds)
 
 Data: 2026-11-09. Branch: `docs/specs-fase-10`. Repo: `talune-core`.
-Contrato atual: wire 1.18. Base: `docs/specs/2026-10-31-catalog-guest.md`,
+Contrato atual: wire 1.22. Base: `docs/specs/2026-10-31-catalog-guest.md`,
 `docs/specs/2026-11-07-home-feed.md`. Skill: `spec-driven-development`.
 
 ## 1. Problema

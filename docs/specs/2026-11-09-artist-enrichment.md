@@ -1,7 +1,7 @@
 # Enriquecimento de artista (artist-enrichment)
 
 Data: 2026-11-09. Branch: `docs/specs-fase-10`. Repo: `talune-core`.
-Contrato atual: wire 1.18 (`talune-protocol` 0.16.0). Skill: `spec-driven-development`.
+Contrato atual: wire 1.22 (`talune-protocol` 0.20.0). Skill: `spec-driven-development`.
 
 ## 1. Problema
 

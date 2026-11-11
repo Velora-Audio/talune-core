@@ -1394,10 +1394,14 @@ fn non_empty(value: Option<String>) -> Option<String> {
 }
 
 pub(crate) fn cover_image_id(raw: Option<String>) -> Option<String> {
-    let normalized = raw.map(|value| value.trim().replace('-', "/"))?;
-    if normalized.is_empty() || normalized.contains("://") {
+    let trimmed = raw.map(|value| value.trim().to_owned())?;
+    if trimmed.is_empty() || trimmed.contains("://") {
         return None;
     }
+    if image_limits::is_ticket(&trimmed) {
+        return Some(trimmed);
+    }
+    let normalized = trimmed.replace('-', "/");
     image_limits::is_template_id(&normalized).then_some(normalized)
 }
 
@@ -2101,7 +2105,18 @@ mod tests {
             ("", None),
             ("   ", None),
             ("https://evil.example/x.jpg", None),
-            ("t:00112233445566778899aabbccddeeff", None),
+            (
+                "t:00112233445566778899aabbccddeeff",
+                Some("t:00112233445566778899aabbccddeeff"),
+            ),
+            (
+                "  t:00112233445566778899aabbccddeeff  ",
+                Some("t:00112233445566778899aabbccddeeff"),
+            ),
+            ("t:00112233445566778899aabbccddeef", None),
+            ("t:00112233445566778899AABBCCDDEEFF", None),
+            ("t:", None),
+            ("t:00112233445566778899aabbccddeeffx", None),
             ("/aa", None),
             ("aa/", None),
             ("aa//bb", None),

@@ -2588,6 +2588,10 @@ fn library_save_without_a_session_user_is_unauthorized_and_makes_no_request() {
     let path = temp_library_path("save-no-user");
     let (base, seen) = mock_server(vec![200]);
     let harness = dispatcher_with_session_token(&base, "", path.clone());
+    assert!(harness
+        .dispatcher
+        .capabilities()
+        .contains(&capabilities::LIBRARY_WRITE.to_string()));
 
     for method in [methods::LIBRARY_SAVE, methods::LIBRARY_REMOVE] {
         let error = harness

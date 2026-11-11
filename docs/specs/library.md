@@ -91,10 +91,11 @@ com `CatalogItem` do protocolo v1.8.
 `artist`; valor desconhecido degrada para `added`. `total` é a contagem antes
 de `offset`/`limit`. `image_id` sai normalizado para o molde do contrato:
 o cru do `cover_path` (traço do TIDAL) vira barra e só passa o que
-`image_limits::is_template_id` aceita; vazio, URL, ticket `t:` e segmento
-inválido viram ausente. A normalização é do core, na leitura — o banco
-continua guardando o cru e bancos antigos passam a responder no molde sem
-migração.
+`image_limits::is_template_id` aceita; o ticket opaco `t:` de mix favoritado
+passa como está, validado por `image_limits::is_ticket`; vazio, URL, ticket
+malformado e segmento inválido viram ausente. A normalização é do core, na
+leitura — o banco continua guardando o cru e bancos antigos passam a responder
+no molde sem migração.
 
 `downloaded: true` (wire 1.19, `LibraryQueryParams.downloaded`) filtra no
 SQLite: faixa precisa existir em `downloads`; álbum ou artista precisa de ao
@@ -144,6 +145,17 @@ Os filtros rodam no SQL; a ordenação e o corte rodam em Rust. `downloaded` em
 álbum ou artista exige faixa favoritada e baixada; em playlist devolve vazio
 porque não existe tabela de faixas por playlist. Detalhes em
 [search.md](search.md) §8.
+
+### 2.3 Escrita
+
+A capability `library.write` anuncia `library.save` e `library.remove` quando
+a biblioteca local e o cliente de API existem; ela não promete sessão. Quem
+decide o resultado é a sessão: sem usuário no token, os dois métodos respondem
+`unauthorized` antes da rede, e sem biblioteca local respondem
+`unsupported_method`. O comportamento está travado por
+`library_save_without_a_session_user_is_unauthorized_and_makes_no_request`
+(capability presente e métodos recusando) e
+`library_write_is_unsupported_without_a_library_and_unauthorized_without_session`.
 
 ## 3. Sync
 

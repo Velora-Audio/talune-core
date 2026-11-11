@@ -120,9 +120,10 @@ SearchRequest {
   0 no banco local.
 - `SearchResults::from_entries` calcula totais, `top` e o corte por seção.
 - `image_id` da busca na biblioteca sai normalizado como na listagem
-  ([library.md](library.md) §2.1): o cru do banco (traço) vira barra e só
-  passa o que `image_limits::is_template_id` aceita, então `image.get`
-  resolve sem normalização na UI.
+  ([library.md](library.md) §2.1): o cru do banco (traço) vira barra, o ticket
+  `t:` passa validado por `image_limits::is_ticket` e só o que
+  `image_limits::is_template_id` aceita permanece, então `image.get` resolve
+  sem normalização na UI.
 
 ### 8.1 Filtros
 

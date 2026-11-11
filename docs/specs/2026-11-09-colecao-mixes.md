@@ -1,7 +1,7 @@
 # Coleção de mixes e rádios (colecao-mixes)
 
 Data: 2026-11-09. Branch: `docs/specs-fase-10`. Repo: `talune-core`.
-Contrato atual: wire 1.20. Skill: `spec-driven-development`.
+Contrato atual: wire 1.22. Skill: `spec-driven-development`.
 
 ## 1. Problema
 
@@ -112,4 +112,4 @@ rótulo de tela no cliente, sem prometer conteúdo que a fonte não tem.
 Implementado em `talune-api` (`Catalog::mixes`) e no despacho
 (`talune-engine-dispatch`), com a capability `collection.mixes` anunciada
 quando há `Catalog` e `unauthorized` sem sessão de usuário. Rádio não entra
-porque a página não traz rádio. Wire 1.21, crate `0.19.0`; tag é do dono.
+porque a página não traz rádio. Wire 1.22, crate `0.20.0`; tag é do dono.

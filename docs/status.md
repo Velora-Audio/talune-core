@@ -4,6 +4,21 @@ Data: 2026-11-10. Fase: core portátil na wire 1.22 para o player; áudio nativo
 
 ## Feito
 
+- Ressalvas do review na release/v1 (2026-11-10). `cover_image_id` aceita
+  ticket opaco `t:` (`image_limits::is_ticket`) além do id público
+  normalizado, então mix favoritado não perde a capa; testes com banco
+  temporário cobrem id público, ticket válido, ticket malformado, URL e
+  segmentos inválidos em `query_normalizes_raw_cover_id_to_the_contract_shape`
+  e `search_returns_the_cover_in_the_contract_shape`. `library.write`
+  documentada em `docs/specs/library.md` §2.3: a capability anuncia
+  `library.save`/`library.remove` quando biblioteca e cliente de API existem e
+  a sessão decide o `unauthorized`, travado por
+  `library_save_without_a_session_user_is_unauthorized_and_makes_no_request` e
+  `library_write_is_unsupported_without_a_library_and_unauthorized_without_session`.
+  Cabeçalhos de contrato das specs de 2026-11-09 ainda em wire 1.18/1.20 foram
+  atualizados para 1.22 (`talune-protocol` 0.20.0). Gate: `cargo fmt --check`,
+  `clippy -D warnings`, `cargo test` e `cargo test --workspace` verdes; o
+  `build --release` não rodou.
 - Toque da origem ao iniciar a faixa (2026-11-10). Decisão do dono: "Tocados
   recentemente" hidrata com o play, não aos 30 s. `track.started` com
   `QueueSource` de `album`/`artist`/`playlist` com `item_id` chama

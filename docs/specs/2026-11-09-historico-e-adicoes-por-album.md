@@ -1,7 +1,7 @@
 # Histórico de reprodução e adições recentes por álbum
 
-Data: 2026-11-09. Repo: `talune-core`. Contrato: wire 1.20 (crate
-`talune-protocol` 0.18.0, spec `talune-protocol/docs/specs/2026-11-09-v1-20.md`).
+Data: 2026-11-09. Repo: `talune-core`. Contrato: wire 1.22 (crate
+`talune-protocol` 0.20.0, spec `talune-protocol/docs/specs/2026-11-10-v1-22.md`).
 Skills: `spec-driven-development`, `api-and-interface-design`, `rust`,
 `rust-testing`, `test-driven-development`.
 
