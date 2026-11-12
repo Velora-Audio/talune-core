@@ -2474,6 +2474,13 @@ mod tests {
         let entries = library.recents(7, 50).unwrap().remove(0).entries;
         assert_eq!(entries[0].item_id.as_deref(), Some("1"));
         library
+            .conn
+            .execute(
+                "UPDATE recent_origins SET last_played_at = 1 WHERE item_id = '1'",
+                [],
+            )
+            .unwrap();
+        library
             .touch_recent_origin(&play_origin("playlist", "2"))
             .unwrap();
         let entries = library.recents(7, 50).unwrap().remove(0).entries;
