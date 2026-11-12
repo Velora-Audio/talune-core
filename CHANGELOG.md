@@ -21,7 +21,7 @@ tag `v1.0.0` (o dono cria).
 
 ### Added
 
-- Faixa atual informa se está salva (wire 1.23, `talune-protocol` 0.21.0). O despacho preenche `saved` no `status` e em `track.started` a partir do espelho local (`SavedState`, `track:{id}`): `true`/`false` quando o core sabe, ausente quando não sabe. `Dispatcher::wire_event` enriquece o evento antes do wire; o player continua sem conhecer biblioteca. Testes com banco temporário, sem rede ([spec](docs/specs/2026-11-11-faixa-salva-no-status.md)).
+- Faixa atual informa se está salva (wire 1.23, `talune-protocol` 1.0.0). O despacho preenche `saved` no `status` e em `track.started` a partir do espelho local (`SavedState`, `track:{id}`): `true`/`false` quando o core sabe, ausente quando não sabe. `Dispatcher::wire_event` enriquece o evento antes do wire; o player continua sem conhecer biblioteca. Testes com banco temporário, sem rede ([spec](docs/specs/2026-11-11-faixa-salva-no-status.md)).
 
 ### Fixed
 
