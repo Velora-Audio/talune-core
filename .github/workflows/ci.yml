@@ -3,6 +3,10 @@ name: ci
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.agents/**'
 
 permissions:
   contents: read
@@ -25,9 +29,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: talune-core
+      # Mesmo branch do gatilho quando existir no protocolo; senão develop.
+      - name: resolver ref do protocolo
+        id: protocolo
+        env:
+          GH_TOKEN: ${{ secrets.TALUNE_REPOS_TOKEN }}
+        run: |
+          if git ls-remote --heads --exit-code "https://x-access-token:${GH_TOKEN}@github.com/Velora-Audio/talune-protocol.git" "${{ github.ref_name }}" >/dev/null 2>&1; then
+            echo "ref=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=develop" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
         with:
           repository: Velora-Audio/talune-protocol
+          ref: ${{ steps.protocolo.outputs.ref }}
           path: talune-protocol
           token: ${{ secrets.TALUNE_REPOS_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
@@ -59,9 +75,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: talune-core
+      # Mesmo branch do gatilho quando existir no protocolo; senão develop.
+      - name: resolver ref do protocolo
+        id: protocolo
+        env:
+          GH_TOKEN: ${{ secrets.TALUNE_REPOS_TOKEN }}
+        run: |
+          if git ls-remote --heads --exit-code "https://x-access-token:${GH_TOKEN}@github.com/Velora-Audio/talune-protocol.git" "${{ github.ref_name }}" >/dev/null 2>&1; then
+            echo "ref=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=develop" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
         with:
           repository: Velora-Audio/talune-protocol
+          ref: ${{ steps.protocolo.outputs.ref }}
           path: talune-protocol
           token: ${{ secrets.TALUNE_REPOS_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
