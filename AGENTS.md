@@ -170,23 +170,25 @@ alias. `NUL` substitui `/dev/null`. O escape do PowerShell é crase, não `\`.
 
 | Branch | Papel | Origem | Destino |
 | --- | --- | --- | --- |
-| `main` | estável; só release e tag | `release/*` | tag |
-| `develop` | integração; default branch | `feat/`, `fix/`, `docs/*` | `main` via release |
-| `feat/`, `fix/`, `docs/*` etc. | trabalho curto | `develop` | PR para `develop` |
-| `release/x.y.z` | estabilização | `develop` | PR para `main` |
-| `hotfix/*` | correção urgente | `main` | PR para `main`, depois backmerge em `develop` |
+| `main` | produção; única que roda CI | `staging`, `release/*` ou `hotfix/*` | tag |
+| `staging` | pré-release | `develop` ou `release/*` | `main` |
+| `develop` | integração; default branch | `feat/`, `fix/`, `docs/*` | `staging` |
+| `feat/`, `fix/`, `docs/*` etc. | trabalho curto | `develop` | `develop` |
+| `release/x.y.z` | estabilização | `develop` | `staging` e `main` |
+| `hotfix/*` | correção urgente | `main` | `main` e `develop` |
 
 Regras de merge:
 
+- CI roda só em `push` na `main`; `develop`, `staging`, `release/*`, `hotfix/*`, feature e PR não disparam pipeline.
+- O gate local é a barreira de PR: rode fmt, clippy, test e build release antes de mergear.
 - Feature, fix e docs entram por squash em `develop`; um PR vira um commit.
 - Release entra em `main` por merge commit, seguida da tag `vX.Y.Z`.
 - Hotfix entra em `main` por squash e volta em `develop` por merge.
 - Nunca mergear `develop` numa feature; rebase a feature em `develop`.
-- Nunca commit ou push direto em `main` ou `develop`.
+- Nunca commit ou push direto em `main`; o merge vem de `staging` ou `release/*`.
 - Nunca `--no-verify`.
 - Branch mergeada é apagada.
-- PR para `develop` exige CI verde; PR para `main` exige branch `release/*` ou `hotfix/*`.
-- Não existe staging.
+- Fluxo, versão e tag: skill `talune-release-and-versioning` na raiz e ADR 0003.
 
 ## Git e branches
 
@@ -194,7 +196,7 @@ Regras de merge:
 - Instale os hooks locais com `./scripts/install-git-hooks.sh` (macOS/Linux) ou `.\scripts\install-git-hooks.ps1` (Windows).
 - Os hooks bloqueiam commit/push em `main`/`develop`, validam Conventional Commits e checam whitespace.
 - Não use `--no-verify`. Se o hook falhar, corrija a causa.
-- Mudança entra por PR; o CI é o gate final. O plano gratuito do GitHub não oferece branch protection em repo privado, então o hook local é a primeira barreira e o CI é a segunda.
+- O gate local é a barreira de PR; o CI roda só em push na `main`, antes da tag. O plano gratuito do GitHub não oferece branch protection em repo privado.
 
 ## Modelos e custo
 

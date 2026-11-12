@@ -7,6 +7,11 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-11
+
+Primeira release 1.0 do produto. Consome `talune-protocol` 1.0.0 (wire 1.23);
+tag `v1.0.0` (o dono cria).
+
 ### Fixed
 
 - Recentes mostravam o artista da faixa 1 como subtítulo de playlist, mix e rádio. `play_origin` (despacho) atribuía `started.artist` a `subtitle` e `owner` da coleção; para `kind = playlist` agora os dois vêm ausentes (`album` e `artist` seguem como antes). Como o upsert preserva `subtitle`/`owner` antigos quando o novo vem vazio, `Library::open` passa a rodar `clear_playlist_attribution`, um `UPDATE` idempotente que zera os dois nas linhas `playlist` já gravadas, sem mudar o shape do banco nem o `user_version`. `library.recents` omite os campos; wire inalterada. Testes: 4 no `talune-library` e 4 em `tests/dispatch.rs`. Limite: enquanto a migração existir, linha `playlist` não guarda `subtitle`/`owner`; o dono real continua WIP ([spec](docs/specs/2026-11-09-recents-by-origin.md) §15).
