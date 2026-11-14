@@ -5,11 +5,13 @@ Todas as mudanças relevantes deste repositório.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
-## [Unreleased]
+## [1.1.0] - 2026-11-14
+
+Consome `talune-protocol` 1.1.0 (wire 1.24); tag `v1.1.0` (o dono cria).
 
 ### Added
 
-- Shuffle por escopo fim-a-fim e shuffle de artista (wire 1.24, `talune-protocol` 1.0.0). `play` com `scope` monta a fila a partir da base do escopo; `queue.shuffle` com `scope` resolve e embaralha sempre; `queue.get` devolve `scope`; `queue.unshuffle` restaura a ordem original mantendo a faixa atual e o `scope`. Resolução em `crates/talune-engine-dispatch/src/scope.rs` com `Library::album_track_ids` novo: coleção sem teto (limite de segurança 20.000), álbum prefere catálogo, artista prefere favoritas locais, playlist sempre do catálogo, escolha por FNV-1a, `container` validado contra a base. Persistência de `scope` em `queue_state` com restauração no boot. Specs em `docs/specs/2026-11-11-shuffle-por-contexto.md` e `2026-11-02-queue-shuffle-scope.md`. Requer `talune-protocol` com wire 1.24.
+- Shuffle por escopo fim-a-fim e shuffle de artista (wire 1.24, `talune-protocol` 1.1.0). `play` com `scope` monta a fila a partir da base do escopo; `queue.shuffle` com `scope` resolve e embaralha sempre; `queue.get` devolve `scope`; `queue.unshuffle` restaura a ordem original mantendo a faixa atual e o `scope`. Resolução em `crates/talune-engine-dispatch/src/scope.rs` com `Library::album_track_ids` novo: coleção sem teto (limite de segurança 20.000), álbum prefere catálogo, artista prefere favoritas locais, playlist sempre do catálogo, escolha por FNV-1a, `container` validado contra a base. Persistência de `scope` em `queue_state` com restauração no boot. Specs em `docs/specs/2026-11-11-shuffle-por-contexto.md` e `2026-11-02-queue-shuffle-scope.md`. Requer `talune-protocol` com wire 1.24.
 
 ### Fixed
 
