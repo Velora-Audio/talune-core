@@ -1673,22 +1673,46 @@ fn artist_names(value: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn playlist_owner(value: &Value) -> Option<String> {
-    if let Some(name) = value
-        .get("creator")
-        .and_then(|creator| creator.get("name"))
-        .and_then(Value::as_str)
-    {
-        return Some(name.to_string());
-    }
+fn creator_name(value: &Value) -> Option<String> {
+    named(value.get("creator")).or_else(|| {
+        value
+            .get("creators")
+            .and_then(Value::as_array)
+            .and_then(|creators| creators.iter().find_map(|creator| named(Some(creator))))
+    })
+}
+
+fn named(value: Option<&Value>) -> Option<String> {
     value
-        .get("creators")
-        .and_then(Value::as_array)
-        .and_then(|creators| creators.first())
         .and_then(|creator| creator.get("name"))
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
         .map(str::to_string)
-        .or_else(|| Some("TIDAL".to_string()))
+}
+
+fn promoted_artist_name(value: &Value) -> Option<String> {
+    value
+        .get("promotedArtists")
+        .and_then(Value::as_array)
+        .and_then(|artists| artists.iter().find_map(|artist| named(Some(artist))))
+}
+
+pub(crate) fn playlist_owner(value: &Value) -> Option<String> {
+    if let Some(name) = creator_name(value) {
+        return Some(name);
+    }
+    match value
+        .get("type")
+        .and_then(Value::as_str)
+        .map(|kind| kind.trim().to_ascii_uppercase())
+        .as_deref()
+    {
+        Some("USER") | Some("PUBLIC") => None,
+        Some("ARTIST") => promoted_artist_name(value),
+        Some("EDITORIAL") => Some("TIDAL".to_string()),
+        _ => None,
+    }
 }
 
 fn parse_api_quality(tag: &str) -> Option<Quality> {
@@ -3685,6 +3709,78 @@ mod tests {
         assert_eq!(parse_api_quality("MAX"), Some(Quality::HiResLossless));
         assert_eq!(parse_api_quality("MQA"), None);
         assert_eq!(Quality::parse("MQA"), None);
+    }
+
+    #[test]
+    fn user_playlist_without_creator_name_has_no_owner() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"uuid":"00000000-0000-4000-8000-000000000002","title":"Minha","type":"USER","numberOfTracks":175,"creator":{"id":12345},"squareImage":"aa-bb-cc"}]}"#,
+        )
+        .expect("json");
+        let items = map_items("PLAYLIST", &value, 20);
+        assert_eq!(items[0].subtype.as_deref(), Some("user"));
+        assert_eq!(items[0].subtitle, None);
+    }
+
+    #[test]
+    fn user_playlist_uses_creator_name_when_present() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"uuid":"00000000-0000-4000-8000-000000000002","title":"Minha","type":"USER","creator":{"id":12345,"name":"  Maria  "}}]}"#,
+        )
+        .expect("json");
+        let items = map_items("PLAYLIST", &value, 20);
+        assert_eq!(items[0].subtitle.as_deref(), Some("Maria"));
+    }
+
+    #[test]
+    fn user_playlist_with_blank_names_has_no_owner() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"uuid":"00000000-0000-4000-8000-000000000002","title":"Minha","type":"USER","creator":{"id":12345,"name":"   "},"creators":[{"id":12345,"name":""}]}]}"#,
+        )
+        .expect("json");
+        let items = map_items("PLAYLIST", &value, 20);
+        assert_eq!(items[0].subtitle, None);
+    }
+
+    #[test]
+    fn user_playlist_falls_back_to_creators_list_name() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"uuid":"00000000-0000-4000-8000-000000000002","title":"Minha","type":"USER","creator":{"id":12345},"creators":[{"id":12345,"name":"Joao"}]}]}"#,
+        )
+        .expect("json");
+        let items = map_items("PLAYLIST", &value, 20);
+        assert_eq!(items[0].subtitle.as_deref(), Some("Joao"));
+    }
+
+    #[test]
+    fn editorial_playlist_without_creator_name_is_tidal() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"uuid":"edb69797-fc65-4580-b938-55f0f4bd7c54","title":"Pop Classics","type":"EDITORIAL","creator":{"id":0},"promotedArtists":[{"id":10665,"name":"Rihanna"}],"squareImage":"aa-bb-cc"}]}"#,
+        )
+        .expect("json");
+        let items = map_items("PLAYLIST", &value, 20);
+        assert_eq!(items[0].subtitle.as_deref(), Some("TIDAL"));
+    }
+
+    #[test]
+    fn artist_playlist_uses_promoted_artist_name() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"uuid":"aa-bb","title":"Essenciais","type":"ARTIST","creator":{"id":0},"promotedArtists":[{"id":8847,"name":"Daft Punk"}]}]}"#,
+        )
+        .expect("json");
+        let items = map_items("PLAYLIST", &value, 20);
+        assert_eq!(items[0].subtype.as_deref(), Some("artist"));
+        assert_eq!(items[0].subtitle.as_deref(), Some("Daft Punk"));
+    }
+
+    #[test]
+    fn artist_playlist_without_promoted_artist_has_no_owner() {
+        let value: Value = serde_json::from_str(
+            r#"{"items":[{"uuid":"aa-bb","title":"Essenciais","type":"ARTIST","creator":{"id":0},"promotedArtists":[]}]}"#,
+        )
+        .expect("json");
+        let items = map_items("PLAYLIST", &value, 20);
+        assert_eq!(items[0].subtitle, None);
     }
 
     #[test]
