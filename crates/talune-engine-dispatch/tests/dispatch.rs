@@ -1924,6 +1924,17 @@ fn settings_return_defaults_persist_and_validate() {
         budget,
         json!({"key": "cover.cache_budget_mb", "value": 1024})
     );
+    let scrobble = harness
+        .dispatch(methods::SETTINGS_GET, &json!({"key": "scrobble.enabled"}))
+        .unwrap();
+    assert_eq!(scrobble, json!({"key": "scrobble.enabled", "value": false}));
+    let set = harness
+        .dispatch(
+            methods::SETTINGS_SET,
+            &json!({"key": "scrobble.enabled", "value": true}),
+        )
+        .unwrap();
+    assert_eq!(set, json!({"key": "scrobble.enabled", "value": true}));
 
     for legacy in cover_settings::QUALITIES {
         let set = harness
@@ -1964,6 +1975,9 @@ fn settings_return_defaults_persist_and_validate() {
         json!({"key": "cover.cache_budget_mb", "value": "1024"}),
         json!({"key": "cover.cache_budget_mb", "value": null}),
         json!({"key": "cover.cache_budget_mb"}),
+        json!({"key": "scrobble.enabled", "value": "true"}),
+        json!({"key": "scrobble.enabled", "value": 1}),
+        json!({"key": "scrobble.enabled"}),
         json!({"value": true}),
         Value::Null,
     ] {
@@ -2117,13 +2131,22 @@ fn library_path_also_provides_the_settings_store() {
 
 struct FakeLastFm {
     seen: std::sync::Mutex<Vec<Vec<(String, String)>>>,
+    session_override: std::sync::Mutex<Option<String>>,
 }
 
 impl FakeLastFm {
     fn new() -> Self {
         Self {
             seen: std::sync::Mutex::new(Vec::new()),
+            session_override: std::sync::Mutex::new(None),
         }
+    }
+
+    fn fail_session_once(&self, body: &str) {
+        *self
+            .session_override
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(body.to_string());
     }
 
     fn methods(&self) -> Vec<String> {
@@ -2149,9 +2172,15 @@ impl FakeLastFm {
 
     fn body(&self, method: &str) -> String {
         match method {
-            "auth.getSession" => {
-                r#"{"session":{"name":"ouvinte","key":"sessao","subscriber":0}}"#.to_string()
-            }
+            "auth.getToken" => r#"{"token":"token-de-teste"}"#.to_string(),
+            "auth.getSession" => self
+                .session_override
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take()
+                .unwrap_or_else(|| {
+                    r#"{"session":{"name":"ouvinte","key":"sessao","subscriber":0}}"#.to_string()
+                }),
             "track.updateNowPlaying" => r#"{"nowplaying":{}}"#.to_string(),
             "track.scrobble" => r#"{"scrobbles":{"@attr":{"accepted":1}}}"#.to_string(),
             _ => r#"{"error":3,"message":"Invalid Method"}"#.to_string(),
@@ -2280,20 +2309,22 @@ fn scrobble_login_complete_and_logout_use_the_secret_store() {
     let login_id = challenge["login_id"].as_str().unwrap().to_string();
     assert_eq!(login_id.len(), 16);
     let verification_uri = challenge["verification_uri"].as_str().unwrap().to_string();
-    assert!(verification_uri.starts_with(talune_api::lastfm::AUTH_PAGE));
+    assert!(verification_uri.starts_with("https://www.last.fm/api/auth/?"));
     assert!(verification_uri.contains("api_key=chave-publica"));
-    assert!(verification_uri.contains("cb=http%3A%2F%2F127.0.0.1%3A"));
-    assert!(!verification_uri.to_lowercase().contains("token="));
+    assert!(verification_uri.contains("token=token-de-teste"));
+    assert!(!verification_uri.to_lowercase().contains("cb="));
+    assert!(!verification_uri.to_lowercase().contains("sk="));
     assert!(!verification_uri.contains("segredo"));
     assert!(!verification_uri.contains("api_sig"));
     assert!(challenge["expires_in"].as_u64().unwrap() <= 300);
+    assert_eq!(transport.methods(), vec!["auth.getToken".to_string()]);
 
     let challenge_again = harness
         .dispatch(methods::SCROBBLE_LOGIN, &json!({}))
         .unwrap();
     assert_eq!(challenge_again["login_id"], json!(login_id));
     assert_eq!(challenge_again["verification_uri"], json!(verification_uri));
-    assert!(transport.methods().is_empty());
+    assert_eq!(transport.methods(), vec!["auth.getToken".to_string()]);
     let opened = opener.urls.lock().unwrap().clone();
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0], verification_uri);
@@ -2306,6 +2337,7 @@ fn scrobble_login_complete_and_logout_use_the_secret_store() {
         .unwrap_err();
     assert_eq!(error.code, error_codes::INVALID_REQUEST);
 
+    transport.fail_session_once(r#"{"error":14,"message":"Unauthorized Token"}"#);
     let pending = harness
         .dispatch(
             methods::SCROBBLE_COMPLETE,
@@ -2315,19 +2347,16 @@ fn scrobble_login_complete_and_logout_use_the_secret_store() {
     assert_eq!(pending.code, error_codes::UNAUTHORIZED);
     assert!(pending.retryable);
 
-    hit_callback(&verification_uri, "token-de-teste");
-    harness.poll(|| transport.methods() == vec!["auth.getSession".to_string()]);
-    assert!(store
-        .values
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .contains_key(talune_api::lastfm::SESSION_ACCOUNT));
-
     let status = harness
         .dispatch(methods::SCROBBLE_COMPLETE, &json!({"login_id": login_id}))
         .unwrap();
     assert_eq!(status["connected"], json!(true));
     assert_eq!(status["username"], json!("ouvinte"));
+    assert!(store
+        .values
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains_key(talune_api::lastfm::SESSION_ACCOUNT));
 
     harness
         .dispatch(methods::SCROBBLE_LOGOUT, &json!({}))
@@ -2344,31 +2373,6 @@ fn scrobble_login_complete_and_logout_use_the_secret_store() {
     let _ = std::fs::remove_file(path);
 }
 
-fn hit_callback(verification_uri: &str, token: &str) {
-    use std::io::{Read, Write};
-    let url = url::Url::parse(verification_uri).unwrap();
-    let callback = url
-        .query_pairs()
-        .find(|(name, _)| name == "cb")
-        .map(|(_, value)| value.into_owned())
-        .unwrap();
-    assert!(!callback.to_lowercase().contains("token="));
-    let callback = url::Url::parse(&callback).unwrap();
-    let port = callback.port().unwrap();
-    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    let request = format!(
-        "GET {}?token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        callback.path()
-    );
-    stream.write_all(request.as_bytes()).unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-}
-
 #[test]
 fn scrobble_worker_sends_the_pending_queue() {
     let (harness, transport, _opener, store, _path) = harness_with_scrobble();
@@ -2380,6 +2384,7 @@ fn scrobble_worker_sends_the_pending_queue() {
     .save(store.as_ref() as &dyn talune_api::SecretStore)
     .unwrap();
     let library = talune_library::Library::open(&queue_path).unwrap();
+    library.save_scrobble_enabled(true).unwrap();
     library
         .enqueue_scrobble(&talune_library::NewScrobble {
             artist: "Artista".into(),

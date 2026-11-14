@@ -1,6 +1,6 @@
 # Status
 
-Data: 2026-11-14. Fase: core portátil na wire 1.24 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
+Data: 2026-11-14. Fase: core portátil na wire 1.25 para o player; áudio nativo em `talune-audio`; transporte do engine no core; cliente Svelte 5 + Tauri 2 em andamento.
 
 ## Feito
 
@@ -146,20 +146,19 @@ Data: 2026-11-14. Fase: core portátil na wire 1.24 para o player; áudio nativo
   `2026-11-09-artist-enrichment.md` §8,
   `2026-11-09-videos-lastfm-explore.md` §8 e
   `2026-11-09-guest-feeds.md` §8.
-- Scrobble Last.fm opt-in no core (wire 1.19): `scrobble.status`,
+- Scrobble Last.fm opt-in no core, fluxo desktop (2026-11-14, wire 1.25, spec
+  `2026-11-13-lastfm-scrobble.md` com wire aprovada pelo dono em 2026-11-14): `scrobble.status`,
   `scrobble.login`, `scrobble.complete` e `scrobble.logout`, capability
   `scrobble` anunciada só com `TALUNE_LASTFM_API_KEY` e
-  `TALUNE_LASTFM_API_SECRET` e `with_scrobble` (cofre injetado +
+  `TALUNE_LASTFM_API_SECRET` (build-time via `option_env!`, fallback runtime em dev) e `with_scrobble` (cofre injetado +
   `with_library`/`with_settings`). O cliente assinado (MD5, sem dependência
   nova) está em `talune-api/src/lastfm.rs`; a sessão `{ key, username }` fica
   só no `SecretStore` (conta `lastfm.session`); a fila fica na tabela
-  `scrobbles` da `talune-library`, com reenvio e backoff. O login usa o fluxo
-  web com callback de loopback no core: `verification_uri` leva só a chave
-  pública e o `cb`, o token chega ao callback e vira `auth.getSession` assinado
-  dentro do core; `auth.getToken` é proibido. Regra de envio: faixa de 30 s ou
-  mais, 50% ou 4 min, com `now playing` no início da faixa. Sem chave,
+  `scrobbles` da `talune-library`, com envio em lote de até 50 e backoff. O login usa o fluxo
+  desktop: `auth.getToken` no core, `verification_uri` (`api_key` + request token) aberta no navegador do sistema pelo shell, `complete` troca por `auth.getSession`; erro 9 limpa a sessão. Regra de envio: faixa de 30 s ou
+  mais, 50% ou 4 min, com `now playing` no início da faixa. `status` devolve `pending` e `enabled` (`scrobble.enabled`, padrão `false`, em `settings.get/set`). Sem chave,
   `scrobble.*` responde `unsupported_method` com motivo e a capability não
-  aparece. Spec em `docs/specs/2026-11-09-videos-lastfm-explore.md` §8.
+  aparece.
 
 - Coleção extra (wire 1.19): `collection.saveLater`, `collection.saveLaterAdd`,
   `collection.saveLaterRemove` e `collection.purchases` respondem

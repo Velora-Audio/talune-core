@@ -7,14 +7,16 @@ Skills: `spec-driven-development`, `api-and-interface-design`,
 
 ## Status
 
-AGUARDANDO APROVAÇÃO DO DONO. Sem código até aprovação.
+APROVADA PELO DONO em 2026-11-14 (wire 1.25). Em implementação na branch
+`feat/lastfm-scrobble` (de `release/1.1.0`).
 
 ## 0. Contexto e divergência da spec antiga
 
 `docs/specs/2026-11-09-videos-lastfm-explore.md` recomenda Last.fm **IR com
 opt-in** (o "não ir" dela cobre playback de vídeo e capas animadas, não o
 scrobble) e o §8 registra implementação com fluxo **web** com callback de
-loopback, proibindo `auth.getToken`.
+loopback, proibindo `auth.getToken`. O `LastFmClient` e o `ScrobbleService`
+anteriores seguiam esse fluxo.
 
 Esta spec muda o fluxo por decisão do dono: **fluxo desktop**
 (`auth.getToken` → autorização no navegador → `auth.getSession`). O request
@@ -113,8 +115,8 @@ Só adição de campo opcional, método ou capability (regra 2 do protocolo):
 7. Docs: `route.md`, `status.md`, spec do protocolo.
 8. Gate: `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`.
 
-## 9. Perguntas ao dono
+## 9. Decisões do dono (2026-11-14)
 
-1. Fluxo desktop com `auth.getToken` confirmado, substituindo o fluxo web atual?
-2. Chave da API criada e `.env` preenchido (ver `D:\Velora Audio\LASTFM-INSTRUCOES.md`)?
-3. Toggle em `settings` próprio do scrobble ou dentro de chave existente?
+1. Fluxo desktop com `auth.getToken` confirmado — substitui o fluxo web.
+2. Chave da API em `talune-core/.env` (`TALUNE_LASTFM_API_KEY`, `TALUNE_LASTFM_API_SECRET`); binário distribuído embute via `option_env!`, workflows de release passam `secrets.*`.
+3. Toggle próprio: `scrobble.enabled` (padrão `false`) em `settings.get/set`.
