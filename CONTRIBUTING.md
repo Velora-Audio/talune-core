@@ -19,6 +19,14 @@ cargo test
 cargo build --release -p talune-cli
 ```
 
+## Target do Cargo
+
+Não versione `build.target-dir`: caminho absoluto quebra no Windows e no CI.
+Defina `CARGO_TARGET_DIR` no ambiente, apontando para um temporário do SO —
+macOS: `export CARGO_TARGET_DIR="$TMPDIR/cargo-target"` em `~/.zshrc`;
+Linux: `"${XDG_CACHE_HOME:-$HOME/.cache}/cargo-target"` ou `/tmp/cargo-target`;
+Windows: `[Environment]::SetEnvironmentVariable('CARGO_TARGET_DIR', "$env:LOCALAPPDATA\Temp\cargo-target", 'User')` (limpo pelo Sensor de Armazenamento).
+
 ## Regras
 
 - Nenhum segredo em código, log, fixture ou commit.
