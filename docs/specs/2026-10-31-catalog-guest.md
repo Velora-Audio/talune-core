@@ -42,6 +42,7 @@ Nenhum token, URL assinada ou host de API com query foi impresso. O diagnóstico
 - Imagem: `image_id` opaco; `-` vira `/`; URL assinada ou fora de `https://resources.tidal.com/images/{id}/{size}x{size}.jpg` é descartada (item fica sem `image_id`). Template por página: home `[160, 320]`, artista `[160, 320, 480, 750]`, álbum `[80, 160, 320, 640, 1280]`, playlist `[160, 320, 480, 640, 750, 1080]`, em ordem crescente.
 - Biografia: limpeza de marcação (`<...>` removido, espaços colapsados) e teto de 2000 caracteres em `description`.
 - `seed`: ecoado em `CatalogPage.seed`; ordem é a do servidor. `ttl_seconds`: 300 na home e no `more`, 600 nos detalhes. `requires_session` nunca é fabricado; seção pessoal ausente é omitida (forma válida pela spec do protocolo).
+- Dono da playlist (`item_from_v1` `PLAYLIST` → `subtitle`, mesma regra em `search.rs` `playlist_entry`): nome de `creator.name` (ou `creators[0].name`) aparado quando presente; senão por `type`: `USER`/`PUBLIC` → ausente (o payload real traz só `creator.id`, sem endpoint de perfil no normalizador síncrono; nunca inventar `"TIDAL"`), `ARTIST` → `promotedArtists[0].name` (ausente sem ele), `EDITORIAL` → `"TIDAL"`, demais/ausente → ausente. Vale para cartão (home, busca, coleção, `more`) e detalhe (`playlists/{id}`), que passam pelo mesmo `playlist_owner`.
 
 ## 5. Paginação
 
