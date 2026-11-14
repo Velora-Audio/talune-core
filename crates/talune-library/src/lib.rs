@@ -671,6 +671,35 @@ impl Library {
         Ok(artists)
     }
 
+    pub fn album_track_ids(&self, album_id: i64, filter: &Filter) -> Result<Vec<i64>> {
+        let mut statement = self.conn.prepare(
+            "SELECT f.entity_id FROM favorites f
+             LEFT JOIN downloads d ON d.track_id = f.entity_id
+             WHERE f.entity_type = 'track'
+               AND f.album_id = ?1
+               AND (?2 = 0 OR d.track_id IS NOT NULL)
+               AND (?3 IS NULL OR COALESCE(d.quality, f.audio_quality) = ?3)
+               AND (?4 IS NULL OR f.label = ?4)
+             ORDER BY f.created_ms DESC",
+        )?;
+        let rows = statement.query_map(
+            params![
+                album_id.to_string(),
+                i64::from(filter.downloaded),
+                filter.quality.as_deref(),
+                filter.label.as_deref()
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut ids = Vec::new();
+        for row in rows {
+            if let Ok(id) = row?.parse() {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn artist_track_ids(&self, artist_id: i64, filter: &Filter) -> Result<Vec<i64>> {
         let mut statement = self.conn.prepare(
             "SELECT f.entity_id FROM favorites f

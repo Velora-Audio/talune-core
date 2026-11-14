@@ -44,7 +44,7 @@ o código vence: corrija o documento antes de continuar.
 | Player compartilhado (fila, preload, gapless, recuperação, origem, tier de qualidade, volume forçado) | `crates/talune-player` | feito; sem saída de plataforma |
 | SQLite: favoritos/downloads/labels/histórico/fila + listagem paginada (`library.query`) | `talune-library` | feito; spec em [specs/library.md](specs/library.md) |
 | Busca multi-entidade + topResult/autocomplete | `search.rs` | feito |
-| Shuffle com seed/pivot e escopos | `queue.rs` + CLI | feito |
+| Shuffle com seed/pivot e escopos | `crates/talune-engine-dispatch` (`queue.rs`, `scope.rs`) + CLI | feito; `play`/`queue.shuffle` com `scope`, `scope` no snapshot e na persistência, unshuffle mantém faixa e escopo (wire 1.24) |
 | `resume` | CLI + library | feito |
 | Histórico de reprodução | engine nativo aposentado | feito |
 | Letras (texto e sincronizada) | `v1.rs` + CLI | feito |
@@ -69,7 +69,7 @@ o código vence: corrija o documento antes de continuar.
 | Coleção extra (`collection.saveLater*`, `collection.purchases`) | `talune-engine-dispatch/src/lib.rs` | `unsupported_method` com motivo e sem `collection.extras`; falta fonte em `talune-api` ([spec](specs/2026-11-09-collection-extra.md) §8) |
 | Mixes do usuário (wire 1.21) | `talune-api/src/catalog.rs`, `talune-engine-dispatch/src/catalog.rs` | feito; `collection.mixes { limit?, cursor? }` lê `pages/my_collection_my_mixes` (BROWSER, fallback DESKTOP), filtra seções `mix_list` e reaproveita `CatalogPage`; capa em ticket, cursor de `catalog.more`, `unauthorized` sem sessão e capability `collection.mixes` só com `Catalog` ([spec](specs/2026-11-09-colecao-mixes.md) §8) |
 | Feed de novidades (wire 1.22) | `talune-api/src/catalog.rs`, `talune-engine-dispatch/src/catalog.rs` | feito; `collection.feed { limit? }` lê `feed/activities` na base openapi, normaliza lançamentos e mixes em `CollectionFeedResult` com `seen` e `unseen_total`, pula atividade desconhecida ou sem parse, exige sessão e anuncia `collection.feed` só com `Catalog` ([spec](specs/2026-11-10-feed-por-atividade.md) §8) |
-| Contrato de mensagens | `talune-protocol` | wire 1.23 (crate 1.0.0); core consome 1.0.0 |
+| Contrato de mensagens | `talune-protocol` | wire 1.24 (crate 1.0.0); core consome 1.0.0 |
 | Metadado da faixa gravado em Recentes e histórico | `crates/talune-engine-dispatch` | feito; `observe_player_event` completa título, artista, álbum, capa e duração por `tracks/{id}` quando o `track.started` vem sem metadado; falha mantém o comportamento anterior ([spec](specs/2026-11-11-metadado-da-faixa-no-track-started.md)) |
 | Capa da coleção nos Recentes | `crates/talune-engine-dispatch/src/covers.rs`, `library.rs`, `talune-library` | feito; origem `playlist` (mix incluído) grava a capa da coleção memorizada das páginas do catálogo e só cai na capa da faixa quando desconhecida; `library.recents` omite ticket `t:` expirado; sem rede nova e sem mudança de wire; detalhe cuja capa é a de uma das faixas não substitui a do cartão e `collection.feed` alimenta a memória ([spec](specs/2026-11-11-capa-da-colecao-nos-recentes.md) §6) |
 | Faixa salva no `status`/`track.started` (wire 1.23) | `crates/talune-engine-dispatch` | feito; `saved?` do espelho local (`SavedState`), `wire_event` enriquece o evento; sem biblioteca ou marca o campo sai ausente ([spec](specs/2026-11-11-faixa-salva-no-status.md)) |
@@ -108,13 +108,7 @@ Não afirmar que existe:
 - Letras por palavra ou sílaba.
 - Atmos, DRM, Widevine, PlayReady ou FairPlay.
 - Playlist local própria.
-- `queue.shuffle` com `scope`: a spec unificada pede resolver o item, montar
-  a fila e devolver `source`. O código ignora `scope` e embaralha a fila
-  atual. Parado: a biblioteca não guarda ordem original de álbum nem faixas
-  de playlist, e a spec não decide catálogo contra favoritos locais, o
-  algoritmo do índice do artista, o `title` de `source` da biblioteca, nem
-  quando responder `unauthorized` ("sessão necessária") ou `not_found`.
-  Sem persistência de seed/pivô/escopo, que já era pendência.
+- Toggle de shuffle e ação "Shuffle artista" na UI do cliente (o core já expõe `shuffled` e `scope` em `queue.get`; a UI só encena o estado).
 - Detalhe de mix no catálogo: o core resolve o item (`playlist` com
   `subtype=mix`) por `pages/mix?mixId=...` com fallback `playlists/{id}`
   ([home personalizada](specs/2026-11-01-home-personalized.md) §8); capa da

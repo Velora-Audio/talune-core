@@ -30,6 +30,7 @@ mod covers;
 mod images;
 mod library;
 mod queue;
+mod scope;
 mod scrobble;
 mod search;
 mod settings;
@@ -318,10 +319,11 @@ impl Dispatcher {
         } else {
             None
         };
+        let scope = serde_json::from_str(&state.scope).ok();
         self.queue
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .restore(&state.tracks, original, state.seed);
+            .restore(&state.tracks, original, state.seed, scope);
         let repeat = Repeat::parse(&state.repeat).unwrap_or(Repeat::Off);
         self.player.restore(
             state.tracks.clone(),
@@ -341,6 +343,10 @@ impl Dispatcher {
         let status = self.player.snapshot();
         let state = self.queue.lock().unwrap_or_else(|error| error.into_inner());
         let seed = state.seed();
+        let scope = state
+            .scope()
+            .and_then(|scope| serde_json::to_string(scope).ok())
+            .unwrap_or_default();
         Some(PersistedQueue {
             tracks: view.tracks,
             index: view.index,
@@ -356,6 +362,7 @@ impl Dispatcher {
             } else {
                 Vec::new()
             },
+            scope,
             ..Default::default()
         })
     }
@@ -472,6 +479,12 @@ impl Dispatcher {
             }
             methods::PLAY => {
                 let parsed = play_params(params)?;
+                if let Some(scope) = parsed.scope.clone() {
+                    return self.play_scoped(parsed, scope).await;
+                }
+                if params.get("scope").is_some() {
+                    return Err(invalid("scope inválido"));
+                }
                 if parsed.tracks.is_empty() {
                     return Err(ProtocolError::new(error_codes::QUEUE_EMPTY, "tracks vazio"));
                 }
@@ -522,6 +535,13 @@ impl Dispatcher {
                 Ok(json!({}))
             }
             methods::QUEUE_SHUFFLE => {
+                let scope = scope_of(params);
+                if params.get("scope").is_some() && scope.is_none() {
+                    return Err(invalid("scope inválido"));
+                }
+                if let Some(scope) = scope {
+                    return self.queue_shuffle_scoped(scope, params).await;
+                }
                 let view = self.player.queue();
                 let status = self.player.snapshot();
                 let is_playing = status.track_id.is_some()
@@ -867,6 +887,101 @@ impl Dispatcher {
         serde_json::to_value(state.snapshot(view.tracks, view.index, view.source))
             .unwrap_or(Value::Null)
     }
+
+    async fn play_scoped(
+        &self,
+        parsed: PlayParams,
+        scope: talune_protocol::payloads::QueueShuffleScope,
+    ) -> Result<Value, ProtocolError> {
+        if !scope.is_valid() {
+            return Err(invalid("scope inválido"));
+        }
+        let order_seed = scope.seed.unwrap_or_else(rand::random::<u32>);
+        let resolved = scope::resolve(
+            self.catalog.as_ref(),
+            self.library_path.as_deref(),
+            &scope,
+            order_seed,
+        )
+        .await?;
+        let (tracks, index) = if parsed.shuffle == Some(true) {
+            let pivot = parsed
+                .index
+                .and_then(|index| resolved.tracks.get(index).copied());
+            let result = self
+                .queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .shuffle_scoped(&resolved.tracks, order_seed, pivot, resolved.scope.clone());
+            (result.tracks, 0)
+        } else {
+            let index = parsed.index.unwrap_or(0);
+            if index >= resolved.tracks.len() {
+                return Err(ProtocolError::new(
+                    error_codes::INVALID_REQUEST,
+                    "index fora da fila",
+                ));
+            }
+            self.queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .mount(&resolved.tracks, resolved.scope.clone());
+            (resolved.tracks, index)
+        };
+        self.player.play(PlayRequest {
+            tracks,
+            index,
+            quality: parsed.quality,
+            device: parsed.device,
+            autoplay: parsed.autoplay.unwrap_or(false),
+            exclusive: parsed.exclusive.unwrap_or(false),
+            start_seconds: sanitize_start_seconds(parsed.start_seconds),
+            max_seconds: parsed.max_seconds,
+            source: Some(resolved.source),
+        });
+        self.persist_queue(true);
+        Ok(json!({}))
+    }
+
+    async fn queue_shuffle_scoped(
+        &self,
+        scope: talune_protocol::payloads::QueueShuffleScope,
+        params: &Value,
+    ) -> Result<Value, ProtocolError> {
+        let parsed: talune_protocol::payloads::QueueShuffleParams =
+            serde_json::from_value(params.clone()).map_err(|_| invalid("params inválidos"))?;
+        let order_seed = parsed
+            .seed
+            .or(scope.seed)
+            .unwrap_or_else(rand::random::<u32>);
+        let resolved = scope::resolve(
+            self.catalog.as_ref(),
+            self.library_path.as_deref(),
+            &scope,
+            order_seed,
+        )
+        .await?;
+        let view = self.player.queue();
+        let status = self.player.snapshot();
+        let is_playing =
+            status.track_id.is_some() && status.status != talune_protocol::playback_states::STOPPED;
+        let pivot = match parsed.pivot {
+            Some(explicit) => explicit,
+            None if is_playing => view.tracks.get(view.index).copied(),
+            None => None,
+        };
+        let mut result = self
+            .queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .shuffle_scoped(&resolved.tracks, order_seed, pivot, resolved.scope.clone());
+        result.source = Some(resolved.source.clone());
+        self.player
+            .set_queue(result.tracks.clone(), result.index, Some(resolved.source));
+        self.persist_queue(true);
+        serde_json::to_value(&result)
+            .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "shuffle inválido"))
+    }
 }
 
 fn invalid(message: impl Into<String>) -> ProtocolError {
@@ -931,6 +1046,12 @@ fn queue_set_params(params: &Value) -> Result<QueueSetParams, ProtocolError> {
     map.insert("tracks".to_string(), Value::from(tracks_param(params)));
     map.entry("index".to_string()).or_insert(Value::from(0));
     serde_json::from_value(Value::Object(map)).map_err(|_| invalid("params inválidos"))
+}
+
+fn scope_of(params: &Value) -> Option<talune_protocol::payloads::QueueShuffleScope> {
+    params
+        .get("scope")
+        .and_then(|scope| serde_json::from_value(scope.clone()).ok())
 }
 
 fn sanitize_start_seconds(start: Option<f64>) -> f64 {

@@ -7,6 +7,10 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Added
+
+- Shuffle por escopo fim-a-fim e shuffle de artista (wire 1.24, `talune-protocol` 1.0.0). `play` com `scope` monta a fila a partir da base do escopo; `queue.shuffle` com `scope` resolve e embaralha sempre; `queue.get` devolve `scope`; `queue.unshuffle` restaura a ordem original mantendo a faixa atual e o `scope`. Resolução em `crates/talune-engine-dispatch/src/scope.rs` com `Library::album_track_ids` novo: coleção sem teto (limite de segurança 20.000), álbum prefere catálogo, artista prefere favoritas locais, playlist sempre do catálogo, escolha por FNV-1a, `container` validado contra a base. Persistência de `scope` em `queue_state` com restauração no boot. Specs em `docs/specs/2026-11-11-shuffle-por-contexto.md` e `2026-11-02-queue-shuffle-scope.md`. Requer `talune-protocol` com wire 1.24.
+
 ### Fixed
 
 - Dono da playlist deixava de ser `"TIDAL"` para playlist de usuário. `playlist_owner` (`crates/talune-api/src/catalog.rs`) caía no fallback incondicional `Some("TIDAL")` quando `creator.name` vinha vazio ou ausente — o formato real do payload (`creator: {id}`, sem `name`; fixtures em `labs/refs`, só leitura). Agora: nome de `creator.name`/`creators[0].name` aparado quando presente; senão por `type`: `USER`/`PUBLIC` → ausente, `ARTIST` → `promotedArtists[0].name`, `EDITORIAL` → `"TIDAL"`. `search.rs` (`playlist_entry`) usa a mesma função. Vale para cartão (home, busca, coleção, `more`) e detalhe, que passam pelo mesmo ponto. Sem endpoint de perfil no normalizador síncrono, `USER` sem nome fica sem subtítulo em vez de inventar dono; resolver `creator.id` por rede segue WIP. Wire inalterada. Testes: 7 em `catalog.rs`, 3 em `search.rs` ([spec](docs/specs/2026-10-31-catalog-guest.md) §4).

@@ -1,7 +1,8 @@
 use serde_json::Value;
 use talune_player::shuffle_tracks;
 use talune_protocol::payloads::{
-    QueueShuffleParams, QueueShuffleResult, QueueSnapshot, QueueSource, QueueUnshuffleResult,
+    QueueShuffleParams, QueueShuffleResult, QueueShuffleScope, QueueSnapshot, QueueSource,
+    QueueUnshuffleResult,
 };
 use talune_protocol::{error_codes, ProtocolError};
 
@@ -10,6 +11,7 @@ pub struct QueueState {
     original: Vec<i64>,
     order: Vec<i64>,
     seed: Option<u32>,
+    scope: Option<QueueShuffleScope>,
 }
 
 impl QueueState {
@@ -17,18 +19,35 @@ impl QueueState {
         self.original = tracks.to_vec();
         self.order = tracks.to_vec();
         self.seed = None;
+        self.scope = None;
     }
 
-    pub fn restore(&mut self, tracks: &[i64], original: Option<&[i64]>, seed: Option<u32>) {
+    pub fn mount(&mut self, tracks: &[i64], scope: QueueShuffleScope) {
+        self.reset(tracks);
+        self.scope = Some(scope);
+    }
+
+    pub fn restore(
+        &mut self,
+        tracks: &[i64],
+        original: Option<&[i64]>,
+        seed: Option<u32>,
+        scope: Option<QueueShuffleScope>,
+    ) {
         self.order = tracks.to_vec();
         self.original = original
             .map(|tracks| tracks.to_vec())
             .unwrap_or_else(|| tracks.to_vec());
         self.seed = seed;
+        self.scope = scope;
     }
 
     pub fn seed(&self) -> Option<u32> {
         self.seed
+    }
+
+    pub fn scope(&self) -> Option<&QueueShuffleScope> {
+        self.scope.as_ref()
     }
 
     pub fn original(&self) -> &[i64] {
@@ -46,6 +65,27 @@ impl QueueState {
         }
         self.order = shuffle_tracks(&self.original, seed, pivot);
         self.seed = Some(seed);
+        self.scope = None;
+        QueueShuffleResult {
+            tracks: self.order.clone(),
+            index: 0,
+            seed,
+            shuffled: true,
+            source: None,
+        }
+    }
+
+    pub fn shuffle_scoped(
+        &mut self,
+        base: &[i64],
+        seed: u32,
+        pivot: Option<i64>,
+        scope: QueueShuffleScope,
+    ) -> QueueShuffleResult {
+        self.original = base.to_vec();
+        self.order = shuffle_tracks(base, seed, pivot);
+        self.seed = Some(seed);
+        self.scope = Some(scope);
         QueueShuffleResult {
             tracks: self.order.clone(),
             index: 0,
@@ -82,6 +122,7 @@ impl QueueState {
             seed: self.seed,
             shuffled: Some(self.seed.is_some()),
             source,
+            scope: self.scope.clone(),
         }
     }
 }
@@ -122,9 +163,14 @@ mod tests {
     use super::{play_shuffled, shuffle, QueueState};
     use serde_json::json;
     use talune_protocol::error_codes;
+    use talune_protocol::payloads::QueueShuffleScope;
 
     fn tracks() -> Vec<i64> {
         (1..=6).collect()
+    }
+
+    fn scope() -> QueueShuffleScope {
+        serde_json::from_value(json!({"kind": "albums", "seed": 7})).unwrap()
     }
 
     #[test]
@@ -316,6 +362,48 @@ mod tests {
             let error = shuffle(&mut state, &tracks(), 0, true, &params).unwrap_err();
             assert_eq!(error.code, error_codes::INVALID_REQUEST);
         }
+    }
+
+    #[test]
+    fn shuffle_scoped_records_scope_and_unshuffle_keeps_it() {
+        let mut state = QueueState::default();
+        let result = state.shuffle_scoped(&tracks(), 9, None, scope());
+        assert_eq!(result.seed, 9);
+        assert!(result.shuffled);
+        let snapshot = state.snapshot(result.tracks.clone(), 0, None);
+        assert_eq!(snapshot.seed, Some(9));
+        assert_eq!(snapshot.scope.as_ref().unwrap().kind, "albums");
+
+        let back = state.unshuffle(None);
+        assert_eq!(back.tracks, tracks());
+        assert!(!back.shuffled);
+        assert_eq!(state.scope().unwrap().kind, "albums");
+        let snapshot = state.snapshot(back.tracks, 0, None);
+        assert_eq!(snapshot.shuffled, Some(false));
+        assert_eq!(snapshot.scope.as_ref().unwrap().kind, "albums");
+    }
+
+    #[test]
+    fn plain_shuffle_clears_a_previous_scope() {
+        let mut state = QueueState::default();
+        state.shuffle_scoped(&tracks(), 9, None, scope());
+        assert!(state.scope().is_some());
+        shuffle(&mut state, &tracks(), 0, true, &json!({"seed": 3})).unwrap();
+        assert_eq!(state.scope(), None);
+        let snapshot = state.snapshot(tracks(), 0, None);
+        assert_eq!(snapshot.scope, None);
+    }
+
+    #[test]
+    fn mount_records_scope_without_shuffling() {
+        let mut state = QueueState::default();
+        state.mount(&tracks(), scope());
+        let snapshot = state.snapshot(tracks(), 2, None);
+        assert_eq!(snapshot.seed, None);
+        assert_eq!(snapshot.shuffled, Some(false));
+        assert_eq!(snapshot.scope.as_ref().unwrap().kind, "albums");
+        let back = state.unshuffle(Some(3));
+        assert_eq!(back.index, 2);
     }
 
     #[test]
