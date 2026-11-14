@@ -1,27 +1,23 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use talune_api::lastfm::{self, LastFmClient, LastFmSession, ScrobbleTrack, LOGIN_TTL_SECS};
+use talune_api::lastfm::{self, LastFmClient, LastFmError, LastFmSession, ScrobbleTrack};
 use talune_api::{BrowserOpener, SecretStore, V1Client};
 use talune_library::{Library, NewScrobble};
 use talune_player::{Player, PlayerEvent};
 use talune_protocol::payloads::{ScrobbleChallenge, ScrobbleCompleteParams, ScrobbleStatus};
-use talune_protocol::{error_codes, methods, playback_states, ProtocolError};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use talune_protocol::{error_codes, methods, playback_states, scrobble_settings, ProtocolError};
 
 const FLUSH_INTERVAL: Duration = Duration::from_secs(2);
-const CALLBACK_PATH: &str = "/lastfm/";
-const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct PendingLogin {
+    token: String,
     verification_uri: String,
     expires_at: Instant,
-    authorized: bool,
 }
 
 struct CurrentTrack {
@@ -60,7 +56,6 @@ pub struct ScrobbleService {
     pending: Mutex<HashMap<String, PendingLogin>>,
     current: Mutex<Option<CurrentTrack>>,
     started: AtomicBool,
-    epoch: AtomicU64,
 }
 
 impl ScrobbleService {
@@ -82,7 +77,6 @@ impl ScrobbleService {
             pending: Mutex::new(HashMap::new()),
             current: Mutex::new(None),
             started: AtomicBool::new(false),
-            epoch: AtomicU64::new(0),
         }
     }
 
@@ -90,11 +84,28 @@ impl ScrobbleService {
         &self.client
     }
 
+    fn enabled(&self) -> bool {
+        Library::open(&self.library_path)
+            .ok()
+            .and_then(|library| library.load_scrobble_enabled().ok())
+            .unwrap_or(scrobble_settings::DEFAULT_ENABLED)
+    }
+
+    fn waiting(&self) -> u32 {
+        Library::open(&self.library_path)
+            .ok()
+            .and_then(|library| library.scrobbles_waiting().ok())
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(0)
+    }
+
     fn status(&self) -> Result<ScrobbleStatus, ProtocolError> {
         let session = LastFmSession::load(self.store.as_ref()).map_err(store_failure)?;
         Ok(ScrobbleStatus {
             connected: session.is_some(),
             username: session.map(|session| session.username),
+            pending: Some(self.waiting()),
+            enabled: Some(self.enabled()),
         })
     }
 
@@ -102,43 +113,28 @@ impl ScrobbleService {
         if let Some(challenge) = self.reusable_login() {
             return Ok(challenge);
         }
-        let listener = TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .map_err(|_| internal("callback local do Last.fm indisponível"))?;
-        let port = listener
-            .local_addr()
-            .map_err(|_| internal("callback local do Last.fm indisponível"))?
-            .port();
-        let login_id = lastfm::login_id();
-        let callback = format!("http://127.0.0.1:{port}{CALLBACK_PATH}{login_id}");
-        let verification_uri = self.client.authorization_url(&callback);
+        let token = self.client.token().await.map_err(login_failure)?;
+        let verification_uri = self.client.authorization_url(&token);
         if !self.opener.open(&verification_uri) {
             return Err(internal("não foi possível abrir o navegador"));
         }
-        let expires_at = Instant::now() + Duration::from_secs(LOGIN_TTL_SECS);
+        let login_id = lastfm::login_id();
+        let expires_at = Instant::now() + Duration::from_secs(lastfm::LOGIN_TTL_SECS);
         self.pending
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(
                 login_id.clone(),
                 PendingLogin {
+                    token,
                     verification_uri: verification_uri.clone(),
                     expires_at,
-                    authorized: false,
                 },
             );
-        let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
-        let service = self.clone();
-        let pending_id = login_id.clone();
-        tokio::spawn(async move {
-            service
-                .accept_callback(listener, pending_id, expires_at, epoch)
-                .await;
-        });
         Ok(ScrobbleChallenge {
             login_id,
             verification_uri,
-            expires_in: LOGIN_TTL_SECS,
+            expires_in: lastfm::LOGIN_TTL_SECS,
         })
     }
 
@@ -157,139 +153,64 @@ impl ScrobbleService {
         Some(ScrobbleChallenge {
             login_id,
             verification_uri: entry.verification_uri.clone(),
-            expires_in: remaining.min(LOGIN_TTL_SECS),
+            expires_in: remaining.min(lastfm::LOGIN_TTL_SECS),
         })
     }
 
-    async fn accept_callback(
-        self: Arc<Self>,
-        listener: TcpListener,
-        login_id: String,
-        expires_at: Instant,
-        epoch: u64,
-    ) {
-        loop {
-            let remaining = expires_at.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                self.expire_login(&login_id);
-                return;
-            }
-            let Ok(accepted) = tokio::time::timeout(remaining, listener.accept()).await else {
-                self.expire_login(&login_id);
-                return;
-            };
-            let Ok((mut socket, _)) = accepted else {
-                return;
-            };
-            let mut buffer = vec![0u8; 8192];
-            let Ok(Ok(read)) =
-                tokio::time::timeout(CALLBACK_READ_TIMEOUT, socket.read(&mut buffer)).await
-            else {
-                continue;
-            };
-            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
-            let target = request
-                .lines()
-                .next()
-                .and_then(|line| line.split_whitespace().nth(1))
-                .unwrap_or_default()
-                .to_owned();
-            let Some(token) = callback_token(&target) else {
-                let _ = respond(&mut socket, "400 Bad Request", "Callback inválido").await;
-                continue;
-            };
-            if self.epoch.load(Ordering::SeqCst) != epoch {
-                let _ = respond(&mut socket, "409 Conflict", "Login cancelado").await;
-                return;
-            }
-            match self.client.session(&token).await {
-                Ok(session) => {
-                    if self.epoch.load(Ordering::SeqCst) != epoch {
-                        let _ = respond(&mut socket, "409 Conflict", "Login cancelado").await;
-                        return;
-                    }
-                    if session.save(self.store.as_ref()).is_err() {
-                        let _ = respond(
-                            &mut socket,
-                            "500 Internal Server Error",
-                            "Cofre indisponível",
-                        )
-                        .await;
-                    } else if self.authorize(&login_id) {
-                        let _ = respond(
-                            &mut socket,
-                            "200 OK",
-                            "Talune conectado ao Last.fm. Pode fechar esta aba.",
-                        )
-                        .await;
-                    }
-                    return;
-                }
-                Err(error) if error.retryable() => {
-                    let _ = respond(&mut socket, "503 Service Unavailable", "Tente de novo").await;
-                    continue;
-                }
-                Err(_) => {
-                    let _ = respond(&mut socket, "400 Bad Request", "Token recusado").await;
-                    return;
-                }
-            }
-        }
-    }
-
-    fn authorize(&self, login_id: &str) -> bool {
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        match pending.get_mut(login_id) {
-            Some(entry) if entry.expires_at > Instant::now() => {
-                entry.authorized = true;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn expire_login(&self, login_id: &str) {
-        self.pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(login_id);
-    }
-
     async fn complete(&self, login_id: &str) -> Result<ScrobbleStatus, ProtocolError> {
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let Some(entry) = pending.get(login_id) else {
-            return Err(ProtocolError::new(
-                error_codes::INVALID_REQUEST,
-                "login do Last.fm inválido",
-            ));
+        let token = {
+            let mut pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(entry) = pending.get(login_id) else {
+                return Err(ProtocolError::new(
+                    error_codes::INVALID_REQUEST,
+                    "login do Last.fm inválido",
+                ));
+            };
+            if entry.expires_at <= Instant::now() {
+                pending.remove(login_id);
+                return Err(ProtocolError::new(
+                    error_codes::INVALID_REQUEST,
+                    "login do Last.fm expirado",
+                ));
+            }
+            entry.token.clone()
         };
-        if entry.expires_at <= Instant::now() {
-            pending.remove(login_id);
-            return Err(ProtocolError::new(
-                error_codes::INVALID_REQUEST,
-                "login do Last.fm expirado",
-            ));
-        }
-        if !entry.authorized {
-            return Err(ProtocolError::new(
+        match self.client.session(&token).await {
+            Ok(session) => {
+                session.save(self.store.as_ref()).map_err(store_failure)?;
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(login_id);
+                self.status()
+            }
+            Err(LastFmError::TokenPending) => Err(ProtocolError::new(
                 error_codes::UNAUTHORIZED,
                 "aguardando autorização no navegador",
             )
-            .retryable());
+            .retryable()),
+            Err(LastFmError::RateLimited(_) | LastFmError::Network) => Err(ProtocolError::new(
+                error_codes::INTERNAL,
+                "Last.fm indisponível, tente de novo",
+            )
+            .retryable()),
+            Err(_) => {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(login_id);
+                Err(ProtocolError::new(
+                    error_codes::INVALID_REQUEST,
+                    "login do Last.fm recusado",
+                ))
+            }
         }
-        pending.remove(login_id);
-        drop(pending);
-        self.status()
     }
 
     fn logout(&self) -> Result<(), ProtocolError> {
-        self.epoch.fetch_add(1, Ordering::SeqCst);
         self.pending
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -381,6 +302,9 @@ impl ScrobbleService {
     }
 
     fn on_position(&self, position_ms: u64, duration_ms: u64) {
+        if !self.enabled() || !self.connected() {
+            return;
+        }
         let mut guard = self
             .current
             .lock()
@@ -393,9 +317,7 @@ impl ScrobbleService {
         };
         let played_at = current.played_at;
         drop(guard);
-        if self.connected() {
-            self.enqueue(&track, played_at);
-        }
+        self.enqueue(&track, played_at);
     }
 
     fn enqueue(&self, track: &ScrobbleTrack, played_at: u64) {
@@ -426,6 +348,9 @@ impl ScrobbleService {
     }
 
     async fn flush(&self) {
+        if !self.enabled() {
+            return;
+        }
         let Some(session) = LastFmSession::load(self.store.as_ref()).ok().flatten() else {
             return;
         };
@@ -463,24 +388,38 @@ impl ScrobbleService {
         let Ok(pending) = library.pending_scrobbles(lastfm::BATCH_LIMIT as u32) else {
             return;
         };
-        for entry in pending {
-            let track = ScrobbleTrack {
-                artist: entry.artist,
-                title: entry.title,
-                album: entry.album,
-                duration_ms: entry.duration_ms,
-            };
-            match self
-                .client
-                .scrobble(&session.key, &track, entry.played_at)
-                .await
-            {
-                Ok(()) => {
+        if pending.is_empty() {
+            return;
+        }
+        let entries: Vec<(ScrobbleTrack, u64)> = pending
+            .iter()
+            .map(|entry| {
+                (
+                    ScrobbleTrack {
+                        artist: entry.artist.clone(),
+                        title: entry.title.clone(),
+                        album: entry.album.clone(),
+                        duration_ms: entry.duration_ms,
+                    },
+                    entry.played_at,
+                )
+            })
+            .collect();
+        match self.client.scrobble_batch(&session.key, &entries).await {
+            Ok(()) => {
+                for entry in &pending {
                     let _ = library.mark_scrobble_sent(entry.id);
                 }
-                Err(_) => {
+            }
+            Err(LastFmError::SessionInvalid) => {
+                let _ = LastFmSession::clear(self.store.as_ref());
+                for entry in &pending {
                     let _ = library.mark_scrobble_failed(entry.id);
-                    break;
+                }
+            }
+            Err(_) => {
+                for entry in &pending {
+                    let _ = library.mark_scrobble_failed(entry.id);
                 }
             }
         }
@@ -519,28 +458,20 @@ pub async fn dispatch(
     }
 }
 
-fn callback_token(target: &str) -> Option<String> {
-    let query = target.split_once('?')?.1;
-    url::form_urlencoded::parse(query.as_bytes())
-        .find(|(name, _)| name == "token")
-        .map(|(_, value)| value.into_owned())
-        .filter(|token| !token.is_empty())
-}
-
-async fn respond(
-    socket: &mut tokio::net::TcpStream,
-    status: &str,
-    message: &str,
-) -> std::io::Result<()> {
-    let body = format!(
-        "<html><body style='background:#0b0b0f;color:#fff;font-family:sans-serif'><h2>{message}</h2></body></html>"
-    );
-    let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    socket.write_all(response.as_bytes()).await?;
-    socket.shutdown().await
+fn login_failure(error: LastFmError) -> ProtocolError {
+    match error {
+        LastFmError::RateLimited(_) | LastFmError::Network => {
+            ProtocolError::new(error_codes::INTERNAL, "Last.fm indisponível, tente de novo")
+                .retryable()
+        }
+        LastFmError::Rejected(message) => ProtocolError::new(error_codes::INTERNAL, message),
+        LastFmError::TokenPending => {
+            ProtocolError::new(error_codes::INTERNAL, "token do Last.fm inválido")
+        }
+        LastFmError::SessionInvalid | LastFmError::Decode => {
+            ProtocolError::new(error_codes::INTERNAL, "resposta inválida do Last.fm")
+        }
+    }
 }
 
 fn now_secs() -> u64 {
@@ -566,6 +497,9 @@ fn to_json(value: impl serde::Serialize) -> Result<Value, ProtocolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex as StdMutex;
+    use talune_api::lastfm::{LastFmFuture, LastFmResponse, LastFmTransport};
 
     fn current(duration_ms: u64) -> CurrentTrack {
         CurrentTrack {
@@ -630,5 +564,338 @@ mod tests {
         });
         assert_eq!(track.observe(60_000, 60_000), None);
         assert!(!track.scrobbled);
+    }
+
+    struct MapStore {
+        values: StdMutex<HashMap<String, String>>,
+    }
+
+    impl MapStore {
+        fn named() -> Arc<Self> {
+            Arc::new(Self {
+                values: StdMutex::new(HashMap::new()),
+            })
+        }
+    }
+
+    impl SecretStore for MapStore {
+        fn load(&self, account: &str) -> anyhow::Result<Option<String>> {
+            Ok(self
+                .values
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(account)
+                .cloned())
+        }
+
+        fn save(&self, account: &str, value: &str) -> anyhow::Result<()> {
+            self.values
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(account.to_owned(), value.to_owned());
+            Ok(())
+        }
+
+        fn clear(&self, account: &str) -> anyhow::Result<()> {
+            self.values
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(account);
+            Ok(())
+        }
+    }
+
+    struct ScriptTransport {
+        bodies: StdMutex<Vec<String>>,
+        seen: StdMutex<Vec<Vec<(String, String)>>>,
+    }
+
+    impl ScriptTransport {
+        fn named(bodies: Vec<&str>) -> Arc<Self> {
+            Arc::new(Self {
+                bodies: StdMutex::new(bodies.into_iter().map(str::to_owned).collect()),
+                seen: StdMutex::new(Vec::new()),
+            })
+        }
+
+        fn methods(&self) -> Vec<Option<String>> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .iter()
+                .map(|params| {
+                    params
+                        .iter()
+                        .find(|(name, _)| name == "method")
+                        .map(|(_, value)| value.clone())
+                })
+                .collect()
+        }
+    }
+
+    impl LastFmTransport for ScriptTransport {
+        fn call<'a>(&'a self, params: &'a [(String, String)]) -> LastFmFuture<'a> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(params.to_vec());
+            let body = self
+                .bodies
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(0);
+            Box::pin(async move {
+                Ok(LastFmResponse {
+                    status: 200,
+                    retry_after: None,
+                    body,
+                })
+            })
+        }
+    }
+
+    struct OpenBrowser {
+        seen: StdMutex<Vec<String>>,
+    }
+
+    impl OpenBrowser {
+        fn named() -> Arc<Self> {
+            Arc::new(Self {
+                seen: StdMutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl BrowserOpener for OpenBrowser {
+        fn open(&self, url: &str) -> bool {
+            self.seen
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(url.to_owned());
+            true
+        }
+    }
+
+    struct StubFactory;
+
+    impl talune_player::OutputFactory for StubFactory {
+        fn open(
+            &mut self,
+            _format: talune_player::AudioFormat,
+            _device: Option<&str>,
+            _mode: talune_player::OutputMode,
+        ) -> Result<Box<dyn talune_player::Output>, talune_player::OutputError> {
+            Err(talune_player::OutputError::Other("sem saída".to_string()))
+        }
+
+        fn devices(
+            &self,
+        ) -> Result<Vec<talune_protocol::payloads::DeviceInfo>, talune_player::OutputError>
+        {
+            Ok(Vec::new())
+        }
+    }
+
+    struct StubResolver;
+
+    impl talune_player::Resolver for StubResolver {
+        fn load(&self, _track_id: i64, _quality: &str) -> talune_player::LoadFuture {
+            Box::pin(async { Err(anyhow::anyhow!("sem faixa")) })
+        }
+    }
+
+    fn test_player() -> Arc<Player> {
+        Arc::new(
+            Player::new(
+                Box::new(StubFactory),
+                Arc::new(StubResolver),
+                tokio::runtime::Handle::current(),
+            )
+            .expect("player"),
+        )
+    }
+
+    fn service(
+        transport: Arc<ScriptTransport>,
+        store: Arc<MapStore>,
+        path: PathBuf,
+    ) -> (Arc<ScrobbleService>, Arc<OpenBrowser>) {
+        let browser = OpenBrowser::named();
+        let client =
+            LastFmClient::new("chave-publica", "segredo").with_transport(transport.clone());
+        let player = test_player();
+        let service = Arc::new(ScrobbleService::new(
+            client,
+            None,
+            store,
+            path,
+            player,
+            browser.clone(),
+        ));
+        (service, browser)
+    }
+
+    fn temp_library(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "talune-scrobble-test-{}-{}.sqlite",
+            name,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    #[tokio::test]
+    async fn login_opens_the_desktop_authorization_url() {
+        let path = temp_library("login");
+        let transport = ScriptTransport::named(vec![r#"{"token":"pedido-abc"}"#]);
+        let store = MapStore::named();
+        let (service, browser) = service(transport, store, path.clone());
+        let challenge = service.login().await.expect("login");
+        assert!(!challenge.login_id.is_empty());
+        assert_eq!(challenge.expires_in, lastfm::LOGIN_TTL_SECS);
+        assert!(challenge.verification_uri.contains("api_key=chave-publica"));
+        assert!(challenge.verification_uri.contains("token=pedido-abc"));
+        assert_eq!(browser.seen.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn login_reuses_a_pending_challenge_without_new_network() {
+        let path = temp_library("reuse");
+        let transport = ScriptTransport::named(vec![r#"{"token":"pedido-abc"}"#]);
+        let store = MapStore::named();
+        let (service, _) = service(transport.clone(), store, path.clone());
+        let first = service.login().await.expect("login");
+        let second = service.login().await.expect("reuso");
+        assert_eq!(first.login_id, second.login_id);
+        assert_eq!(transport.methods().len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn complete_before_authorization_is_retryable() {
+        let path = temp_library("pending");
+        let transport = ScriptTransport::named(vec![
+            r#"{"token":"pedido-abc"}"#,
+            r#"{"error":14,"message":"Unauthorized Token"}"#,
+        ]);
+        let store = MapStore::named();
+        let (service, _) = service(transport, store, path.clone());
+        let challenge = service.login().await.expect("login");
+        let error = service
+            .complete(&challenge.login_id)
+            .await
+            .expect_err("pendente");
+        assert_eq!(error.code, error_codes::UNAUTHORIZED);
+        assert!(error.retryable);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn complete_with_an_unknown_login_is_invalid() {
+        let path = temp_library("unknown");
+        let transport = ScriptTransport::named(vec![]);
+        let store = MapStore::named();
+        let (service, _) = service(transport, store, path.clone());
+        let error = service
+            .complete("desconhecido")
+            .await
+            .expect_err("inválido");
+        assert_eq!(error.code, error_codes::INVALID_REQUEST);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn complete_stores_the_session_and_reports_status() {
+        let path = temp_library("complete");
+        let transport = ScriptTransport::named(vec![
+            r#"{"token":"pedido-abc"}"#,
+            r#"{"session":{"name":"ouvinte","key":"sessao"}}"#,
+        ]);
+        let store = MapStore::named();
+        let (service, _) = service(transport, store.clone(), path.clone());
+        let challenge = service.login().await.expect("login");
+        let status = service.complete(&challenge.login_id).await.expect("sessão");
+        assert!(status.connected);
+        assert_eq!(status.username.as_deref(), Some("ouvinte"));
+        assert!(LastFmSession::load(store.as_ref()).expect("lê").is_some());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn status_reports_queue_depth_and_opt_in() {
+        let path = temp_library("status");
+        let library = Library::open(&path).expect("abre");
+        library.save_scrobble_enabled(true).expect("liga");
+        library
+            .enqueue_scrobble(&NewScrobble {
+                artist: "Artista".into(),
+                title: "Faixa".into(),
+                album: None,
+                duration_ms: 200_000,
+                played_at: 1,
+            })
+            .expect("enfileira");
+        drop(library);
+        let transport = ScriptTransport::named(vec![]);
+        let store = MapStore::named();
+        let (service, _) = service(transport, store, path.clone());
+        let status = service.status().expect("status");
+        assert!(!status.connected);
+        assert_eq!(status.pending, Some(1));
+        assert_eq!(status.enabled, Some(true));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn session_error_nine_clears_the_session() {
+        let path = temp_library("nine");
+        let library = Library::open(&path).expect("abre");
+        library.save_scrobble_enabled(true).expect("liga");
+        library
+            .enqueue_scrobble(&NewScrobble {
+                artist: "Artista".into(),
+                title: "Faixa".into(),
+                album: None,
+                duration_ms: 200_000,
+                played_at: 1,
+            })
+            .expect("enfileira");
+        drop(library);
+        let transport =
+            ScriptTransport::named(vec![r#"{"error":9,"message":"Invalid session key"}"#]);
+        let store = MapStore::named();
+        LastFmSession {
+            key: "sessao".into(),
+            username: "ouvinte".into(),
+        }
+        .save(store.as_ref())
+        .expect("sessão");
+        let (service, _) = service(transport, store.clone(), path.clone());
+        service.flush().await;
+        assert!(LastFmSession::load(store.as_ref()).expect("lê").is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn opt_out_skips_network_and_queue() {
+        let path = temp_library("optout");
+        let transport = ScriptTransport::named(vec![]);
+        let store = MapStore::named();
+        let (service, _) = service(transport.clone(), store, path.clone());
+        service.on_position(200_000, 200_000);
+        assert!(transport.methods().is_empty());
+        assert_eq!(
+            Library::open(&path)
+                .expect("abre")
+                .scrobbles_waiting()
+                .expect("conta"),
+            0
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

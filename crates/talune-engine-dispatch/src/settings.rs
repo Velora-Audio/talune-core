@@ -3,7 +3,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 use talune_library::Library;
 use talune_protocol::payloads::{SettingsGetParams, SettingsSetParams, SettingsValue};
-use talune_protocol::{cover_settings, error_codes, methods, ProtocolError};
+use talune_protocol::{cover_settings, error_codes, methods, scrobble_settings, ProtocolError};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -26,7 +26,7 @@ pub fn cache_budget_bytes(path: &Path) -> u64 {
 fn get(path: &Path, params: &Value) -> Result<Value, ProtocolError> {
     let parsed: SettingsGetParams =
         serde_json::from_value(params.clone()).map_err(|_| invalid("key ausente"))?;
-    if !cover_settings::is_key(&parsed.key) {
+    if !cover_settings::is_key(&parsed.key) && !scrobble_settings::is_key(&parsed.key) {
         return Err(unsupported(methods::SETTINGS_GET));
     }
     let library = open(path)?;
@@ -37,8 +37,20 @@ fn get(path: &Path, params: &Value) -> Result<Value, ProtocolError> {
 fn set(path: &Path, params: &Value) -> Result<Value, ProtocolError> {
     let parsed: SettingsSetParams =
         serde_json::from_value(params.clone()).map_err(|_| invalid("key ou value ausente"))?;
-    if !cover_settings::is_key(&parsed.key) {
+    if !cover_settings::is_key(&parsed.key) && !scrobble_settings::is_key(&parsed.key) {
         return Err(unsupported(methods::SETTINGS_SET));
+    }
+    let library = open(path)?;
+    if parsed.key == scrobble_settings::KEY_ENABLED {
+        let enabled = parsed
+            .value
+            .as_bool()
+            .ok_or_else(|| invalid("valor inválido para scrobble.enabled"))?;
+        library
+            .save_scrobble_enabled(enabled)
+            .map_err(unavailable)?;
+        let value = read(&library, &parsed.key)?;
+        return encode(parsed.key, value);
     }
     let library = open(path)?;
     match parsed.key.as_str() {
@@ -83,6 +95,10 @@ fn read(library: &Library, key: &str) -> Result<Value, ProtocolError> {
         cover_settings::KEY_CACHE_BUDGET_MB => library
             .load_cover_cache_budget_mb()
             .map(|value| json!(value))
+            .map_err(unavailable),
+        scrobble_settings::KEY_ENABLED => library
+            .load_scrobble_enabled()
+            .map(|enabled| json!(enabled))
             .map_err(unavailable),
         _ => library
             .load_animated_covers()

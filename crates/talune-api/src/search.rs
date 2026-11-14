@@ -479,12 +479,7 @@ fn playlist_entry(item: &Value, kind: EntityKind) -> SearchEntry {
         .and_then(|uuid| uuid.as_str())
         .map(str::to_string)
         .unwrap_or_else(|| id_of(item));
-    let subtitle = item
-        .get("creator")
-        .and_then(|creator| creator.get("name"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_default();
+    let subtitle = crate::catalog::playlist_owner(item).unwrap_or_default();
     SearchEntry {
         kind,
         id,
@@ -746,5 +741,46 @@ mod tests {
         assert_eq!(results.total_artists, 1);
         assert_eq!(results.total_playlists, 1);
         assert_eq!(results.top.unwrap().kind, EntityKind::Artist);
+    }
+
+    #[test]
+    fn user_playlist_without_creator_name_has_empty_subtitle() {
+        let value = json!({
+            "playlists": {"totalNumberOfItems": 1, "items": [
+                {"uuid": "u1", "title": "Minha", "type": "USER",
+                 "creator": {"id": 12345}, "duration": 100}
+            ]}
+        });
+        let results = SearchResults::from_value("minha", &value);
+        assert_eq!(results.playlists.len(), 1);
+        assert_eq!(results.playlists[0].subtitle, "");
+    }
+
+    #[test]
+    fn editorial_playlist_without_creator_name_is_tidal() {
+        let value = json!({
+            "playlists": {"totalNumberOfItems": 1, "items": [
+                {"uuid": "e1", "title": "Pop", "type": "EDITORIAL",
+                 "creator": {"id": 0}, "duration": 100}
+            ]}
+        });
+        let results = SearchResults::from_value("pop", &value);
+        assert_eq!(results.playlists.len(), 1);
+        assert_eq!(results.playlists[0].subtitle, "TIDAL");
+    }
+
+    #[test]
+    fn artist_playlist_uses_promoted_artist_name() {
+        let value = json!({
+            "playlists": {"totalNumberOfItems": 1, "items": [
+                {"uuid": "a1", "title": "Essenciais", "type": "ARTIST",
+                 "creator": {"id": 0},
+                 "promotedArtists": [{"id": 8847, "name": "Daft Punk"}],
+                 "duration": 100}
+            ]}
+        });
+        let results = SearchResults::from_value("essenciais", &value);
+        assert_eq!(results.playlists.len(), 1);
+        assert_eq!(results.playlists[0].subtitle, "Daft Punk");
     }
 }
