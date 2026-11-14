@@ -7,7 +7,11 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [1.1.0] - 2026-11-14
 
-Consome `talune-protocol` 1.1.0 (wire 1.24); tag `v1.1.0` (o dono cria).
+Consome `talune-protocol` 1.1.0 (wire 1.25); tag `v1.1.0` (o dono cria).
+
+### Added
+
+- Scrobble Last.fm em fluxo desktop fim-a-fim (wire 1.25, opt-in). `LastFmClient::token()` (`auth.getToken`) e `authorization_url(token)` desktop (`api_key` + request `token`, sem segredo e sem callback); `scrobble_batch` com até 50 itens indexados; erro 9 vira `SessionInvalid` (limpa a sessão, sem retry) e 11/16/29 seguem retryable com backoff. `ScrobbleService`: login abre o navegador com o token e guarda o pendente (TTL 300 s), `complete` troca por `auth.getSession` (pendente → `unauthorized` retryable), `logout` limpa cofre e pendentes, `status` com `pending` (fila) e `enabled`, fila só com opt-in ligado e sessão conectada. `scrobble.enabled` (padrão `false`) em `talune-library` (`load/save_scrobble_enabled`) e `settings.get/set`. Credencial via `option_env!` em build-time com fallback para runtime em dev; sem credencial a capability some e `scrobble.*` responde `unsupported_method`. Spec em `docs/specs/2026-11-13-lastfm-scrobble.md` (wire aprovada pelo dono em 2026-11-14). Requer `talune-protocol` com wire 1.25.
 
 ### Added
 

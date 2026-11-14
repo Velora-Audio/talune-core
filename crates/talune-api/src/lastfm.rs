@@ -20,15 +20,17 @@ pub const ENV_API_SECRET: &str = "TALUNE_LASTFM_API_SECRET";
 pub const LOGIN_TTL_SECS: u64 = 300;
 pub const MIN_TRACK_MS: u64 = 30_000;
 pub const MAX_THRESHOLD_MS: u64 = 240_000;
-pub const BATCH_LIMIT: usize = 10;
+pub const BATCH_LIMIT: usize = 50;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
 
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LastFmError {
     #[error("Last.fm recusou: {0}")]
     Rejected(String),
+    #[error("sessão do Last.fm inválida")]
+    SessionInvalid,
     #[error("token do Last.fm ainda não autorizado")]
     TokenPending,
     #[error("rate limited no Last.fm")]
@@ -203,12 +205,27 @@ impl LastFmClient {
     }
 
     pub fn from_env() -> Option<Self> {
-        let key = std::env::var(ENV_API_KEY).ok()?;
-        let secret = std::env::var(ENV_API_SECRET).ok()?;
-        if key.trim().is_empty() || secret.trim().is_empty() {
-            return None;
-        }
-        Some(Self::new(key.trim(), secret.trim()))
+        let key = option_env!("TALUNE_LASTFM_API_KEY")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                std::env::var(ENV_API_KEY)
+                    .ok()
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+            })?;
+        let secret = option_env!("TALUNE_LASTFM_API_SECRET")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                std::env::var(ENV_API_SECRET)
+                    .ok()
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+            })?;
+        Some(Self::new(key, secret))
     }
 
     pub fn with_transport(mut self, transport: Arc<dyn LastFmTransport>) -> Self {
@@ -220,10 +237,10 @@ impl LastFmClient {
         !self.key.trim().is_empty() && !self.secret.is_empty()
     }
 
-    pub fn authorization_url(&self, callback: &str) -> String {
+    pub fn authorization_url(&self, token: &str) -> String {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("api_key", &self.key)
-            .append_pair("cb", callback)
+            .append_pair("token", token)
             .finish();
         format!("{AUTH_PAGE}?{query}")
     }
@@ -238,6 +255,16 @@ impl LastFmClient {
         }
         payload.push_str(&self.secret);
         md5_hex(payload.as_bytes())
+    }
+
+    pub async fn token(&self) -> Result<String, LastFmError> {
+        let value = self.call("auth.getToken", Vec::new(), None).await?;
+        value
+            .get("token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+            .ok_or(LastFmError::Decode)
     }
 
     pub async fn session(&self, token: &str) -> Result<LastFmSession, LastFmError> {
@@ -281,8 +308,21 @@ impl LastFmClient {
         track: &ScrobbleTrack,
         played_at: u64,
     ) -> Result<(), LastFmError> {
-        let mut params = track.params("");
-        params.push(("timestamp".to_owned(), played_at.to_string()));
+        self.scrobble_batch(session, &[(track.clone(), played_at)])
+            .await
+    }
+
+    pub async fn scrobble_batch(
+        &self,
+        session: &str,
+        entries: &[(ScrobbleTrack, u64)],
+    ) -> Result<(), LastFmError> {
+        let mut params = Vec::new();
+        for (index, (track, played_at)) in entries.iter().enumerate().take(BATCH_LIMIT) {
+            let suffix = format!("[{index}]");
+            params.extend(track.params(&suffix));
+            params.push((format!("timestamp{suffix}"), played_at.to_string()));
+        }
         self.call("track.scrobble", params, Some(session))
             .await
             .map(drop)
@@ -310,6 +350,7 @@ impl LastFmClient {
                 .unwrap_or("erro")
                 .to_owned();
             return Err(match code {
+                9 => LastFmError::SessionInvalid,
                 14 | 15 => LastFmError::TokenPending,
                 29 => LastFmError::RateLimited(None),
                 11 | 16 => LastFmError::Network,
@@ -587,12 +628,73 @@ mod tests {
         let params = transport.last();
         assert_eq!(param(&params, "method"), Some("track.scrobble"));
         assert_eq!(param(&params, "sk"), Some("sessao"));
-        assert_eq!(param(&params, "artist"), Some("Artista"));
-        assert_eq!(param(&params, "track"), Some("Faixa"));
-        assert_eq!(param(&params, "album"), Some("Álbum"));
-        assert_eq!(param(&params, "duration"), Some("193"));
-        assert_eq!(param(&params, "timestamp"), Some("1760000000"));
+        assert_eq!(param(&params, "artist[0]"), Some("Artista"));
+        assert_eq!(param(&params, "track[0]"), Some("Faixa"));
+        assert_eq!(param(&params, "album[0]"), Some("Álbum"));
+        assert_eq!(param(&params, "duration[0]"), Some("193"));
+        assert_eq!(param(&params, "timestamp[0]"), Some("1760000000"));
         assert!(params.iter().all(|(_, value)| !value.contains("segredo")));
+    }
+
+    #[tokio::test]
+    async fn scrobble_batch_indexes_up_to_fifty_entries() {
+        let transport = Arc::new(FakeTransport::new(r#"{"scrobbles":{}}"#));
+        let client = client(transport.clone());
+        let entries: Vec<(ScrobbleTrack, u64)> = (0..55)
+            .map(|index| {
+                (
+                    ScrobbleTrack {
+                        artist: "Artista".to_owned(),
+                        title: "Faixa".to_owned(),
+                        album: None,
+                        duration_ms: 200_000,
+                    },
+                    1_760_000_000 + index,
+                )
+            })
+            .collect();
+        client
+            .scrobble_batch("sessao", &entries)
+            .await
+            .expect("lote");
+        let params = transport.last();
+        assert_eq!(param(&params, "artist[0]"), Some("Artista"));
+        assert_eq!(param(&params, "artist[49]"), Some("Artista"));
+        assert!(param(&params, "artist[50]").is_none());
+        assert!(param(&params, "timestamp[50]").is_none());
+    }
+
+    #[tokio::test]
+    async fn request_token_is_parsed_and_never_persisted() {
+        let transport = Arc::new(FakeTransport::new(r#"{"token":"pedido-abc"}"#));
+        let token = client(transport.clone()).token().await.expect("token");
+        assert_eq!(token, "pedido-abc");
+        let params = transport.last();
+        assert_eq!(param(&params, "method"), Some("auth.getToken"));
+        assert!(param(&params, "token").is_none());
+        assert!(param(&params, "sk").is_none());
+        assert!(params.iter().all(|(_, value)| !value.contains("segredo")));
+    }
+
+    #[tokio::test]
+    async fn invalid_session_is_not_retryable() {
+        let transport = Arc::new(FakeTransport::new(
+            r#"{"error":9,"message":"Invalid session key"}"#,
+        ));
+        let error = client(transport)
+            .now_playing(
+                "sessao",
+                &ScrobbleTrack {
+                    artist: "Artista".to_owned(),
+                    title: "Faixa".to_owned(),
+                    album: None,
+                    duration_ms: 0,
+                },
+            )
+            .await
+            .expect_err("sessão inválida");
+        assert_eq!(error, LastFmError::SessionInvalid);
+        assert!(!error.retryable());
     }
 
     #[tokio::test]
@@ -649,13 +751,13 @@ mod tests {
     }
 
     #[test]
-    fn authorization_url_carries_only_the_public_key_and_the_callback() {
+    fn authorization_url_carries_only_the_public_key_and_the_token() {
         let client = client(Arc::new(FakeTransport::new("{}")));
-        let url = client.authorization_url("http://127.0.0.1:8787/lastfm/abc");
+        let url = client.authorization_url("pedido-abc");
         assert!(url.starts_with(AUTH_PAGE));
         assert!(url.contains("api_key=chave-publica"));
-        assert!(url.contains("cb=http%3A%2F%2F127.0.0.1%3A8787%2Flastfm%2Fabc"));
-        assert!(!url.to_lowercase().contains("token="));
+        assert!(url.contains("token=pedido-abc"));
+        assert!(!url.to_lowercase().contains("cb="));
         assert!(!url.contains("segredo"));
         assert!(!url.contains("api_sig"));
         assert_eq!(AUTH_PAGE, "https://www.last.fm/api/auth/");

@@ -15,7 +15,7 @@ use talune_api::{V1Client, V2Client};
 use talune_protocol::payloads::{CatalogItem, Quality, QueueSource, RecentsDay, RecentsEntry};
 use talune_protocol::{
     cover_settings, image_limits, item_types, library_kinds, library_limits, library_sorts,
-    repeat_modes,
+    repeat_modes, scrobble_settings,
 };
 
 const SCHEMA: &str = r#"
@@ -1266,6 +1266,23 @@ impl Library {
         self.set_setting(cover_settings::KEY_CACHE_BUDGET_MB, &value.to_string())
     }
 
+    pub fn load_scrobble_enabled(&self) -> Result<bool> {
+        let raw = self.get_setting(scrobble_settings::KEY_ENABLED)?;
+        let enabled = match raw.as_deref() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => scrobble_settings::DEFAULT_ENABLED,
+        };
+        Ok(enabled)
+    }
+
+    pub fn save_scrobble_enabled(&self, enabled: bool) -> Result<()> {
+        self.set_setting(
+            scrobble_settings::KEY_ENABLED,
+            if enabled { "true" } else { "false" },
+        )
+    }
+
     pub fn enqueue_scrobble(&self, entry: &NewScrobble) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO scrobbles (artist, title, album, duration_ms, played_at)
@@ -2279,6 +2296,16 @@ mod tests {
 
         library.save_animated_covers(true).unwrap();
         assert!(library.load_animated_covers().unwrap());
+    }
+
+    #[test]
+    fn scrobble_opt_in_defaults_off_and_persists() {
+        let library = temp();
+        assert!(!library.load_scrobble_enabled().unwrap());
+        library.save_scrobble_enabled(true).unwrap();
+        assert!(library.load_scrobble_enabled().unwrap());
+        library.set_setting("scrobble.enabled", "maybe").unwrap();
+        assert!(!library.load_scrobble_enabled().unwrap());
     }
 
     #[test]
