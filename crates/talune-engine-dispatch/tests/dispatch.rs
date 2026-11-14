@@ -4005,3 +4005,227 @@ fn wire_event_marks_track_started_saved_from_the_library_mirror() {
     assert!(event.params.get("saved").is_none());
     let _ = std::fs::remove_file(path);
 }
+
+fn seed_scope_library(path: &std::path::Path) {
+    let _ = talune_library::Library::open(path).unwrap();
+    let conn = rusqlite::Connection::open(path).unwrap();
+    for (kind, id, title, album, artist) in [
+        ("track", "1", "Faixa Um", None, Some("9")),
+        ("track", "2", "Faixa Dois", None, Some("9")),
+        ("track", "3", "Faixa Três", None, Some("9")),
+        ("track", "4", "Faixa Quatro", None, Some("9")),
+        ("track", "5", "Faixa Cinco", None, Some("9")),
+        ("track", "6", "Faixa Seis", None, Some("9")),
+        ("artist", "9", "Artista", None, None),
+        ("album", "7", "Álbum", None, None),
+        ("playlist", "p-1", "Playlist", None, None),
+    ]
+    .iter()
+    .map(
+        |(kind, id, title, album, artist): &(&str, &str, &str, Option<&str>, Option<&str>)| {
+            (*kind, *id, *title, *album, *artist)
+        },
+    ) {
+        conn.execute(
+            "INSERT INTO favorites (entity_type, entity_id, title, album_id, artist_id, created_ms, synced_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, 1)",
+            rusqlite::params![kind, id, title, album, artist],
+        )
+        .unwrap();
+    }
+}
+
+fn queue_snapshot(value: &Value) -> talune_protocol::payloads::QueueSnapshot {
+    serde_json::from_value(value.clone()).unwrap()
+}
+
+#[test]
+fn queue_shuffle_with_tracks_scope_shuffles_the_whole_collection() {
+    let path = temp_library_path("scope-tracks");
+    seed_scope_library(&path);
+    let harness = dispatcher_with_library(path.clone());
+    let first: Value = harness
+        .dispatch(
+            methods::QUEUE_SHUFFLE,
+            &json!({"seed": 42, "scope": {"kind": "tracks"}}),
+        )
+        .unwrap();
+    assert_eq!(first.get("seed"), Some(&json!(42)));
+    assert_eq!(first.get("shuffled"), Some(&json!(true)));
+    let mut sorted: Vec<i64> =
+        serde_json::from_value(first.get("tracks").cloned().unwrap()).unwrap();
+    sorted.sort_unstable();
+    assert_eq!(sorted, vec![1, 2, 3, 4, 5, 6]);
+    harness.poll(|| {
+        queue_snapshot(&harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap()).scope
+            == Some(serde_json::from_value(json!({"kind": "tracks"})).unwrap())
+    });
+    let snapshot = queue_snapshot(&harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap());
+    assert_eq!(snapshot.seed, Some(42));
+    assert_eq!(snapshot.shuffled, Some(true));
+    assert_eq!(snapshot.index, 0);
+
+    harness
+        .dispatch(
+            methods::QUEUE_SET,
+            &json!({"tracks": [1, 2, 3, 4, 5, 6], "index": 0}),
+        )
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            == Some(&json!([1, 2, 3, 4, 5, 6]))
+    });
+    let second: Value = harness
+        .dispatch(
+            methods::QUEUE_SHUFFLE,
+            &json!({"seed": 42, "scope": {"kind": "tracks"}}),
+        )
+        .unwrap();
+    assert_eq!(first, second);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn play_with_tracks_scope_mounts_the_collection() {
+    let path = temp_library_path("scope-play");
+    seed_scope_library(&path);
+    let harness = dispatcher_with_library(path.clone());
+    harness
+        .dispatch(
+            methods::PLAY,
+            &json!({"tracks": [], "scope": {"kind": "tracks"}}),
+        )
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            .and_then(|tracks| tracks.as_array())
+            .is_some_and(|tracks| tracks.len() == 6)
+    });
+    let queue = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+    let snapshot = queue_snapshot(&queue);
+    assert_eq!(snapshot.index, 0);
+    assert_eq!(
+        snapshot.scope.as_ref().map(|scope| scope.kind.as_str()),
+        Some("tracks")
+    );
+    let source = snapshot.source.expect("source");
+    assert_eq!(source.kind, "library");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn queue_shuffle_rejects_an_invalid_scope() {
+    let path = temp_library_path("scope-invalid");
+    seed_scope_library(&path);
+    let harness = dispatcher_with_library(path.clone());
+    for params in [
+        json!({"scope": {"kind": "mixes"}}),
+        json!({"scope": {"kind": "tracks", "container": 9}}),
+        json!({"scope": {"kind": "artists", "container": 404}}),
+    ] {
+        let error = harness
+            .dispatch(methods::QUEUE_SHUFFLE, &params)
+            .unwrap_err();
+        assert!(
+            error.code == error_codes::INVALID_REQUEST || error.code == error_codes::NOT_FOUND,
+            "{}",
+            error.code
+        );
+    }
+    let playlists = harness
+        .dispatch(
+            methods::QUEUE_SHUFFLE,
+            &json!({"scope": {"kind": "playlists"}}),
+        )
+        .unwrap_err();
+    assert_eq!(playlists.code, error_codes::UNAUTHORIZED);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn scoped_shuffle_survives_a_restart_with_the_same_scope() {
+    let path = temp_library_path("scope-restart");
+    seed_scope_library(&path);
+    let scope = {
+        let harness = dispatcher_with_library(path.clone());
+        harness
+            .dispatch(
+                methods::QUEUE_SHUFFLE,
+                &json!({"seed": 11, "scope": {"kind": "tracks"}}),
+            )
+            .unwrap();
+        harness.poll(|| {
+            harness
+                .dispatch(methods::QUEUE_GET, &Value::Null)
+                .unwrap()
+                .get("scope")
+                .is_some()
+        });
+        queue_snapshot(&harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap())
+            .scope
+            .expect("scope")
+    };
+    let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
+    let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+    let harness = dispatcher_with_library(path.clone());
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("tracks")
+            .and_then(|tracks| tracks.as_array())
+            .is_some_and(|tracks| tracks.len() == 6)
+    });
+    let queue = harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap();
+    let snapshot = queue_snapshot(&queue);
+    assert_eq!(snapshot.seed, Some(11));
+    assert_eq!(snapshot.shuffled, Some(true));
+    assert_eq!(snapshot.scope, Some(scope));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn unshuffle_after_a_scoped_shuffle_keeps_the_current_track() {
+    let path = temp_library_path("scope-unshuffle");
+    seed_scope_library(&path);
+    let harness = dispatcher_with_library(path.clone());
+    harness
+        .dispatch(
+            methods::PLAY,
+            &json!({"tracks": [], "scope": {"kind": "tracks"}}),
+        )
+        .unwrap();
+    harness.poll(|| {
+        harness
+            .dispatch(methods::QUEUE_GET, &Value::Null)
+            .unwrap()
+            .get("scope")
+            .is_some()
+    });
+    let before = queue_snapshot(&harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap());
+    let current = before.tracks[before.index];
+    let result: talune_protocol::payloads::QueueUnshuffleResult = serde_json::from_value(
+        harness
+            .dispatch(methods::QUEUE_UNSHUFFLE, &Value::Null)
+            .unwrap(),
+    )
+    .unwrap();
+    let mut sorted = result.tracks.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(result.tracks[result.index], current);
+    harness.poll(|| {
+        queue_snapshot(&harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap()).scope
+            == before.scope
+    });
+    let after = queue_snapshot(&harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap());
+    assert_eq!(after.scope, before.scope);
+    assert_eq!(after.shuffled, Some(false));
+    let _ = std::fs::remove_file(path);
+}
