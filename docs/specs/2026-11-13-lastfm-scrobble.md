@@ -1,7 +1,7 @@
 # Spec: scrobble Last.fm (fluxo desktop)
 
 Data: 2026-11-13. Branch: `feat/lastfm-scrobble` (de `release/1.1.0`).
-Repo: `talune-core`. Contrato atual: wire 1.23.
+Repo: `talune-core`. Contrato atual: wire 1.24.
 Skills: `spec-driven-development`, `api-and-interface-design`,
 `security-best-practices`, `documentation-and-adrs`.
 
@@ -79,7 +79,7 @@ nunca sai do Rust nem aparece em URL.
   - 14/15 (token não autorizado) → pendente, retryable no `complete`.
   - Demais 4xx → rejeição dura, sem retry.
 
-## 6. Contrato (MINOR, wire 1.23 → 1.24)
+## 6. Contrato (MINOR, wire 1.24 → 1.25)
 
 Só adição de campo opcional, método ou capability (regra 2 do protocolo):
 
@@ -97,14 +97,14 @@ Só adição de campo opcional, método ou capability (regra 2 do protocolo):
 
 | Repo | Papel |
 | --- | --- |
-| `talune-protocol` | tipos (`pending`, `enabled`), fixtures, `FakeDaemon`, bump MINOR 1.24 + changelog |
+| `talune-protocol` | tipos (`pending`, `enabled`), fixtures, `FakeDaemon`, bump MINOR 1.25 + changelog |
 | `talune-core` | `talune-api/src/lastfm.rs` (getToken/getSession desktop, batch 50, erro 9), `talune-engine-dispatch/src/scrobble.rs` (login/complete/logout, fila, backoff), `talune-library` (tabela `scrobbles`, contagem de pendentes), settings toggle |
 | `talune-audio` | nada novo: `SecretStore`/DPAPI já injetado pelo composition root; validar conta `lastfm.session` no cofre Windows |
 | `talune-client` | tela de configurações (toggle + conectar/desconectar + usuário + pendentes), composition root injeta `with_scrobble` + store nativo; só encena o estado da wire |
 
 ## 8. Plano de tarefas
 
-1. Protocolo: `pending`/`enabled` em `ScrobbleStatus`, fixtures desktop, `FakeDaemon`, bump 1.24.
+1. Protocolo: `pending`/`enabled` em `ScrobbleStatus`, fixtures desktop, `FakeDaemon`, bump 1.25.
 2. Core `lastfm.rs`: fluxo `getToken`/`getSession`, batch 50, erro 9 limpa sessão.
 3. Core `scrobble.rs`: login desktop (abre navegador com token), `complete`, fila 50, backoff, `status` com pendentes.
 4. Core `talune-library`: contagem de pendentes para o `status`.
