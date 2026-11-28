@@ -15,6 +15,9 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: true
+
 jobs:
   test:
     strategy:
@@ -22,37 +25,18 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: talune-core
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: talune-core
-      # Mesmo branch do gatilho quando existir no protocolo; senão main.
-      - name: resolver ref do protocolo
-        id: protocolo
-        shell: bash
+      # talune-protocol vem por tag git no Cargo.toml (repo privado).
+      # O insteadOf injeta o token em todo fetch https que o cargo fizer.
+      - name: credencial git para deps privadas
         env:
           GH_TOKEN: ${{ secrets.TALUNE_REPOS_TOKEN }}
-        run: |
-          if git ls-remote --heads --exit-code "https://x-access-token:${GH_TOKEN}@github.com/Velora-Audio/talune-protocol.git" "${{ github.ref_name }}" >/dev/null 2>&1; then
-            echo "ref=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=main" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/checkout@v4
-        with:
-          repository: Velora-Audio/talune-protocol
-          ref: ${{ steps.protocolo.outputs.ref }}
-          path: talune-protocol
-          token: ${{ secrets.TALUNE_REPOS_TOKEN }}
+        run: git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: talune-core
       - name: fmt
         run: cargo fmt --all --check
       - name: clippy
@@ -69,36 +53,16 @@ jobs:
     # Roda em macos-latest: ring tem C que exige clang Apple; em ubuntu o
     # check falha com "cc: unrecognized '-arch'" (run 42010454988).
     runs-on: macos-latest
-    defaults:
-      run:
-        working-directory: talune-core
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: talune-core
-      # Mesmo branch do gatilho quando existir no protocolo; senão main.
-      - name: resolver ref do protocolo
-        id: protocolo
-        shell: bash
+      # talune-protocol vem por tag git no Cargo.toml (repo privado).
+      - name: credencial git para deps privadas
         env:
           GH_TOKEN: ${{ secrets.TALUNE_REPOS_TOKEN }}
-        run: |
-          if git ls-remote --heads --exit-code "https://x-access-token:${GH_TOKEN}@github.com/Velora-Audio/talune-protocol.git" "${{ github.ref_name }}" >/dev/null 2>&1; then
-            echo "ref=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=main" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/checkout@v4
-        with:
-          repository: Velora-Audio/talune-protocol
-          ref: ${{ steps.protocolo.outputs.ref }}
-          path: talune-protocol
-          token: ${{ secrets.TALUNE_REPOS_TOKEN }}
+        run: git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: talune-core
       - name: aarch64-apple-darwin
         run: cargo check --target aarch64-apple-darwin
