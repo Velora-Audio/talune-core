@@ -18,8 +18,8 @@ o código vence: corrija o documento antes de continuar.
 - Player compartilhado em `talune-player`, sobre traits de saída sem device.
 - Áudio nativo em `talune-audio`: sidecar WASAPI, servidor do pipe, DPAPI,
   armazenamento de segredo e CoreAudio.
-- Core consome `talune-protocol` por path, com a versão exigida declarada no
-  workspace.
+- Core consome `talune-protocol` por tag git (`v1.25.0`), com a versão
+  exigida declarada no workspace.
 
 ## 2. Implementado
 

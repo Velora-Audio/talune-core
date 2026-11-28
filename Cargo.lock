@@ -1721,6 +1721,7 @@ dependencies = [
 [[package]]
 name = "talune-protocol"
 version = "1.1.0"
+source = "git+https://github.com/Velora-Audio/talune-protocol?tag=v1.25.0#676c2aad43a5bb3c5386936e0197f898b98dde81"
 dependencies = [
  "serde",
  "serde_json",

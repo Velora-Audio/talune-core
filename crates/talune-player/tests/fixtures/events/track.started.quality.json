@@ -1,0 +1,19 @@
+{
+  "type": "event",
+  "seq": 2,
+  "method": "track.started",
+  "params": {
+    "track_id": 1,
+    "index": 0,
+    "sample_rate": 96000,
+    "channels": 2,
+    "bits": 32,
+    "valid_bits": 24,
+    "bit_perfect": true,
+    "device": "DAC USB",
+    "device_id": "usb-dac-uid",
+    "mode": "exclusive",
+    "quality_tier": "hi_res",
+    "quality_label": "24-BIT 96KHZ"
+  }
+}
