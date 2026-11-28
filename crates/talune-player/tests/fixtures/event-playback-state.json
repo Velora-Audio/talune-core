@@ -1,0 +1,5 @@
+{
+  "type": "event",
+  "method": "playback.state",
+  "params": { "status": "Playing" }
+}
