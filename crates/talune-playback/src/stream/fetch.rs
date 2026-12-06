@@ -1,8 +1,9 @@
+use crate::adaptive::Meter;
 use crate::cache::PartWriter;
 use crate::stream::http::client;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -168,7 +169,17 @@ impl SegmentFetcher {
 }
 
 pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, FetchError> {
-    fetch_with_retry(url, &AtomicBool::new(false), None).await
+    let mut meter = Meter::new();
+    fetch_bytes_observed(url, &mut meter).await
+}
+
+pub async fn fetch_bytes_observed(url: &str, meter: &mut Meter) -> Result<Vec<u8>, FetchError> {
+    let started = Instant::now();
+    let result = fetch_with_retry(url, &AtomicBool::new(false), None).await;
+    if let Ok(bytes) = &result {
+        meter.observe(bytes.len() as u64, started.elapsed().as_secs_f64());
+    }
+    result
 }
 
 async fn fetch_with_retry(

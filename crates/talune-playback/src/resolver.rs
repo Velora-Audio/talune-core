@@ -1,6 +1,7 @@
+use crate::adaptive::Meter;
 use crate::quality::{ladder, next_lower};
 use crate::stream::{FetchError, StreamMode, StreamSource, StreamUnsupported};
-use crate::{decode_cached, prepare};
+use crate::{decode_cached, prepare_with_meter};
 use anyhow::anyhow;
 use std::sync::Arc;
 use talune_api::{Ceiling, PlaybackError, V1Client};
@@ -89,7 +90,8 @@ impl Resolver for TidalResolver {
             if legacy {
                 return Err(anyhow::Error::new(PlaybackError::Encrypted));
             }
-            let prepared = prepare(&client, track_id, &quality).await?;
+            let mut meter = Meter::new();
+            let prepared = prepare_with_meter(&client, track_id, &quality, &mut meter).await?;
             tokio::task::spawn_blocking(move || decode_cached(&prepared.path))
                 .await
                 .map_err(|error| anyhow!("decode: {error}"))?
@@ -110,18 +112,28 @@ impl Resolver for TidalResolver {
             if legacy {
                 return Err(anyhow::Error::new(PlaybackError::Encrypted));
             }
+            let mut meter = Meter::new();
+            let mut adaptive_used = false;
             loop {
                 let result = if mode == StreamMode::Buffered {
-                    buffered_open(client.clone(), track_id, &current).await
+                    buffered_open(client.clone(), track_id, &current, &mut meter).await
                 } else {
-                    match StreamSource::open(client.clone(), track_id, &current, false).await {
+                    match StreamSource::open_with_meter(
+                        client.clone(),
+                        track_id,
+                        &current,
+                        false,
+                        &mut meter,
+                    )
+                    .await
+                    {
                         Ok(source) => Ok(Box::new(source) as Box<dyn Source>),
                         Err(error) => match stream_fallback(&error) {
                             Some(fallback) => {
                                 if let Some(sink) = &fallback_sink {
                                     sink(fallback);
                                 }
-                                buffered_open(client.clone(), track_id, &current).await
+                                buffered_open(client.clone(), track_id, &current, &mut meter).await
                             }
                             None => Err(error),
                         },
@@ -136,7 +148,16 @@ impl Resolver for TidalResolver {
                         }
                         return Err(error);
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        if !adaptive_used && stream_fallback(&error).is_some() {
+                            if let Some(lower) = meter.suggested_quality(&current) {
+                                current = lower.to_string();
+                                adaptive_used = true;
+                                continue;
+                            }
+                        }
+                        return Err(error);
+                    }
                 }
             }
         })
@@ -159,8 +180,10 @@ impl Resolver for TidalResolver {
             if legacy {
                 return Err(anyhow::Error::new(PlaybackError::Encrypted));
             }
+            let mut meter = Meter::new();
+            let mut adaptive_used = false;
             loop {
-                match buffered_open(client.clone(), track_id, &current).await {
+                match buffered_open(client.clone(), track_id, &current, &mut meter).await {
                     Ok(source) => return Ok(source),
                     Err(error) if denied(&error) => {
                         if let Some(next) = next_lower(&current) {
@@ -169,7 +192,16 @@ impl Resolver for TidalResolver {
                         }
                         return Err(error);
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        if !adaptive_used && stream_fallback(&error).is_some() {
+                            if let Some(lower) = meter.suggested_quality(&current) {
+                                current = lower.to_string();
+                                adaptive_used = true;
+                                continue;
+                            }
+                        }
+                        return Err(error);
+                    }
                 }
             }
         })
@@ -180,8 +212,9 @@ async fn buffered_open(
     client: V1Client,
     track_id: i64,
     quality: &str,
+    meter: &mut Meter,
 ) -> anyhow::Result<Box<dyn Source>> {
-    let prepared = prepare(&client, track_id, quality).await?;
+    let prepared = prepare_with_meter(&client, track_id, quality, meter).await?;
     let quality = prepared.quality.clone();
     let decoded = tokio::task::spawn_blocking(move || decode_cached(&prepared.path))
         .await
@@ -396,6 +429,133 @@ mod tests {
         assert!(
             paths.iter().any(|path| path == "/audio"),
             "o fallback não baixou o áudio BTS: {paths:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn adaptive_retry_steps_down_after_slow_download() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let tone = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/tone.flac"
+        ))
+        .expect("tone");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+        let serve_base = base.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buffer = [0u8; 4096];
+                let read = socket.read(&mut buffer).await.unwrap_or(0);
+                let line = String::from_utf8_lossy(&buffer[..read])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                recorded
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(line.clone());
+                let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                if path.contains("playbackinfo") {
+                    let quality = line
+                        .split("audioquality=")
+                        .nth(1)
+                        .and_then(|rest| rest.split(['&', ' ']).next())
+                        .map(|value| value.to_ascii_uppercase())
+                        .filter(|value| value == "HIGH" || value == "LOSSLESS")
+                        .unwrap_or_else(|| "LOSSLESS".to_string());
+                    let manifest = STANDARD.encode(format!(
+                        r#"{{"urls":["{serve_base}/audio-{quality}"],"codecs":"flac","mimeType":"audio/flac"}}"#
+                    ));
+                    let body = format!(
+                        r#"{{"trackId":1,"audioQuality":"{quality}","audioMode":"STEREO","assetPresentation":"FULL","manifestMimeType":"application/vnd.tidal.bts","manifest":"{manifest}","licenseUrl":null}}"#
+                    );
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                } else if path == "/audio-LOSSLESS" {
+                    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                    let body = vec![b'x'; 8_000];
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                } else if path == "/audio-HIGH" {
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        tone.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.write_all(&tone).await;
+                } else {
+                    let body = r#"{"status":404}"#;
+                    let response = format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+            }
+        });
+
+        let track_id = i64::from(rand::random::<u32>()) + 1_000_000_000;
+        let client = V1Client::with_base_url("token".to_string(), "BR", base)
+            .expect("base")
+            .with_openapi_base_url(refused_openapi_base())
+            .expect("openapi base");
+        let resolver = TidalResolver::new(client, false);
+        let source = resolver
+            .open(track_id, "LOSSLESS")
+            .await
+            .expect("vazão baixa deve derrubar para HIGH");
+        assert_eq!(source.served_quality(), Some("HIGH"));
+
+        let paths = requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let playback: Vec<&String> = paths
+            .iter()
+            .filter(|path| path.contains("playbackinfo"))
+            .collect();
+        assert_eq!(
+            playback.len(),
+            2,
+            "tentativa adaptativa deve ser única: {paths:?}"
+        );
+        assert!(
+            playback[0].contains("audioquality=LOSSLESS"),
+            "primeira tentativa em LOSSLESS: {paths:?}"
+        );
+        assert!(
+            playback[1].contains("audioquality=HIGH"),
+            "segunda tentativa em HIGH: {paths:?}"
+        );
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| path.contains("/audio-LOSSLESS"))
+                .count(),
+            1,
+            "{paths:?}"
+        );
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| path.contains("/audio-HIGH"))
+                .count(),
+            1,
+            "{paths:?}"
         );
     }
 

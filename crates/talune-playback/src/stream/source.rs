@@ -1,6 +1,9 @@
+use crate::adaptive::Meter;
 use crate::cache::{self, PartWriter};
 use crate::stream::decode::{spawn_decoder, PcmDecoder, PcmRing};
-use crate::stream::fetch::{fetch_bytes, FetchError, FetchPlan, SegmentFetcher};
+use crate::stream::fetch::{
+    fetch_bytes, fetch_bytes_observed, FetchError, FetchPlan, SegmentFetcher,
+};
 use crate::stream::file::FileSource;
 use crate::stream::mp4;
 use crate::stream::reader::SegmentReader;
@@ -101,6 +104,17 @@ impl StreamSource {
         quality: &str,
         legacy: bool,
     ) -> Result<Self> {
+        let mut meter = Meter::new();
+        Self::open_with_meter(client, track_id, quality, legacy, &mut meter).await
+    }
+
+    pub async fn open_with_meter(
+        client: V1Client,
+        track_id: i64,
+        quality: &str,
+        legacy: bool,
+        meter: &mut Meter,
+    ) -> Result<Self> {
         if legacy {
             return Err(anyhow::Error::new(PlaybackError::Encrypted));
         }
@@ -127,7 +141,7 @@ impl StreamSource {
                     }
                 }
             }
-            match prepare_stream(&info, &actual_quality, &mut expected_format).await {
+            match prepare_stream(&info, &actual_quality, &mut expected_format, meter).await {
                 Ok(prepared) => break (actual_quality, prepared),
                 Err(error) if !refetched && should_refetch(&error) => {
                     refetched = true;
@@ -587,6 +601,7 @@ async fn prepare_stream(
     info: &PlaybackInfo,
     actual_quality: &str,
     expected_format: &mut Option<AudioFormat>,
+    meter: &mut Meter,
 ) -> Result<StreamPrepared> {
     info.ensure_clear()?;
     if !info.is_dash() {
@@ -604,11 +619,11 @@ async fn prepare_stream(
     }
     let starts = dash.segment_starts();
     let total_seconds = dash.total_seconds();
-    let init = fetch_bytes(&dash.init_url).await?;
+    let init = fetch_bytes_observed(&dash.init_url, meter).await?;
     if let Ok(init_format) = probe_format(init.clone()) {
         set_or_require_format(expected_format, init_format)?;
     }
-    let first = fetch_bytes(&urls[0]).await?;
+    let first = fetch_bytes_observed(&urls[0], meter).await?;
     let mut prefix = init.clone();
     prefix.extend_from_slice(&first);
     let format = probe_format(prefix)?;

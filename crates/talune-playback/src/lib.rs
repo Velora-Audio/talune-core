@@ -1,3 +1,4 @@
+use crate::adaptive::Meter;
 use anyhow::{anyhow, Context, Result};
 use std::fs;
 use std::path::PathBuf;
@@ -43,6 +44,16 @@ pub struct Prepared {
 }
 
 pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<Prepared> {
+    let mut meter = Meter::new();
+    prepare_with_meter(client, track_id, quality, &mut meter).await
+}
+
+pub async fn prepare_with_meter(
+    client: &V1Client,
+    track_id: i64,
+    quality: &str,
+    meter: &mut Meter,
+) -> Result<Prepared> {
     if let Some(path) = cache::find(track_id, quality)? {
         return Ok(Prepared {
             path,
@@ -72,7 +83,7 @@ pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<
         let mut bytes = Vec::new();
         let urls = std::iter::once(dash.init_url.clone()).chain(dash.segment_urls());
         for url in urls {
-            let chunk = fetch_audio(http, &url, "baixar segmento DASH").await?;
+            let chunk = fetch_audio(http, &url, "baixar segmento DASH", meter).await?;
             bytes.extend_from_slice(&chunk);
         }
         (bytes, "m4a")
@@ -80,7 +91,7 @@ pub async fn prepare(client: &V1Client, track_id: i64, quality: &str) -> Result<
         let bts = info.bts()?;
         bts.ensure_clear()?;
         let url = bts.urls.first().context("manifest sem URL")?.clone();
-        let plain = fetch_audio(http, &url, "baixar áudio").await?;
+        let plain = fetch_audio(http, &url, "baixar áudio", meter).await?;
         (plain, "flac")
     };
 
@@ -94,7 +105,12 @@ const FETCH_ATTEMPTS: u32 = 3;
 const FETCH_WINDOW: Duration = Duration::from_secs(2);
 const FETCH_PAUSE: Duration = Duration::from_millis(50);
 
-async fn fetch_audio(http: &reqwest::Client, url: &str, context: &'static str) -> Result<Vec<u8>> {
+async fn fetch_audio(
+    http: &reqwest::Client,
+    url: &str,
+    context: &'static str,
+    meter: &mut Meter,
+) -> Result<Vec<u8>> {
     let started = Instant::now();
     let mut bytes = Vec::new();
     let mut last_error = None;
@@ -142,7 +158,10 @@ async fn fetch_audio(http: &reqwest::Client, url: &str, context: &'static str) -
                                 bytes.extend_from_slice(&chunk);
                                 progressed = true;
                             }
-                            Ok(None) => return Ok(bytes),
+                            Ok(None) => {
+                                meter.observe(bytes.len() as u64, started.elapsed().as_secs_f64());
+                                return Ok(bytes);
+                            }
                             Err(error) => {
                                 last_error = Some(http_error(context, error));
                                 break;
@@ -214,6 +233,7 @@ pub fn decode(path: &PathBuf) -> Result<Decoded> {
 #[cfg(test)]
 mod tests {
     use super::{ensure_full_track, fetch_audio, http_error};
+    use crate::adaptive::Meter;
     use base64::Engine;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -321,9 +341,14 @@ mod tests {
             .await
             .expect_err("send");
         assert!(raw.to_string().contains(SECRET), "{raw}");
-        let error = fetch_audio(crate::stream::http::client(), &url, "baixar segmento DASH")
-            .await
-            .expect_err("fetch");
+        let error = fetch_audio(
+            crate::stream::http::client(),
+            &url,
+            "baixar segmento DASH",
+            &mut Meter::new(),
+        )
+        .await
+        .expect_err("fetch");
         assert_secret_absent(&error);
     }
 
@@ -344,18 +369,28 @@ mod tests {
     #[tokio::test]
     async fn buffered_download_resumes_at_the_first_missing_byte() {
         let url = format!("http://127.0.0.1:{}/audio", resume_server());
-        let bytes = fetch_audio(crate::stream::http::client(), &url, "baixar áudio")
-            .await
-            .expect("download retomado");
+        let bytes = fetch_audio(
+            crate::stream::http::client(),
+            &url,
+            "baixar áudio",
+            &mut Meter::new(),
+        )
+        .await
+        .expect("download retomado");
         assert_eq!(bytes, b"abcdefgh");
     }
 
     #[tokio::test]
     async fn buffered_download_rejects_a_mismatched_content_range() {
         let url = format!("http://127.0.0.1:{}/audio", mismatched_resume_server());
-        let error = fetch_audio(crate::stream::http::client(), &url, "baixar áudio")
-            .await
-            .expect_err("resume desalinhado");
+        let error = fetch_audio(
+            crate::stream::http::client(),
+            &url,
+            "baixar áudio",
+            &mut Meter::new(),
+        )
+        .await
+        .expect_err("resume desalinhado");
         assert!(
             error.to_string().contains("Content-Range start 5"),
             "{error}"
@@ -369,9 +404,14 @@ mod tests {
             "http://127.0.0.1:{}/seg.m4s?token={SECRET}",
             truncated_server()
         );
-        let error = fetch_audio(crate::stream::http::client(), &url, "ler segmento DASH")
-            .await
-            .expect_err("fetch");
+        let error = fetch_audio(
+            crate::stream::http::client(),
+            &url,
+            "ler segmento DASH",
+            &mut Meter::new(),
+        )
+        .await
+        .expect_err("fetch");
         assert_secret_absent(&error);
     }
 
