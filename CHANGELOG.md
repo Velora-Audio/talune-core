@@ -5,6 +5,12 @@ Todas as mudanças relevantes deste repositório.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.4.7] - 2026-12-06
+
+### Changed
+
+- Cofre no Linux usa Secret Service via `secret-tool`, com fallback para arquivo. `default_store()` (`talune-api`) prefere `SecretServiceStore` no Linux quando `secret-tool` existe no PATH e cai para `FileStore` quando não existe; macOS segue no Keychain. Leitura via `secret-tool lookup`, gravação via `secret-tool store` com o valor pelo stdin (nunca como argumento) e limpeza com erro ignorado, espelhando o `KeychainStore`. Na primeira leitura sem resultado no Secret Service, o arquivo legado `{account}.secret` é lido uma vez e mantido no lugar (rollback possível).
+
 ## [1.4.6] - 2026-12-06
 
 ### Fixed
