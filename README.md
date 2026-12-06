@@ -6,6 +6,8 @@ Núcleo portátil do Talune: autenticação, catálogo, biblioteca, fila,
 resolução de playback e decoding. Não contém UI, janela, dispositivo de áudio
 ou ciclo de vida de aplicativo.
 
+Versão atual: `1.4.5` (workspace `crates/`, ver `Cargo.toml`).
+
 ## Escopo
 
 | Domínio | Responsabilidade |
@@ -16,6 +18,10 @@ ou ciclo de vida de aplicativo.
 | Fila | planejamento, shuffle com seed, repeat e persistência |
 | Playback | resolução de fonte, manifesto e ticket opaco |
 | Decoding | FLAC/AAC para PCM, usado apenas por adapters desktop |
+| Coleções | playlists, pastas, guardar-depois, favoritos e capa |
+| Conta | `account.me`, atividade, letras tipadas e scrobble Last.fm |
+| Uploads | criação/remoção de releases e faixas, eventos, loja de downloads |
+| Qualidade | fila, EQ, limiter e qualidade adaptativa |
 | Contrato | tipos públicos em `talune-protocol` e despacho de domínio |
 
 Fora do escopo: WASAPI, CoreAudio, ALSA, Media3, AVPlayer, shell Tauri, UI,
@@ -29,7 +35,7 @@ crates/talune-library    SQLite: favoritos, downloads, labels, histórico, fila
 crates/talune-playback   download, cache, decode, fila e controller
 crates/talune-player     player compartilhado: fila, preload, gapless e recuperação
 crates/talune-engine-pipe     transporte do engine: pipe, framing, sessão e supervisor
-crates/talune-engine-dispatch despacho de domínio portátil (planejado; ADR 0004 da raiz)
+crates/talune-engine-dispatch despacho de domínio portátil: auth, catálogo, biblioteca, fila, conta, atividade, uploads
 crates/talune-cli        binário talune, cliente de desenvolvimento
 ```
 
@@ -74,7 +80,7 @@ cargo build --release -p talune-cli
 | `talune-core` | este repo |
 | `talune-audio` | áudio nativo: sidecar WASAPI, pipe, DPAPI e CoreAudio |
 | `talune-design` | tokens, tipografia e assets |
-| `talune-client` | cliente Svelte 5 + Tauri 2: shell, UI e composition root |
+| `talune-app` | canal de distribuição; `client/` Svelte 5 + Tauri 2 (shell, UI, `engine/`) |
 
 As antigas plataformas nativas foram aposentadas e não fazem parte do
 workspace.
