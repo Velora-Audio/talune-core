@@ -5,6 +5,12 @@ Todas as mudanças relevantes deste repositório.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.4.6] - 2026-12-06
+
+### Fixed
+
+- Playback tenta o v1 (`playbackinfopostpaywall`) antes do OpenAPI (`trackManifests`) e não recusa faixa com alternativa limpa. `playback_manifest` (`talune-playback`) consultava o OpenAPI primeiro: um 200 com `drmData` caía em `DrmUnavailable` sem que o v1 (que devolveria BTS limpo) fosse tentado. Agora o v1 decide primeiro; o OpenAPI é reserva quando o v1 recusa com erro HTTP ou vem com manifesto vazio em tier lossless (`LOSSLESS`/`HI_RES_LOSSLESS`), e a outra fonte é tentada uma vez quando a escolhida volta com DRM — se as duas forem DRM, o erro original é preservado (DRM segue terminal, sem step-down).
+
 ## [1.1.0] - 2026-11-14
 
 Consome `talune-protocol` 1.1.0 (wire 1.25); tag `v1.1.0` (o dono cria).

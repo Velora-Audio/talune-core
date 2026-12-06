@@ -24,18 +24,58 @@ pub async fn playback_manifest(
     quality: &str,
 ) -> Result<PlaybackInfo> {
     let formats = quality::manifest_formats(quality);
-    match client.track_manifests(track_id, &formats).await {
-        Ok(info) => Ok(info),
-        Err(error) if fallback_to_playback_info(&error) => client
-            .playback_info(track_id, quality)
-            .await
-            .map_err(anyhow::Error::new),
+    match client.playback_info(track_id, quality).await {
+        Ok(info) => {
+            if !manifest_blank(&info) || !lossless_tier(quality) {
+                return Ok(info);
+            }
+            // v1 vazio em tier lossless: a rota OpenAPI pode responder.
+            client
+                .track_manifests(track_id, &formats)
+                .await
+                .map_err(anyhow::Error::new)
+        }
+        Err(error) if openapi_standby(&error, quality) => {
+            // v1 recusou e a reserva pode responder: tenta o OpenAPI uma vez.
+            // A reserva só substitui o v1 quando entrega manifesto limpo;
+            // sem isso, o erro original do v1 é preservado.
+            match client.track_manifests(track_id, &formats).await {
+                Ok(info) if !info.drm_protected() => Ok(info),
+                _ => Err(anyhow::Error::new(error)),
+            }
+        }
         Err(error) => Err(anyhow::Error::new(error)),
     }
 }
 
-fn fallback_to_playback_info(error: &talune_api::PlaybackError) -> bool {
-    !matches!(error, talune_api::PlaybackError::RateLimited(_))
+fn manifest_blank(info: &PlaybackInfo) -> bool {
+    info.manifest
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+}
+
+/// Os tiers com a rota OpenAPI como alternativa ao v1.
+fn lossless_tier(quality: &str) -> bool {
+    matches!(
+        quality.trim().to_ascii_uppercase().as_str(),
+        "LOSSLESS" | "HI_RES" | "HI_RES_LOSSLESS"
+    )
+}
+
+fn openapi_standby(error: &talune_api::PlaybackError, quality: &str) -> bool {
+    match error {
+        // DRM no v1: a outra fonte pode ter a faixa limpa; tenta uma vez.
+        talune_api::PlaybackError::DrmUnavailable => true,
+        // Recusa HTTP do v1 em tier lossless: como no player oficial.
+        talune_api::PlaybackError::TierTooLow
+        | talune_api::PlaybackError::NotEntitled
+        | talune_api::PlaybackError::GeoBlocked
+        | talune_api::PlaybackError::Unavailable
+        | talune_api::PlaybackError::CredentialRevoked
+        | talune_api::PlaybackError::Other(_) => lossless_tier(quality),
+        _ => false,
+    }
 }
 
 pub struct Prepared {
@@ -459,54 +499,103 @@ mod tests {
     }
 
     #[test]
-    fn rate_limited_never_falls_back_to_playback_info() {
-        assert!(!super::fallback_to_playback_info(
-            &PlaybackError::RateLimited(None)
-        ));
-        assert!(super::fallback_to_playback_info(&PlaybackError::TierTooLow));
-        assert!(super::fallback_to_playback_info(&PlaybackError::Preview));
-        assert!(super::fallback_to_playback_info(
-            &PlaybackError::DrmUnavailable
-        ));
-        assert!(super::fallback_to_playback_info(&PlaybackError::Other(
-            anyhow::anyhow!("x")
-        )));
+    fn lossless_tier_gate() {
+        assert!(super::lossless_tier("LOSSLESS"));
+        assert!(super::lossless_tier("HI_RES_LOSSLESS"));
+        assert!(super::lossless_tier("hi_res"));
+        assert!(!super::lossless_tier("HIGH"));
+        assert!(!super::lossless_tier("LOW"));
     }
 
-    fn strategy_server(
-        track_manifests_status: u16,
-        track_manifests_body: &str,
-        playback_info_body: Option<&str>,
-    ) -> u16 {
+    #[test]
+    fn openapi_standby_gate() {
+        // Rate limit nunca aciona a reserva.
+        for quality in ["LOSSLESS", "HIGH"] {
+            assert!(!super::openapi_standby(
+                &PlaybackError::RateLimited(None),
+                quality
+            ));
+        }
+        // Prévia e criptografia: sem reserva em nenhum tier.
+        for error in [PlaybackError::Preview, PlaybackError::Encrypted] {
+            for quality in ["LOSSLESS", "HI_RES_LOSSLESS", "HIGH", "LOW"] {
+                assert!(!super::openapi_standby(&error, quality));
+            }
+        }
+        // DRM no v1: a outra fonte pode ter a faixa limpa; tenta uma vez.
+        for quality in ["LOSSLESS", "HI_RES_LOSSLESS", "HIGH", "LOW"] {
+            assert!(super::openapi_standby(
+                &PlaybackError::DrmUnavailable,
+                quality
+            ));
+        }
+        // Recusa HTTP do v1: reserva só em tier lossless.
+        let http = [
+            PlaybackError::TierTooLow,
+            PlaybackError::NotEntitled,
+            PlaybackError::GeoBlocked,
+            PlaybackError::Unavailable,
+            PlaybackError::CredentialRevoked,
+            PlaybackError::Other(anyhow::anyhow!("500 em playbackinfo")),
+        ];
+        for error in &http {
+            assert!(super::openapi_standby(error, "LOSSLESS"));
+            assert!(super::openapi_standby(error, "HI_RES_LOSSLESS"));
+            assert!(!super::openapi_standby(error, "HIGH"));
+            assert!(!super::openapi_standby(error, "LOW"));
+        }
+    }
+
+    fn duel_server(
+        openapi_status: u16,
+        openapi_body: &str,
+        v1_status: u16,
+        v1_body: &str,
+    ) -> (
+        u16,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        fn reason(status: u16) -> &'static str {
+            match status {
+                200 => "OK",
+                403 => "Forbidden",
+                404 => "Not Found",
+                _ => "Error",
+            }
+        }
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let playback_body = playback_info_body.map(str::to_owned);
-        let manifests_body = track_manifests_body.to_owned();
+        let openapi_body = openapi_body.to_owned();
+        let v1_body = v1_body.to_owned();
+        let openapi_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let v1_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let openapi_counter = openapi_hits.clone();
+        let v1_counter = v1_hits.clone();
         std::thread::spawn(move || {
             while let Ok((mut stream, _)) = listener.accept() {
                 let mut buffer = [0u8; 4096];
                 let read = stream.read(&mut buffer).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..read]).to_string();
-                let response = if request.contains("/v2/trackManifests/7") {
-                    format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/vnd.api+json\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n{body}",
-                        status = track_manifests_status,
-                        len = manifests_body.len(),
-                        body = manifests_body
-                    )
-                } else if let Some(body) = playback_body.as_deref() {
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n{body}",
-                        len = body.len()
-                    )
+                let (status, body) = if request.contains("/v2/trackManifests/7") {
+                    openapi_counter.fetch_add(1, Ordering::SeqCst);
+                    (openapi_status, openapi_body.as_str())
+                } else if request.contains("playbackinfopostpaywall") {
+                    v1_counter.fetch_add(1, Ordering::SeqCst);
+                    (v1_status, v1_body.as_str())
                 } else {
-                    "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-                        .to_owned()
+                    (500u16, "")
                 };
+                let response = format!(
+                    "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    reason(status),
+                    body.len(),
+                );
                 let _ = stream.write_all(response.as_bytes());
             }
         });
-        port
+        (port, openapi_hits, v1_hits)
     }
 
     fn strategy_client(port: u16) -> talune_api::V1Client {
@@ -520,32 +609,43 @@ mod tests {
         .expect("openapi base")
     }
 
-    fn track_manifests_body(formats: &str, manifest: &str) -> String {
+    fn openapi_body(drm: bool) -> String {
+        let manifest = base64::engine::general_purpose::STANDARD.encode(b"<MPD/>");
+        let drm_data = if drm {
+            r#","drmData":{"drmSystem":"WIDEVINE","licenseUrl":"https://example.invalid/license"}"#
+        } else {
+            ""
+        };
         format!(
-            r#"{{"data":{{"id":"7","attributes":{{"uri":"data:application/dash+xml;base64,{manifest}","formats":{formats},"trackPresentation":"FULL"}}}}}}"#
+            r#"{{"data":{{"id":"7","attributes":{{"uri":"data:application/dash+xml;base64,{manifest}","formats":["FLAC"],"trackPresentation":"FULL"{drm_data}}}}}}}"#
         )
     }
 
-    #[tokio::test]
-    async fn playback_manifest_prefers_track_manifests() {
-        let manifest = base64::engine::general_purpose::STANDARD.encode(b"<MPD/>");
-        let body = track_manifests_body(r#"["AACLC"]"#, &manifest);
-        let port = strategy_server(200, &body, None);
-        let client = strategy_client(port);
-        let info = super::playback_manifest(&client, 7, "HIGH").await.unwrap();
-        assert_eq!(info.audio_quality.as_deref(), Some("HIGH"));
-        assert!(info.is_dash());
-        assert_eq!(info.manifest_bytes().unwrap(), b"<MPD/>".to_vec());
+    fn playback_bts_body() -> String {
+        let bts = br#"{"mimeType":"audio/flac","codecs":"flac","encryptionKey":null,"urls":["https://example.invalid/track.flac"]}"#;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bts);
+        format!(
+            r#"{{"trackId":7,"audioQuality":"LOSSLESS","audioMode":"STEREO","assetPresentation":"FULL","manifestMimeType":"application/vnd.tidal.bts","manifest":"{encoded}"}}"#
+        )
+    }
+
+    fn playback_drm_body() -> String {
+        r#"{"trackId":7,"audioQuality":"LOSSLESS","assetPresentation":"FULL","licenseUrl":"https://example.invalid/license"}"#
+            .to_owned()
+    }
+
+    fn playback_blank_body() -> String {
+        r#"{"trackId":7,"audioQuality":"LOSSLESS","assetPresentation":"FULL"}"#.to_owned()
+    }
+
+    fn load(counter: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> usize {
+        counter.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     #[tokio::test]
-    async fn playback_manifest_falls_back_to_playback_info() {
-        let bts = br#"{"mimeType":"audio/flac","codecs":"flac","encryptionKey":null,"urls":["https://example.invalid/track.flac"]}"#;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(bts);
-        let playback = format!(
-            r#"{{"trackId":7,"audioQuality":"LOSSLESS","audioMode":"STEREO","assetPresentation":"FULL","manifestMimeType":"application/vnd.tidal.bts","manifest":"{encoded}"}}"#
-        );
-        let port = strategy_server(403, r#"{"errors":[]}"#, Some(&playback));
+    async fn playback_manifest_prefers_playback_info() {
+        let (port, openapi_hits, v1_hits) =
+            duel_server(200, &openapi_body(false), 200, &playback_bts_body());
         let client = strategy_client(port);
         let info = super::playback_manifest(&client, 7, "LOSSLESS")
             .await
@@ -553,5 +653,123 @@ mod tests {
         assert_eq!(info.audio_quality.as_deref(), Some("LOSSLESS"));
         assert!(!info.is_dash());
         assert!(info.bts().is_ok());
+        assert_eq!(load(&v1_hits), 1);
+        assert_eq!(load(&openapi_hits), 0, "v1 limpo não consulta o OpenAPI");
+    }
+
+    #[tokio::test]
+    async fn openapi_drm_does_not_block_clean_playback_info() {
+        // v1 limpo disponível + OpenAPI com DRM: a faixa resolve pelo v1 e toca.
+        let (port, openapi_hits, v1_hits) =
+            duel_server(200, &openapi_body(true), 200, &playback_bts_body());
+        let client = strategy_client(port);
+        let info = super::playback_manifest(&client, 7, "LOSSLESS")
+            .await
+            .expect("v1 limpo resolve mesmo com DRM no OpenAPI");
+        info.ensure_clear().expect("faixa toca pelo v1");
+        assert!(!info.is_dash());
+        assert!(info.bts().is_ok());
+        assert_eq!(load(&v1_hits), 1);
+        assert_eq!(load(&openapi_hits), 0, "v1 limpo não consulta o OpenAPI");
+    }
+
+    #[tokio::test]
+    async fn playback_manifest_falls_back_to_track_manifests() {
+        // v1 recusa com erro HTTP em tier lossless: a reserva OpenAPI responde.
+        let refused = r#"{"status":403,"subStatus":4033}"#;
+        let (port, openapi_hits, v1_hits) =
+            duel_server(200, &openapi_body(false), 403, refused);
+        let client = strategy_client(port);
+        let info = super::playback_manifest(&client, 7, "LOSSLESS")
+            .await
+            .unwrap();
+        assert_eq!(info.audio_quality.as_deref(), Some("LOSSLESS"));
+        assert!(info.is_dash());
+        assert_eq!(info.manifest_bytes().unwrap(), b"<MPD/>".to_vec());
+        assert_eq!(load(&v1_hits), 1);
+        assert_eq!(load(&openapi_hits), 1);
+    }
+
+    #[tokio::test]
+    async fn v1_drm_retries_openapi_once() {
+        // v1 com DRM + OpenAPI limpo: a faixa toca pela reserva.
+        let (port, openapi_hits, v1_hits) =
+            duel_server(200, &openapi_body(false), 200, &playback_drm_body());
+        let client = strategy_client(port);
+        let info = super::playback_manifest(&client, 7, "LOSSLESS")
+            .await
+            .expect("reserva limpa toca");
+        info.ensure_clear().expect("faixa toca pelo OpenAPI");
+        assert!(info.is_dash());
+        assert_eq!(load(&v1_hits), 1);
+        assert_eq!(load(&openapi_hits), 1);
+    }
+
+    #[tokio::test]
+    async fn double_drm_preserves_original_error() {
+        // DRM nos dois endpoints: recusa com o erro original do v1.
+        let (port, openapi_hits, v1_hits) =
+            duel_server(200, &openapi_body(true), 200, &playback_drm_body());
+        let client = strategy_client(port);
+        let error = super::playback_manifest(&client, 7, "LOSSLESS")
+            .await
+            .expect_err("DRM duplo recusa");
+        assert!(matches!(
+            error.downcast_ref::<PlaybackError>(),
+            Some(PlaybackError::DrmUnavailable)
+        ));
+        assert_eq!(load(&v1_hits), 1);
+        assert_eq!(load(&openapi_hits), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_standby_preserves_v1_error() {
+        // v1 recusa e a reserva também falha: vale o erro original do v1,
+        // que mantém o step-down de qualidade do resolver.
+        let refused = r#"{"status":403,"subStatus":4033}"#;
+        let not_found = r#"{"errors":[{"status":"404","code":"CONTENT_NOT_FOUND"}]}"#;
+        let (port, openapi_hits, v1_hits) = duel_server(404, not_found, 403, refused);
+        let client = strategy_client(port);
+        let error = super::playback_manifest(&client, 7, "LOSSLESS")
+            .await
+            .expect_err("reserva falha junto");
+        assert!(matches!(
+            error.downcast_ref::<PlaybackError>(),
+            Some(PlaybackError::TierTooLow)
+        ));
+        assert_eq!(load(&v1_hits), 1);
+        assert_eq!(load(&openapi_hits), 1);
+    }
+
+    #[tokio::test]
+    async fn blank_v1_in_lossless_tier_uses_openapi() {
+        // v1 200 com manifesto vazio em tier lossless: a reserva responde.
+        let (port, openapi_hits, v1_hits) =
+            duel_server(200, &openapi_body(false), 200, &playback_blank_body());
+        let client = strategy_client(port);
+        let info = super::playback_manifest(&client, 7, "LOSSLESS")
+            .await
+            .unwrap();
+        assert!(info.is_dash());
+        assert_eq!(load(&v1_hits), 1);
+        assert_eq!(load(&openapi_hits), 1);
+    }
+
+    #[tokio::test]
+    async fn v1_refusal_without_lossless_tier_has_no_standby() {
+        // Fora do tier lossless o v1 decide sozinho, sem reserva.
+        let refused = r#"{"status":403,"subStatus":4033}"#;
+        let (port, openapi_hits, v1_hits) =
+            duel_server(200, &openapi_body(false), 403, refused);
+        let client = strategy_client(port);
+        let error = super::playback_manifest(&client, 7, "HIGH")
+            .await
+            .expect_err("v1 recusou");
+        assert!(matches!(
+            error.downcast_ref::<PlaybackError>(),
+            Some(PlaybackError::TierTooLow)
+        ));
+        assert_eq!(load(&v1_hits), 1);
+        assert_eq!(load(&openapi_hits), 0, "HIGH não tem reserva OpenAPI");
     }
 }
