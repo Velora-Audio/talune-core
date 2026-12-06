@@ -688,6 +688,136 @@ impl V1Client {
             return serde_json::from_str(&text).context("parse JSON");
         }
     }
+
+    /// Alvo de uma escrita portada do TIDALGPUI (playlist/folders/save-later).
+    pub(crate) fn write_base(&self, target: WriteTarget) -> String {
+        match target {
+            WriteTarget::V1 => self.base.clone(),
+            WriteTarget::V2 => self.base_v2.clone(),
+            WriteTarget::OpenApi => self.openapi_base.clone(),
+        }
+    }
+
+    /// Escrita genérica com token, refresh único em 401 e retry em 429.
+    /// Não falha em status HTTP: devolve status/corpo/ETag para o chamador
+    /// tratar (ex.: 412 de ETag em edição de playlist).
+    pub(crate) async fn write_request(
+        &self,
+        target: WriteTarget,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        headers: &[(&str, String)],
+        payload: Option<WritePayload>,
+    ) -> Result<WriteReply> {
+        let base = self.write_base(target);
+        let url = if path.starts_with("http") {
+            path.to_string()
+        } else {
+            format!("{base}/{path}")
+        };
+        let mut refreshed = false;
+        let mut attempt = 0usize;
+        loop {
+            let mut request = self
+                .http
+                .request(method.clone(), &url)
+                .query(query)
+                .header(AUTHORIZATION, format!("Bearer {}", self.current_token()))
+                .header(ACCEPT, "application/json")
+                .header(USER_AGENT, "Talune/0.1 (Windows)");
+            for (name, value) in headers {
+                request = request.header(*name, value);
+            }
+            request = match &payload {
+                Some(WritePayload::Form(form)) => request.form(form),
+                Some(WritePayload::Json(json)) => request.json(json),
+                None => request,
+            };
+            let response = request
+                .send()
+                .await
+                .with_context(|| format!("{method} {url}"))?;
+            let status = response.status().as_u16();
+            let retry_after = retry_after_seconds(response.headers());
+            let etag = response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            let text = response.text().await.context("ler resposta")?;
+            if status == 429 && attempt + 1 < MAX_PLAYBACK_ATTEMPTS {
+                attempt += 1;
+                tokio::time::sleep(retry_delay(retry_after)).await;
+                continue;
+            }
+            if status == 401 && !refreshed && self.refresh_token().await {
+                refreshed = true;
+                continue;
+            }
+            let body = if text.trim().is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_str(&text).unwrap_or(Value::Null)
+            };
+            return Ok(WriteReply {
+                status,
+                body,
+                etag,
+                raw: text,
+            });
+        }
+    }
+
+    /// PUT em link assinado: sem token (a URL nunca é logada).
+    pub(crate) async fn put_signed(
+        &self,
+        url: &str,
+        method: &str,
+        headers: &[(String, String)],
+        content_type: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::PUT);
+        let mut request = self
+            .http
+            .request(method, url)
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(bytes.to_vec());
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let response = request.send().await.context("PUT link assinado")?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(anyhow!("{status} no upload assinado"));
+        }
+        Ok(())
+    }
+}
+
+/// Corpo de uma escrita (`write_request`).
+#[derive(Clone, Debug)]
+pub(crate) enum WritePayload {
+    Form(Vec<(String, String)>),
+    Json(Value),
+}
+
+/// Alvo base de uma escrita.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum WriteTarget {
+    V1,
+    V2,
+    OpenApi,
+}
+
+/// Resposta crua de uma escrita: status, corpo JSON (ou Null), ETag e texto.
+#[derive(Clone, Debug)]
+pub(crate) struct WriteReply {
+    pub status: u16,
+    pub body: Value,
+    pub etag: Option<String>,
+    pub raw: String,
 }
 
 impl V1Client {

@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod catalog;
+pub mod collection;
 pub mod config;
 pub mod cover_cache;
 pub mod credential;
@@ -9,6 +10,7 @@ pub mod image_ticket;
 pub mod images;
 pub mod lastfm;
 pub mod manifest;
+pub mod playlist;
 pub mod quality;
 pub mod search;
 pub mod secret;

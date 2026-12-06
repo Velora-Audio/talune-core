@@ -26,6 +26,7 @@ const TRACK_METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 mod auth;
 mod cache;
 mod catalog;
+mod collection_edit;
 mod covers;
 mod images;
 mod library;
@@ -798,12 +799,49 @@ impl Dispatcher {
                 })?;
                 scrobble::dispatch(service, method, params).await
             }
+            methods::PLAYLIST_CREATE
+            | methods::PLAYLIST_UPDATE
+            | methods::PLAYLIST_DELETE
+            | methods::PLAYLIST_ADD
+            | methods::PLAYLIST_REMOVE
+            | methods::PLAYLIST_REORDER
+            | methods::PLAYLIST_COVER => {
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                collection_edit::playlist(client, method, params).await
+            }
+            methods::FAVORITES_LIST | methods::FAVORITES_ADD | methods::FAVORITES_REMOVE => {
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                let user = self.session_user(client)?;
+                collection_edit::favorites(client, &user, method, params).await
+            }
+            methods::FOLDERS_LIST
+            | methods::FOLDERS_CREATE
+            | methods::FOLDERS_DELETE
+            | methods::FOLDERS_MOVE => {
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                collection_edit::folders(client, method, params).await
+            }
             methods::COLLECTION_SAVE_LATER
             | methods::COLLECTION_SAVE_LATER_ADD
-            | methods::COLLECTION_SAVE_LATER_REMOVE
-            | methods::COLLECTION_PURCHASES => Err(unsupported_reason(
+            | methods::COLLECTION_SAVE_LATER_REMOVE => {
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                collection_edit::save_later(client, method, params).await
+            }
+            methods::COLLECTION_PURCHASES => Err(unsupported_reason(
                 method,
-                "sem fonte na API do core para save-for-later e compras",
+                "sem fonte na API do core para compras",
             )),
             other => Err(ProtocolError::new(
                 error_codes::UNSUPPORTED_METHOD,

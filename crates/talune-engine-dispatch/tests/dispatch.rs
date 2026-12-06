@@ -2416,13 +2416,15 @@ fn scrobble_worker_sends_the_pending_queue() {
 }
 
 #[test]
-fn collection_extras_are_unsupported_with_a_reason() {
+fn collection_purchases_are_unsupported_with_a_reason() {
     let path = temp_library_path("collection");
     let harness = dispatcher_with_library(path.clone());
     assert!(!harness
         .dispatcher
         .capabilities()
         .contains(&capabilities::COLLECTION_EXTRAS.to_string()));
+    // Save-later já tem fonte no core (collection.rs): sem api_client, cai
+    // no unsupported genérico; compras seguem sem fonte, com a razão.
     for (method, params) in [
         (methods::COLLECTION_SAVE_LATER, json!({})),
         (
@@ -2433,16 +2435,24 @@ fn collection_extras_are_unsupported_with_a_reason() {
             methods::COLLECTION_SAVE_LATER_REMOVE,
             json!({"kind": "album", "id": "1"}),
         ),
-        (methods::COLLECTION_PURCHASES, json!({})),
     ] {
         let error = harness.dispatch(method, &params).unwrap_err();
         assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD, "{method}");
         assert!(
-            error.message.contains("sem fonte na API do core"),
+            !error.message.contains("sem fonte na API do core"),
             "{method}: {}",
             error.message
         );
     }
+    let error = harness
+        .dispatch(methods::COLLECTION_PURCHASES, &json!({}))
+        .unwrap_err();
+    assert_eq!(error.code, error_codes::UNSUPPORTED_METHOD);
+    assert!(
+        error.message.contains("sem fonte na API do core"),
+        "{}",
+        error.message
+    );
     let _ = std::fs::remove_file(path);
 }
 
