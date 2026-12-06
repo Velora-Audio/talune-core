@@ -160,14 +160,13 @@ enum PollOutcome {
 
 impl Auth {
     pub async fn start_device_login(&self) -> Result<DeviceLogin, LoginError> {
-        let mut form = vec![("client_id", self.config.client_id.clone())];
+        // Inicio do device flow e publico: client device (nao o PKCE), sem secret.
+        let (device_client_id, _) = self.config.device_client();
+        let mut form = vec![("client_id", device_client_id)];
         if !self.config.scopes.is_empty() {
             form.push(("scope", self.config.scopes.clone()));
         }
-        let mut request = self.http.post(&self.endpoints.device);
-        if let Some(secret) = &self.config.client_secret {
-            request = request.basic_auth(&self.config.client_id, Some(secret));
-        }
+        let request = self.http.post(&self.endpoints.device);
         let response = request.form(&form).send().await.map_err(network_error)?;
         let status = response.status();
         let body = response.text().await.map_err(network_error)?;
@@ -243,16 +242,21 @@ impl DeviceLogin {
     }
 
     async fn poll_once(&self) -> Result<PollOutcome, LoginError> {
-        let config = &self.auth.config;
+        // Poll do device flow: mesmo client device do inicio, secret como
+        // campo do form (nunca Basic), com scope. Como no TidalGPUI.
+        let (device_client_id, device_secret) = self.auth.config.device_client();
         let mut form = vec![
             ("grant_type", DEVICE_GRANT.to_string()),
             ("device_code", self.device_code.clone()),
+            ("client_id", device_client_id),
         ];
-        let mut request = self.auth.http.post(&self.auth.endpoints.token);
-        match &config.client_secret {
-            Some(secret) => request = request.basic_auth(&config.client_id, Some(secret)),
-            None => form.push(("client_id", config.client_id.clone())),
+        if !self.auth.config.scopes.is_empty() {
+            form.push(("scope", self.auth.config.scopes.clone()));
         }
+        if let Some(secret) = device_secret {
+            form.push(("client_secret", secret));
+        }
+        let request = self.auth.http.post(&self.auth.endpoints.token);
         let response = request.form(&form).send().await.map_err(network_error)?;
         let status = response.status();
         let body = response.text().await.map_err(network_error)?;
@@ -261,10 +265,15 @@ impl DeviceLogin {
 
     fn classify(&self, status: StatusCode, body: &str) -> Result<PollOutcome, LoginError> {
         if status.is_success() {
+            let (device_client_id, _) = self.auth.config.device_client();
             return self
                 .auth
                 .parse_token_text(body)
-                .map(PollOutcome::Tokens)
+                .map(|mut tokens| {
+                    tokens.client_id = device_client_id;
+                    tokens.client_unique_key = None;
+                    PollOutcome::Tokens(tokens)
+                })
                 .map_err(|_| LoginError::Internal("resposta de token ilegível".to_string()));
         }
         match oauth_error(body) {

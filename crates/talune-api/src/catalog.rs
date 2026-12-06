@@ -4682,6 +4682,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: None,
             client_id: "talune-test".to_string(),
+            client_unique_key: None,
         };
         crate::store::save_tokens_with(store.as_ref(), &tokens).expect("tokens");
         let auth = Auth::new(

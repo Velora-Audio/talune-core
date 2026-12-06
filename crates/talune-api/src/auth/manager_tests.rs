@@ -22,6 +22,7 @@ fn session(expires_in: i64) -> StoredTokens {
         token_type: "Bearer".to_string(),
         scope: None,
         client_id: "client".to_string(),
+        client_unique_key: None,
     }
 }
 

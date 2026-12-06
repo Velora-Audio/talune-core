@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use url::Url;
 
 use super::device::{LoginChallenge, LoginError, LoginFlow};
-use super::{random_string, Auth, TokenEndpointError};
+use super::{new_client_unique_key, random_string, Auth, TokenEndpointError};
 use crate::store::StoredTokens;
 
 const EXPIRES_IN: u64 = 300;
@@ -20,6 +20,7 @@ pub struct ExternalLogin {
     redirect: String,
     verifier: String,
     state: String,
+    client_unique_key: String,
     deadline: Instant,
 }
 
@@ -42,6 +43,9 @@ impl Auth {
         let verifier = random_string(64);
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         let state = random_string(24);
+        // PKCE como no TidalGPUI: client_unique_key por login, appMode
+        // android, sem scope na authorize (scope vai na troca do token).
+        let client_unique_key = new_client_unique_key();
 
         let mut authorize = Url::parse(&self.endpoints.auth)
             .map_err(|_| LoginError::Internal("endpoint de autorização inválido".into()))?;
@@ -50,12 +54,13 @@ impl Auth {
             query.append_pair("response_type", "code");
             query.append_pair("client_id", &self.config.client_id);
             query.append_pair("redirect_uri", redirect);
+            query.append_pair("lang", "EN");
+            query.append_pair("appMode", "android");
+            query.append_pair("client_unique_key", &client_unique_key);
             query.append_pair("code_challenge_method", "S256");
             query.append_pair("code_challenge", &challenge);
+            query.append_pair("restrict_signup", "true");
             query.append_pair("state", &state);
-            if !self.config.scopes.is_empty() {
-                query.append_pair("scope", &self.config.scopes);
-            }
         }
 
         let challenge = LoginChallenge {
@@ -73,6 +78,7 @@ impl Auth {
             redirect: redirect.to_string(),
             verifier,
             state,
+            client_unique_key,
             deadline: Instant::now() + Duration::from_secs(EXPIRES_IN),
         })
     }
@@ -96,7 +102,12 @@ impl ExternalLogin {
             Callback::Error(error) => return Err(error),
         };
         self.auth
-            .exchange_code_with(&code, &self.verifier, &self.redirect)
+            .exchange_code_with(
+                &code,
+                &self.verifier,
+                &self.redirect,
+                Some(&self.client_unique_key),
+            )
             .await
             .map_err(exchange_error)
     }
@@ -247,6 +258,7 @@ mod tests {
             redirect: "https://127.0.0.1:8788/callback".into(),
             verifier: "secret-verifier".into(),
             state: "secret-state".into(),
+            client_unique_key: "0123456789abcdef".to_string(),
             deadline: Instant::now() + Duration::from_secs(EXPIRES_IN),
         };
         let debug = format!("{login:?}");

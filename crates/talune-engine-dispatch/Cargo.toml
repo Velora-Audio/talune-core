@@ -10,9 +10,9 @@ anyhow.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-talune-api = { path = "../talune-api" }
-talune-library = { path = "../talune-library" }
-talune-player = { path = "../talune-player" }
+talune-api = { path = "../talune-api", version = "1.2.0" }
+talune-library = { path = "../talune-library", version = "1.2.0" }
+talune-player = { path = "../talune-player", version = "1.2.0" }
 talune-protocol.workspace = true
 tokio.workspace = true
 url.workspace = true

@@ -3,6 +3,7 @@ name = "talune-api"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Cliente da API TIDAL do Talune: auth OAuth, catalogo, busca e playback"
 
 [features]
 legacy-desktop-session = ["dep:regex"]

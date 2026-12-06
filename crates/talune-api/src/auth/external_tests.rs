@@ -42,7 +42,11 @@ async fn start_returns_a_pkce_challenge_without_calling_the_token_endpoint() {
     assert_eq!(params["code_challenge_method"], "S256");
     assert!(!params["code_challenge"].is_empty());
     assert!(!params["state"].is_empty());
-    assert_eq!(params["scope"], "r_usr w_usr");
+    assert!(!params.contains_key("scope"));
+    assert_eq!(params["appMode"], "android");
+    assert_eq!(params["lang"], "EN");
+    assert_eq!(params["restrict_signup"], "true");
+    assert_eq!(params["client_unique_key"].len(), 16);
     assert_eq!(fixture.server.count("/token"), 0);
 }
 
@@ -78,6 +82,9 @@ async fn finish_exchanges_the_code_with_the_verifier_and_does_not_save() {
     assert!(body.contains("code=fixture-code"));
     assert!(body.contains("code_verifier="));
     assert!(body.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8788%2Fcallback"));
+    assert!(body.contains("scope=r_usr+w_usr"));
+    assert!(body.contains("client_unique_key="));
+    assert_eq!(tokens.client_unique_key.as_deref().map(str::len), Some(16));
     assert_eq!(
         fixture
             .store

@@ -83,6 +83,7 @@ fn parse_jwt(token: &str, now: u64) -> Option<(u64, String, StoredTokens)> {
                     .to_string(),
             ),
             client_id,
+            client_unique_key: None,
         },
     ))
 }

@@ -8,6 +8,8 @@ pub mod fake;
 mod pipe;
 pub mod session;
 pub mod supervisor;
+#[cfg(unix)]
+mod unix;
 pub mod wire;
 
 pub use client::{
@@ -24,4 +26,6 @@ pub use session::{
     SubscribeOutcome, Subscription, CLIENT_CAPABILITIES,
 };
 pub use supervisor::{kill_spawned, plan, poll_spawned, try_start, ProcessState, Supervisor};
+#[cfg(unix)]
+pub use unix::{socket_path_for, user_socket_path, UnixConnector, SOCKET_PREFIX};
 pub use wire::{write_message, FrameReader};

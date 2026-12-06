@@ -13,6 +13,9 @@ pub struct StoredTokens {
     pub token_type: String,
     pub scope: Option<String>,
     pub client_id: String,
+    /// `client_unique_key` do login PKCE, necessario no refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_unique_key: Option<String>,
 }
 
 impl StoredTokens {
@@ -57,6 +60,8 @@ struct VaultTokens {
     scope: Option<String>,
     #[serde(default)]
     client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_unique_key: Option<String>,
 }
 
 fn default_token_type() -> String {
@@ -77,6 +82,7 @@ impl VaultTokens {
             token_type: tokens.token_type.clone(),
             scope: tokens.scope.clone(),
             client_id: tokens.client_id.clone(),
+            client_unique_key: tokens.client_unique_key.clone(),
         }
     }
 
@@ -88,6 +94,7 @@ impl VaultTokens {
             token_type: self.token_type,
             scope: self.scope,
             client_id: self.client_id,
+            client_unique_key: self.client_unique_key,
         }
     }
 }
@@ -199,6 +206,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: None,
             client_id: "client".to_string(),
+            client_unique_key: None,
         }
     }
 
@@ -210,6 +218,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: None,
             client_id: "client".to_string(),
+            client_unique_key: None,
         }
     }
 

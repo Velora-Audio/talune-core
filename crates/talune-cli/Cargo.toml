@@ -3,6 +3,7 @@ name = "talune-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "CLI do Talune sobre o core (talune-api, library e player)"
 
 [[bin]]
 name = "talune"
@@ -19,9 +20,9 @@ dotenvy.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
-talune-api = { path = "../talune-api" }
-talune-library = { path = "../talune-library" }
-talune-playback = { path = "../talune-playback" }
+talune-api = { path = "../talune-api", version = "1.2.0" }
+talune-library = { path = "../talune-library", version = "1.2.0" }
+talune-playback = { path = "../talune-playback", version = "1.2.0" }
 talune-protocol.workspace = true
 tokio.workspace = true
 url.workspace = true

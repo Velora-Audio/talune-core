@@ -361,6 +361,7 @@ async fn main() -> Result<()> {
                 token_type: "Bearer".to_string(),
                 scope: None,
                 client_id: config.client_id.clone(),
+                client_unique_key: None,
             };
             talune_api::store::save_tokens_with(store.as_ref(), &tokens)?;
             println!("token importado · {} chars", tokens.access_token.len());

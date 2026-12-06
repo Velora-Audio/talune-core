@@ -3,6 +3,7 @@ name = "talune-player"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Player do Talune: estado, fila de reproducao e saida de audio"
 
 [dependencies]
 anyhow.workspace = true

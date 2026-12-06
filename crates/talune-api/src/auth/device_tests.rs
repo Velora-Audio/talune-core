@@ -99,6 +99,7 @@ async fn complete_returns_tokens_and_saves_once() {
     let poll = &fixture.server.requests("/token")[0].body;
     assert!(poll.contains("device_code=fixture-device-code"));
     assert!(poll.contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"));
+    assert!(poll.contains("scope=r_usr+w_usr"));
 }
 
 #[tokio::test]

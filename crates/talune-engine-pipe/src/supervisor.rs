@@ -6,7 +6,10 @@ use std::sync::{Mutex, PoisonError};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+#[cfg(windows)]
 const ENGINE_BINARY: &str = "taluned-win.exe";
+#[cfg(unix)]
+const ENGINE_BINARY: &str = "taluned-win";
 const NO_SPAWN_ENV: &str = "TALUNE_NO_SPAWN";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;

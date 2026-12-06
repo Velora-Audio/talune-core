@@ -82,6 +82,23 @@ impl Endpoints {
     }
 }
 
+/// Identidade OAuth de um fluxo no endpoint de token. Portado do crate
+/// `tidal` do TidalGPUI: PKCE e device usam clientes distintos.
+#[derive(Clone)]
+struct TokenClient {
+    client_id: String,
+    client_secret: Option<String>,
+    /// Device manda o secret como campo do form; PKCE customizado usa Basic.
+    secret_as_form: bool,
+    client_unique_key: Option<String>,
+    scope: Option<String>,
+}
+
+/// `client_unique_key` de um login PKCE: 16 hex, gerado por login.
+fn new_client_unique_key() -> String {
+    format!("{:016x}", rand::thread_rng().gen::<u64>())
+}
+
 #[derive(Clone)]
 pub struct Auth {
     http: reqwest::Client,
@@ -210,6 +227,7 @@ impl Auth {
         let verifier = random_string(64);
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         let state = random_string(24);
+        let client_unique_key = new_client_unique_key();
 
         let redirect = Url::parse(&self.config.redirect_uri).context("redirect URI inválido")?;
         let addr = loopback_addr(&redirect)?;
@@ -240,12 +258,10 @@ impl Auth {
             q.append_pair("code_challenge_method", "S256");
             q.append_pair("code_challenge", &challenge);
             q.append_pair("state", &state);
-            if let Some(key) = &self.config.client_unique_key {
-                q.append_pair("client_unique_key", key);
-            }
-            if !self.config.scopes.is_empty() {
-                q.append_pair("scope", &self.config.scopes);
-            }
+            q.append_pair("lang", "EN");
+            q.append_pair("appMode", "android");
+            q.append_pair("client_unique_key", &client_unique_key);
+            q.append_pair("restrict_signup", "true");
         }
 
         println!("Abra a URL para autorizar o Talune:");
@@ -347,13 +363,15 @@ impl Auth {
         }
         let code = code.ok_or_else(|| anyhow!("callback sem code"))?;
 
-        let tokens = self.exchange_code(&code, &verifier).await?;
+        let tokens = self
+            .exchange_code_with(
+                &code,
+                &verifier,
+                &self.config.redirect_uri.clone(),
+                Some(&client_unique_key),
+            )
+            .await?;
         self.accept_tokens(tokens)
-    }
-
-    async fn exchange_code(&self, code: &str, verifier: &str) -> Result<StoredTokens> {
-        self.exchange_code_with(code, verifier, &self.config.redirect_uri.clone())
-            .await
     }
 
     async fn exchange_code_with(
@@ -361,31 +379,82 @@ impl Auth {
         code: &str,
         verifier: &str,
         redirect: &str,
+        client_unique_key: Option<&str>,
     ) -> Result<StoredTokens> {
-        let mut form = vec![
+        let form = vec![
             ("grant_type", "authorization_code".to_string()),
             ("code", code.to_string()),
             ("redirect_uri", redirect.to_string()),
             ("code_verifier", verifier.to_string()),
         ];
-        if let Some(key) = &self.config.client_unique_key {
-            form.push(("client_unique_key", key.clone()));
-        }
-        self.post_token(form).await.context("token exchange")
+        let key = client_unique_key
+            .map(str::to_string)
+            .or_else(|| self.config.client_unique_key.clone());
+        self.post_token_as(form, &self.pkce_token_client(key))
+            .await
+            .context("token exchange")
     }
 
-    async fn post_token(&self, mut form: Vec<(&'static str, String)>) -> Result<StoredTokens> {
+    fn pkce_token_client(&self, client_unique_key: Option<String>) -> TokenClient {
+        TokenClient {
+            client_id: self.config.client_id.clone(),
+            client_secret: self.config.client_secret.clone(),
+            secret_as_form: false,
+            client_unique_key,
+            scope: Some(self.config.scopes.clone()),
+        }
+    }
+
+    fn device_token_client(&self) -> TokenClient {
+        let (client_id, client_secret) = self.config.device_client();
+        TokenClient {
+            client_id,
+            client_secret,
+            secret_as_form: true,
+            client_unique_key: None,
+            scope: Some(self.config.scopes.clone()),
+        }
+    }
+
+    async fn post_token(&self, form: Vec<(&'static str, String)>) -> Result<StoredTokens> {
+        let client = TokenClient {
+            client_id: self.config.client_id.clone(),
+            client_secret: self.config.client_secret.clone(),
+            secret_as_form: false,
+            client_unique_key: None,
+            scope: None,
+        };
+        self.post_token_as(form, &client).await
+    }
+
+    async fn post_token_as(
+        &self,
+        mut form: Vec<(&'static str, String)>,
+        client: &TokenClient,
+    ) -> Result<StoredTokens> {
+        if let Some(scope) = &client.scope {
+            if !scope.is_empty() && !form.iter().any(|(name, _)| *name == "scope") {
+                form.push(("scope", scope.clone()));
+            }
+        }
+        if let Some(key) = &client.client_unique_key {
+            form.push(("client_unique_key", key.clone()));
+        }
         let mut request = self.http.post(&self.endpoints.token);
-        match &self.config.client_secret {
+        match &client.client_secret {
+            Some(secret) if client.secret_as_form => {
+                form.push(("client_secret", secret.clone()));
+                form.push(("client_id", client.client_id.clone()));
+            }
             Some(secret) => {
-                request = request.basic_auth(&self.config.client_id, Some(secret));
+                request = request.basic_auth(&client.client_id, Some(secret));
             }
             None => {
-                form.push(("client_id", self.config.client_id.clone()));
+                form.push(("client_id", client.client_id.clone()));
             }
         }
         let response = request.form(&form).send().await.context("token endpoint")?;
-        self.parse_token_response(response).await
+        self.parse_token_response_as(response, client).await
     }
 
     pub async fn login_external(&self, redirect: &str) -> Result<StoredTokens> {
@@ -425,6 +494,17 @@ impl Auth {
     }
 
     fn tokens_from_response(&self, parsed: TokenResponse) -> StoredTokens {
+        let client = TokenClient {
+            client_id: self.config.client_id.clone(),
+            client_secret: None,
+            secret_as_form: false,
+            client_unique_key: self.config.client_unique_key.clone(),
+            scope: None,
+        };
+        self.tokens_from_response_as(parsed, &client)
+    }
+
+    fn tokens_from_response_as(&self, parsed: TokenResponse, client: &TokenClient) -> StoredTokens {
         let expires_in = parsed.expires_in.unwrap_or(3600);
         StoredTokens {
             access_token: parsed.access_token,
@@ -432,7 +512,8 @@ impl Auth {
             expires_at: now_secs() + expires_in,
             token_type: parsed.token_type.unwrap_or_else(|| "Bearer".to_string()),
             scope: parsed.scope,
-            client_id: self.config.client_id.clone(),
+            client_id: client.client_id.clone(),
+            client_unique_key: client.client_unique_key.clone(),
         }
     }
 
@@ -455,7 +536,7 @@ impl Auth {
             self.lose_session();
             return Err(anyhow!("sem refresh token; faça login"));
         }
-        if tokens.client_id != self.config.client_id {
+        if !self.is_known_client(&tokens.client_id) {
             self.lose_session();
             return Err(anyhow!("sessão de outro client; faça login"));
         }
@@ -463,14 +544,23 @@ impl Auth {
             .refresh_token
             .as_ref()
             .ok_or_else(|| anyhow!("sem refresh token; faça login"))?;
-        let mut form = vec![
+        let form = vec![
             ("grant_type", "refresh_token".to_string()),
             ("refresh_token", refresh_token.clone()),
         ];
-        if let Some(key) = &self.config.client_unique_key {
-            form.push(("client_unique_key", key.clone()));
-        }
-        let mut refreshed = match self.post_token(form).await {
+        // Refresh usa o MESMO cliente que mintou o grant (device ou PKCE),
+        // como no crate tidal do TidalGPUI (auth/refresh.rs).
+        let client = if tokens.client_id == self.device_token_client().client_id {
+            self.device_token_client()
+        } else {
+            self.pkce_token_client(
+                tokens
+                    .client_unique_key
+                    .clone()
+                    .or_else(|| self.config.client_unique_key.clone()),
+            )
+        };
+        let mut refreshed = match self.post_token_as(form, &client).await {
             Ok(refreshed) => refreshed,
             Err(error) => {
                 let rejected = error
@@ -513,14 +603,22 @@ impl Auth {
         result
     }
 
-    async fn parse_token_response(&self, response: reqwest::Response) -> Result<StoredTokens> {
+    async fn parse_token_response_as(
+        &self,
+        response: reqwest::Response,
+        client: &TokenClient,
+    ) -> Result<StoredTokens> {
         let status = response.status();
         let text = response.text().await.context("ler token response")?;
         if !status.is_success() {
             return Err(TokenEndpointError { status, body: text }.into());
         }
         let parsed: TokenResponse = serde_json::from_str(&text).context("parse token response")?;
-        Ok(self.tokens_from_response(parsed))
+        Ok(self.tokens_from_response_as(parsed, client))
+    }
+
+    fn is_known_client(&self, client_id: &str) -> bool {
+        client_id == self.config.client_id || client_id == self.device_token_client().client_id
     }
 
     fn current_or_stored(&self) -> Result<Option<StoredTokens>> {
@@ -546,7 +644,7 @@ impl Auth {
 
         match self.load_stored()? {
             Some(tokens) if !tokens.is_expired() => {
-                if tokens.client_id != self.config.client_id {
+                if !self.is_known_client(&tokens.client_id) {
                     self.lose_session();
                     return Err(anyhow!("sessão de outro client; faça login"));
                 }
@@ -691,6 +789,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: None,
             client_id: "client".to_string(),
+            client_unique_key: None,
         }
     }
 
