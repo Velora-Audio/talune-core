@@ -1,16 +1,11 @@
 use talune_protocol::payloads::{PlaybackState, Quality, TrackStarted};
 use talune_protocol::{events, methods, playback_states, quality_tiers, Event, Message};
 
-const OLD_STATE: &str =
-    include_str!("fixtures/event-playback-state.json");
-const BUFFERING_STATE: &str =
-    include_str!("fixtures/event-playback-state-buffering.json");
-const QUALITY_SET_REQUEST: &str =
-    include_str!("fixtures/requests/quality.set.json");
-const QUALITY_SET_ALIAS_REQUEST: &str =
-    include_str!("fixtures/requests/quality.set.alias.json");
-const TRACK_STARTED_QUALITY: &str =
-    include_str!("fixtures/events/track.started.quality.json");
+const OLD_STATE: &str = include_str!("fixtures/event-playback-state.json");
+const BUFFERING_STATE: &str = include_str!("fixtures/event-playback-state-buffering.json");
+const QUALITY_SET_REQUEST: &str = include_str!("fixtures/requests/quality.set.json");
+const QUALITY_SET_ALIAS_REQUEST: &str = include_str!("fixtures/requests/quality.set.alias.json");
+const TRACK_STARTED_QUALITY: &str = include_str!("fixtures/events/track.started.quality.json");
 
 fn parse_state(fixture: &str) -> PlaybackState {
     let Message::Event(event) = Message::parse(fixture).unwrap() else {
