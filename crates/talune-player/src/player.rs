@@ -28,7 +28,6 @@ const OPEN_RETRY: Duration = Duration::from_millis(80);
 const RECOVERY_ATTEMPTS: u32 = 5;
 const RECOVERY_BACKOFF: Duration = Duration::from_millis(500);
 const WRITE_CHUNK_FRAMES: usize = 4096;
-const SHARED_LEAD_MS: u64 = 150;
 const PRELOAD_REMAINING_SECONDS: f64 = 30.0;
 const BUFFERING_DELAY: Duration = Duration::from_millis(250);
 const EVENT_CAPACITY: usize = 256;

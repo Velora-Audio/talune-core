@@ -153,7 +153,7 @@ impl EqProcessor {
         let preamp = 10f32.powf(self.settings.preamp_db / 20.0);
         match bits {
             16 => {
-                for (index, frame) in data.chunks_exact_mut(2).enumerate() {
+                for (index, frame) in data.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                     let channel = (index % channels.max(1)).min(1);
                     let sample = i16::from_le_bytes([frame[0], frame[1]]) as f32 / 32_768.0;
                     let out = self.process_sample(sample * preamp, channel);
@@ -162,7 +162,7 @@ impl EqProcessor {
                 }
             }
             32 => {
-                for (index, frame) in data.chunks_exact_mut(4).enumerate() {
+                for (index, frame) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                     let channel = (index % channels.max(1)).min(1);
                     let sample = i32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]])
                         as f32
@@ -178,8 +178,8 @@ impl EqProcessor {
     }
 
     fn process_sample(&mut self, mut sample: f32, channel: usize) -> f32 {
-        for band in 0..5 {
-            sample = self.filters[band][channel].process(sample);
+        for filter in self.filters.iter_mut() {
+            sample = filter[channel].process(sample);
         }
         self.limiter.process(sample)
     }
@@ -201,9 +201,11 @@ mod tests {
 
     fn rms(data: &[u8]) -> f32 {
         let sum: f32 = data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|frame| {
-                let sample = i16::from_le_bytes([frame[0], frame[1]]) as f32 / 32_768.0;
+                let sample = i16::from_le_bytes(*frame) as f32 / 32_768.0;
                 sample * sample
             })
             .sum();
