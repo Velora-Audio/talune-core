@@ -893,13 +893,12 @@ impl Dispatcher {
                         let items = lib.download_list().map_err(internal_retryable)?;
                         let items: Vec<Value> = items
                             .into_iter()
-                            .map(|(id, _path, _quality, _size)| {
-                                let mut item = talune_protocol::payloads::CatalogItem::new(
+                            .map(|entry| {
+                                let item = talune_protocol::payloads::CatalogItem::new(
                                     talune_protocol::item_types::TRACK,
-                                    id.to_string(),
+                                    entry.track_id.to_string(),
                                     String::new(),
                                 );
-                                item.id = id.to_string();
                                 serde_json::to_value(item).unwrap_or(Value::Null)
                             })
                             .collect();

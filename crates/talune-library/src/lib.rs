@@ -218,6 +218,15 @@ pub struct QueryPage {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Um download registrado na biblioteca local.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadEntry {
+    pub track_id: i64,
+    pub path: String,
+    pub quality: Option<String>,
+    pub size_bytes: u64,
+}
+
 pub struct PlayOrigin {
     pub kind: String,
     pub title: String,
@@ -911,7 +920,7 @@ impl Library {
     }
 
     /// Os downloads registrados (track_id, caminho, qualidade, bytes).
-    pub fn download_list(&self) -> Result<Vec<(i64, String, Option<String>, u64)>> {
+    pub fn download_list(&self) -> Result<Vec<DownloadEntry>> {
         let mut statement = self.conn.prepare(
             "SELECT track_id, path, quality, size_bytes FROM downloads ORDER BY downloaded_at DESC",
         )?;
@@ -926,8 +935,13 @@ impl Library {
         let mut out = Vec::new();
         for row in rows {
             let (id, path, quality, size) = row?;
-            if let Ok(id) = id.parse::<i64>() {
-                out.push((id, path, quality, size.max(0) as u64));
+            if let Ok(track_id) = id.parse::<i64>() {
+                out.push(DownloadEntry {
+                    track_id,
+                    path,
+                    quality,
+                    size_bytes: size.max(0) as u64,
+                });
             }
         }
         Ok(out)
