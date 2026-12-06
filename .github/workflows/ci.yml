@@ -35,6 +35,7 @@ jobs:
       # talune-protocol vem por tag git (repo privado): o insteadOf injeta
       # o token em todo fetch https que o cargo fizer.
       - name: credencial git para deps privadas
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.TALUNE_REPOS_TOKEN }}
         run: git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"
@@ -70,6 +71,7 @@ jobs:
       # talune-protocol vem por tag git (repo privado): o insteadOf injeta
       # o token em todo fetch https que o cargo fizer.
       - name: credencial git para deps privadas
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.TALUNE_REPOS_TOKEN }}
         run: git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"

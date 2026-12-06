@@ -1,0 +1,10 @@
+{
+  "type": "event",
+  "method": "output.fallback",
+  "params": {
+    "requested_mode": "exclusive",
+    "mode": "shared",
+    "code": "device_busy",
+    "message": "device em uso exclusivo por outro processo"
+  }
+}

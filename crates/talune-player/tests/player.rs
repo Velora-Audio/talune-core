@@ -1765,7 +1765,7 @@ fn next_and_previous_emit_track_started_and_state() {
 
 #[test]
 fn player_events_match_the_protocol_fixture() {
-    let fixture = include_str!("../../../../talune-protocol/fixtures/event-output-fallback.json");
+    let fixture = include_str!("fixtures/event-output-fallback.json");
     let Message::Event(expected) = Message::parse(fixture).unwrap() else {
         panic!("fixture não é evento");
     };
