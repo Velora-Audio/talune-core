@@ -677,8 +677,7 @@ mod tests {
     async fn playback_manifest_falls_back_to_track_manifests() {
         // v1 recusa com erro HTTP em tier lossless: a reserva OpenAPI responde.
         let refused = r#"{"status":403,"subStatus":4033}"#;
-        let (port, openapi_hits, v1_hits) =
-            duel_server(200, &openapi_body(false), 403, refused);
+        let (port, openapi_hits, v1_hits) = duel_server(200, &openapi_body(false), 403, refused);
         let client = strategy_client(port);
         let info = super::playback_manifest(&client, 7, "LOSSLESS")
             .await
@@ -759,8 +758,7 @@ mod tests {
     async fn v1_refusal_without_lossless_tier_has_no_standby() {
         // Fora do tier lossless o v1 decide sozinho, sem reserva.
         let refused = r#"{"status":403,"subStatus":4033}"#;
-        let (port, openapi_hits, v1_hits) =
-            duel_server(200, &openapi_body(false), 403, refused);
+        let (port, openapi_hits, v1_hits) = duel_server(200, &openapi_body(false), 403, refused);
         let client = strategy_client(port);
         let error = super::playback_manifest(&client, 7, "HIGH")
             .await
