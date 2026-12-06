@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use talune_api::{PlaybackInfo, V1Client};
 
+pub mod adaptive;
 pub mod cache;
 pub mod dash;
 pub mod quality;

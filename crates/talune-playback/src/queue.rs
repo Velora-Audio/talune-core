@@ -9,6 +9,7 @@ pub struct Queue {
     order: Vec<usize>,
     position: usize,
     seed: Option<u32>,
+    blocked: std::collections::HashSet<i64>,
 }
 
 fn shuffled_indices(len: usize, pivot: usize, seed: u32) -> Vec<usize> {
@@ -29,6 +30,7 @@ impl Queue {
             order: (0..len).collect(),
             position: 0,
             seed: None,
+            blocked: std::collections::HashSet::new(),
         })
     }
 
@@ -56,6 +58,85 @@ impl Queue {
 
     pub fn seed(&self) -> Option<u32> {
         self.seed
+    }
+
+    /// Bloqueia/desbloqueia uma faixa: bloqueadas somem de `upcoming`.
+    pub fn set_blocked(&mut self, track: i64, blocked: bool) {
+        if blocked {
+            self.blocked.insert(track);
+        } else {
+            self.blocked.remove(&track);
+        }
+    }
+
+    pub fn is_blocked(&self, track: i64) -> bool {
+        self.blocked.contains(&track)
+    }
+
+    /// As próximas faixas a tocar (depois da atual), sem as bloqueadas.
+    pub fn upcoming(&self) -> Vec<i64> {
+        self.order
+            .iter()
+            .skip(self.position + 1)
+            .map(|index| self.tracks[*index])
+            .filter(|track| !self.blocked.contains(track))
+            .collect()
+    }
+
+    /// Insere uma faixa logo depois da atual (toca a seguir).
+    pub fn insert_next(&mut self, track: i64) {
+        self.tracks.push(track);
+        let at = (self.position + 1).min(self.order.len());
+        self.order.insert(at, self.tracks.len() - 1);
+    }
+
+    /// Remove a ocorrência na posição `pos` da ordem (0 = primeira).
+    /// A atual nunca é removida por aqui; devolve a faixa removida.
+    pub fn remove_at(&mut self, pos: usize) -> Option<i64> {
+        if pos == self.position || pos >= self.order.len() {
+            return None;
+        }
+        let removed = self.order.remove(pos);
+        if pos < self.position {
+            self.position -= 1;
+        }
+        Some(self.tracks[removed])
+    }
+
+    /// Move a ocorrência de `from` para `to` na ordem.
+    pub fn move_at(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.order.len() || to >= self.order.len() || from == to {
+            return false;
+        }
+        let current = self.order[self.position];
+        let item = self.order.remove(from);
+        self.order.insert(to, item);
+        self.position = self
+            .order
+            .iter()
+            .position(|index| *index == current)
+            .unwrap_or(0);
+        true
+    }
+
+    /// Avança para a próxima faixa não bloqueada; `None` no fim da fila.
+    pub fn advance(&mut self) -> Option<i64> {
+        let mut next = self.position + 1;
+        while next < self.order.len() {
+            let track = self.tracks[self.order[next]];
+            if !self.blocked.contains(&track) {
+                self.position = next;
+                return Some(track);
+            }
+            next += 1;
+        }
+        None
+    }
+
+    pub fn current(&self) -> Option<i64> {
+        self.order
+            .get(self.position)
+            .map(|index| self.tracks[*index])
     }
 }
 
@@ -140,6 +221,22 @@ mod tests {
         let mut ordered = shuffle_tracks(&tracks, 11, Some(6));
         ordered.sort();
         assert_eq!(ordered, tracks);
+    }
+
+    #[test]
+    fn rich_queue_operations() {
+        let mut queue = Queue::new(ids()).expect("fila");
+        assert_eq!(queue.current(), Some(1));
+        queue.insert_next(99);
+        assert_eq!(queue.ordered()[1], 99);
+        assert_eq!(queue.advance(), Some(99));
+        queue.set_blocked(3, true);
+        assert!(!queue.upcoming().contains(&3));
+        assert_eq!(queue.advance(), Some(2));
+        assert_eq!(queue.advance(), Some(4), "bloqueada deve ser pulada");
+        assert!(queue.move_at(0, 2));
+        assert_eq!(queue.remove_at(0), Some(99));
+        assert_eq!(queue.remove_at(usize::MAX), None);
     }
 
     #[test]

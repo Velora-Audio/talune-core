@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod eq;
 pub mod event;
 pub mod output;
 pub mod player;

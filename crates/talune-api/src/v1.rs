@@ -254,6 +254,21 @@ impl V1Client {
         }
     }
 
+    /// Token atual (para o form de eventos, que carrega o token dentro).
+    pub(crate) fn token_snapshot(&self) -> String {
+        let live = self
+            .source
+            .as_ref()
+            .map(|source| source.access_token())
+            .filter(|token| !token.is_empty());
+        live.unwrap_or_else(|| self.current_token())
+    }
+
+    /// Renova o token pela fonte da sessão (para o retry de eventos).
+    pub(crate) async fn refresh_from_source(&self) -> bool {
+        self.refresh_token().await
+    }
+
     pub fn with_token_source(mut self, source: Arc<dyn TokenSource>) -> Self {
         self.source = Some(source);
         self
@@ -766,6 +781,49 @@ impl V1Client {
                 etag,
                 raw: text,
             });
+        }
+    }
+
+    /// GET binário com token (download por Range): devolve status, bytes
+    /// e ETag. `range` é o valor do header `Range` (ex.: `bytes=0-1023`).
+    pub(crate) async fn get_bytes(
+        &self,
+        target: WriteTarget,
+        path: &str,
+        range: Option<&str>,
+    ) -> Result<(u16, Vec<u8>, Option<String>)> {
+        let base = self.write_base(target);
+        let url = if path.starts_with("http") {
+            path.to_string()
+        } else {
+            format!("{base}/{path}")
+        };
+        let mut refreshed = false;
+        loop {
+            let mut request = self
+                .http
+                .get(&url)
+                .header(AUTHORIZATION, format!("Bearer {}", self.current_token()))
+                .header(USER_AGENT, "Talune/0.1 (Windows)");
+            if let Some(range) = range {
+                request = request.header(reqwest::header::RANGE, range);
+            }
+            let response = request
+                .send()
+                .await
+                .with_context(|| format!("GET bytes {path}"))?;
+            let status = response.status().as_u16();
+            let etag = response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            if status == 401 && !refreshed && self.refresh_token().await {
+                refreshed = true;
+                continue;
+            }
+            let bytes = response.bytes().await.context("ler bytes")?;
+            return Ok((status, bytes.to_vec(), etag));
         }
     }
 

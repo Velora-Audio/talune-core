@@ -872,6 +872,23 @@ impl Dispatcher {
                     .ok_or_else(|| unsupported(method))?;
                 collection_edit::save_later(client, method, params).await
             }
+            methods::UPLOADS_LIST
+            | methods::UPLOADS_CREATE_RELEASE
+            | methods::UPLOADS_CREATE_TRACK
+            | methods::UPLOADS_DELETE_TRACK
+            | methods::UPLOADS_DELETE_RELEASE => {
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                collection_edit::uploads(client, method, params).await
+            }
+            methods::DOWNLOADS_LIST
+            | methods::DOWNLOADS_ADD
+            | methods::DOWNLOADS_REMOVE => Err(unsupported_reason(
+                method,
+                "downloads offline ainda não implementados no core (transporte Range existe no talune-api; falta a loja de downloads)",
+            )),
             methods::COLLECTION_PURCHASES => Err(unsupported_reason(
                 method,
                 "sem fonte na API do core para compras",

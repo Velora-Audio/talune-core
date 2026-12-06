@@ -316,6 +316,76 @@ pub async fn activity(
     }
 }
 
+pub async fn uploads(
+    client: &V1Client,
+    method: &str,
+    params: &Value,
+) -> Result<Value, ProtocolError> {
+    match method {
+        methods::UPLOADS_LIST => {
+            let cursor = params["cursor"].as_str();
+            let page = client.upload_releases(cursor).await.map_err(internal)?;
+            let items: Vec<Value> = page
+                .items
+                .iter()
+                .map(|release| {
+                    json!({
+                        "id": release.id,
+                        "title": release.title,
+                        "artist_name": release.artist_name,
+                        "public": release.public,
+                        "tracks": release.tracks,
+                    })
+                })
+                .collect();
+            Ok(json!({ "items": items, "next": page.next }))
+        }
+        methods::UPLOADS_CREATE_RELEASE => {
+            let title = params["title"]
+                .as_str()
+                .ok_or_else(|| invalid("title ausente"))?;
+            let artist = params["artist_id"]
+                .as_str()
+                .ok_or_else(|| invalid("artist_id ausente"))?;
+            let id = client
+                .upload_create_release(title, artist)
+                .await
+                .map_err(internal)?;
+            Ok(json!({ "id": id }))
+        }
+        methods::UPLOADS_CREATE_TRACK => {
+            let title = params["title"]
+                .as_str()
+                .ok_or_else(|| invalid("title ausente"))?;
+            let release = params["release_id"]
+                .as_str()
+                .ok_or_else(|| invalid("release_id ausente"))?;
+            let artist = params["artist_id"]
+                .as_str()
+                .ok_or_else(|| invalid("artist_id ausente"))?;
+            let id = client
+                .upload_create_track(title, release, artist)
+                .await
+                .map_err(internal)?;
+            Ok(json!({ "id": id }))
+        }
+        methods::UPLOADS_DELETE_TRACK => {
+            let id = params["id"].as_str().ok_or_else(|| invalid("id ausente"))?;
+            client.upload_delete_track(id).await.map_err(internal)?;
+            Ok(json!({ "id": id, "deleted": true }))
+        }
+        methods::UPLOADS_DELETE_RELEASE => {
+            let id = params["id"].as_str().ok_or_else(|| invalid("id ausente"))?;
+            client.upload_delete_release(id).await.map_err(internal)?;
+            Ok(json!({ "id": id, "deleted": true }))
+        }
+        _ => Err(ProtocolError::new(
+            error_codes::UNSUPPORTED_METHOD,
+            format!("método não suportado: {method}"),
+        )),
+    }
+}
+
 pub async fn save_later(
     client: &V1Client,
     method: &str,

@@ -8,6 +8,8 @@ pub mod cover_cache;
 pub mod credential;
 #[cfg(feature = "legacy-desktop-session")]
 pub mod desktop_session;
+pub mod download;
+pub mod events;
 pub mod image_ticket;
 pub mod images;
 pub mod lastfm;
@@ -18,6 +20,7 @@ pub mod quality;
 pub mod search;
 pub mod secret;
 pub mod store;
+pub mod upload;
 pub mod v1;
 pub mod v2;
 pub mod videos;

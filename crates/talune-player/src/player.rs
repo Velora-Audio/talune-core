@@ -170,6 +170,9 @@ enum Command {
     },
     SetDevice(Option<String>),
     SetExclusive(bool),
+    SetEq(crate::eq::EqSettings),
+    SetCrossfade(u32),
+    SetBufferMs(u32),
     SetTrackMetadata(Arc<dyn TrackMetadata>),
     Shutdown,
 }
@@ -388,6 +391,18 @@ impl Player {
         self.send(Command::SetExclusive(exclusive));
     }
 
+    pub fn set_eq(&self, settings: crate::eq::EqSettings) {
+        self.send(Command::SetEq(settings));
+    }
+
+    pub fn set_crossfade_ms(&self, ms: u32) {
+        self.send(Command::SetCrossfade(ms));
+    }
+
+    pub fn set_buffer_ms(&self, ms: u32) {
+        self.send(Command::SetBufferMs(ms));
+    }
+
     pub fn snapshot(&self) -> StatusSnapshot {
         self.shared
             .snapshot
@@ -597,6 +612,10 @@ struct Engine {
     pending: Vec<u8>,
     back_ended: bool,
     queue_dirty: Cell<bool>,
+    eq_settings: crate::eq::EqSettings,
+    eq: Option<crate::eq::EqProcessor>,
+    crossfade_ms: u32,
+    buffer_ms: u32,
 }
 
 impl Engine {
@@ -666,6 +685,10 @@ impl Engine {
             pending: Vec::new(),
             back_ended: false,
             queue_dirty: Cell::new(true),
+            eq_settings: crate::eq::EqSettings::flat(),
+            eq: None,
+            crossfade_ms: 0,
+            buffer_ms: 100,
         }
     }
 
@@ -863,6 +886,16 @@ impl Engine {
                     self.volume = 1.0;
                 }
                 self.reopen_heard();
+            }
+            Command::SetEq(settings) => {
+                self.eq_settings = settings;
+                self.eq = None;
+            }
+            Command::SetCrossfade(ms) => {
+                self.crossfade_ms = ms.min(12_000);
+            }
+            Command::SetBufferMs(ms) => {
+                self.buffer_ms = ms.clamp(20, 500);
             }
             Command::SetTrackMetadata(metadata) => {
                 self.metadata = Some(metadata);
@@ -1357,6 +1390,29 @@ impl Engine {
                 if (effective_volume - 1.0).abs() > f32::EPSILON {
                     apply_volume(&mut self.pending, back.format.bits, effective_volume);
                 }
+                if self.crossfade_ms > 0 && self.heard_ms < u64::from(self.crossfade_ms) {
+                    // Fade-in equal-power no começo da faixa (a outra
+                    // metade do crossfade: o fade-out fica para a mistura
+                    // de duas fontes, fora deste caminho de uma fonte).
+                    let frames = self.pending.len() / frame_bytes.max(1);
+                    let gain = ((self.heard_ms as f32 + 1.0) / self.crossfade_ms.max(1) as f32)
+                        .clamp(0.0, 1.0)
+                        .sqrt();
+                    if gain < 1.0 && frames > 0 {
+                        apply_volume(&mut self.pending, back.format.bits, gain);
+                    }
+                }
+                if !self.eq_settings.is_flat() {
+                    if self.eq.is_none() {
+                        self.eq = Some(crate::eq::EqProcessor::new(
+                            self.eq_settings,
+                            back.format.sample_rate,
+                        ));
+                    }
+                    if let Some(eq) = self.eq.as_mut() {
+                        eq.process_bytes(&mut self.pending, back.format.bits, back.format.channels);
+                    }
+                }
                 self.write_pending(back)
             }
             Pull::Pending => WriteOutcome::Pending,
@@ -1372,7 +1428,7 @@ impl Engine {
         if output.mode() != OutputMode::Shared {
             return WRITE_CHUNK_FRAMES;
         }
-        let limit = u64::from(format.sample_rate) * SHARED_LEAD_MS / 1000;
+        let limit = u64::from(format.sample_rate) * u64::from(self.buffer_ms.max(1)) / 1000;
         let lead = self.enqueued.saturating_sub(output.played_frames());
         usize::try_from(limit.saturating_sub(lead))
             .map_or(WRITE_CHUNK_FRAMES, |room| room.min(WRITE_CHUNK_FRAMES))
