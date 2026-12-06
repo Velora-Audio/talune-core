@@ -1,3 +1,5 @@
+pub mod account;
+pub mod activity;
 pub mod auth;
 pub mod catalog;
 pub mod collection;
@@ -9,6 +11,7 @@ pub mod desktop_session;
 pub mod image_ticket;
 pub mod images;
 pub mod lastfm;
+pub mod lyrics;
 pub mod manifest;
 pub mod playlist;
 pub mod quality;

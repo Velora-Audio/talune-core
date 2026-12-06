@@ -769,6 +769,32 @@ impl V1Client {
         }
     }
 
+    /// GET externo sem Authorization (ex.: LRCLIB): nunca manda o token
+    /// do TIDAL para terceiros. Devolve (status, corpo JSON ou Null).
+    pub(crate) async fn get_external(
+        &self,
+        url: &str,
+        query: &[(&str, String)],
+    ) -> Result<(u16, Value)> {
+        let response = self
+            .http
+            .get(url)
+            .query(query)
+            .header(ACCEPT, "application/json")
+            .header(USER_AGENT, "Talune/0.1 (Windows)")
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = response.status().as_u16();
+        let text = response.text().await.context("ler resposta externa")?;
+        let body = if text.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or(Value::Null)
+        };
+        Ok((status, body))
+    }
+
     /// PUT em link assinado: sem token (a URL nunca é logada).
     pub(crate) async fn put_signed(
         &self,

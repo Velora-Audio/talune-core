@@ -244,6 +244,78 @@ pub async fn folders(
     }
 }
 
+pub async fn account(client: &V1Client) -> Result<Value, ProtocolError> {
+    let me = client.account_me().await.map_err(internal)?;
+    let subscription = client.account_subscription().await.ok();
+    Ok(json!({
+        "user_id": me.id,
+        "display_name": me.name,
+        "email": me.email,
+        "country": me.country_code,
+        "subscription": subscription.map(|sub| json!({
+            "tier": sub.kind,
+            "expires_at": null,
+            "valid_until": sub.valid_until,
+            "status": sub.status,
+            "highest_quality": sub.highest_quality,
+        })),
+    }))
+}
+
+pub async fn activity(
+    client: &V1Client,
+    method: &str,
+    params: &Value,
+) -> Result<Value, ProtocolError> {
+    match method {
+        methods::ACTIVITY_TIMELINE => {
+            let months = client.activity_timeline().await.map_err(internal)?;
+            let entries: Vec<Value> = months
+                .iter()
+                .map(|month| {
+                    json!({
+                        "month": format!("{}-{:02}", month.year, month.month),
+                        "kind": "month",
+                        "ids": [],
+                    })
+                })
+                .collect();
+            Ok(json!({ "entries": entries, "total": entries.len() }))
+        }
+        methods::ACTIVITY_TOP_ARTISTS => {
+            let period = params["period"]
+                .as_str()
+                .ok_or_else(|| invalid("period ausente (AAAA-MM)"))?;
+            let (year, month) = period
+                .split_once('-')
+                .and_then(|(y, m)| Some((y.parse::<i32>().ok()?, m.parse::<u32>().ok()?)))
+                .ok_or_else(|| invalid("period inválido (AAAA-MM)"))?;
+            let report = client
+                .activity_top_artists(talune_api::activity::ActivityMonth { year, month })
+                .await
+                .map_err(internal)?;
+            let artists: Vec<Value> = report
+                .artists
+                .iter()
+                .map(|artist| {
+                    let mut item = talune_protocol::payloads::CatalogItem::new(
+                        talune_protocol::item_types::ARTIST,
+                        artist.id.to_string(),
+                        artist.name.clone(),
+                    );
+                    item.image_id = artist.picture.clone().or(artist.cover.clone());
+                    serde_json::to_value(item).unwrap_or(Value::Null)
+                })
+                .collect();
+            Ok(json!({ "artists": artists, "period": period }))
+        }
+        _ => Err(ProtocolError::new(
+            error_codes::UNSUPPORTED_METHOD,
+            format!("método não suportado: {method}"),
+        )),
+    }
+}
+
 pub async fn save_later(
     client: &V1Client,
     method: &str,

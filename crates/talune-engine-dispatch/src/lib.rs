@@ -697,7 +697,26 @@ impl Dispatcher {
                     .as_ref()
                     .ok_or_else(|| unsupported(method))?;
                 let id = search::lyrics_id(params)?;
-                Ok(client.lyrics(id).await.map_err(internal_retryable)?)
+                // Tipado (TIDAL -> LRCLIB fica para o cliente com titulo/
+                // artista); sem letra, cai no Value cru de antes (vazio).
+                match client.lyrics_typed(id).await {
+                    Ok(Some(lyrics)) => {
+                        let text = lyrics
+                            .lines
+                            .iter()
+                            .map(|line| line.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let mut value = serde_json::to_value(&lyrics).unwrap_or(Value::Null);
+                        if let Some(object) = value.as_object_mut() {
+                            object.insert("track_id".into(), json!(id));
+                            object.insert("text".into(), json!(text));
+                        }
+                        Ok(value)
+                    }
+                    Ok(None) => Ok(json!({ "track_id": id, "text": "" })),
+                    Err(_) => Ok(client.lyrics(id).await.map_err(internal_retryable)?),
+                }
             }
             methods::LIBRARY_QUERY => {
                 let path = self
@@ -829,6 +848,20 @@ impl Dispatcher {
                     .as_ref()
                     .ok_or_else(|| unsupported(method))?;
                 collection_edit::folders(client, method, params).await
+            }
+            methods::ACCOUNT_ME => {
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                collection_edit::account(client).await
+            }
+            methods::ACTIVITY_TIMELINE | methods::ACTIVITY_TOP_ARTISTS => {
+                let client = self
+                    .api_client
+                    .as_ref()
+                    .ok_or_else(|| unsupported(method))?;
+                collection_edit::activity(client, method, params).await
             }
             methods::COLLECTION_SAVE_LATER
             | methods::COLLECTION_SAVE_LATER_ADD
