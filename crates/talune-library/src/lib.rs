@@ -217,7 +217,6 @@ pub struct QueryPage {
     pub total: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
 /// Um download registrado na biblioteca local.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadEntry {
@@ -227,6 +226,7 @@ pub struct DownloadEntry {
     pub size_bytes: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlayOrigin {
     pub kind: String,
     pub title: String,
