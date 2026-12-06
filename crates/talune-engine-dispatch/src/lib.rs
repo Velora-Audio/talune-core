@@ -883,11 +883,41 @@ impl Dispatcher {
                     .ok_or_else(|| unsupported(method))?;
                 collection_edit::uploads(client, method, params).await
             }
-            methods::DOWNLOADS_LIST
-            | methods::DOWNLOADS_ADD
-            | methods::DOWNLOADS_REMOVE => Err(unsupported_reason(
+            methods::DOWNLOADS_LIST | methods::DOWNLOADS_REMOVE => {
+                let Some(path) = self.library_path.as_ref() else {
+                    return Err(unsupported(method));
+                };
+                let lib = Library::open(path).map_err(internal_retryable)?;
+                match method {
+                    methods::DOWNLOADS_LIST => {
+                        let items = lib.download_list().map_err(internal_retryable)?;
+                        let items: Vec<Value> = items
+                            .into_iter()
+                            .map(|(id, _path, _quality, _size)| {
+                                let mut item = talune_protocol::payloads::CatalogItem::new(
+                                    talune_protocol::item_types::TRACK,
+                                    id.to_string(),
+                                    String::new(),
+                                );
+                                item.id = id.to_string();
+                                serde_json::to_value(item).unwrap_or(Value::Null)
+                            })
+                            .collect();
+                        let total = items.len() as u64;
+                        Ok(json!({ "items": items, "total": total }))
+                    }
+                    _ => {
+                        let track_id = params["track_id"]
+                            .as_i64()
+                            .ok_or_else(|| invalid("track_id ausente"))?;
+                        let removed = lib.download_remove(track_id).map_err(internal_retryable)?;
+                        Ok(json!({ "track_id": track_id, "removed": removed }))
+                    }
+                }
+            }
+            methods::DOWNLOADS_ADD => Err(unsupported_reason(
                 method,
-                "downloads offline ainda não implementados no core (transporte Range existe no talune-api; falta a loja de downloads)",
+                "downloads offline: loja pronta (talune-library), falta baixar os segmentos do manifesto no core",
             )),
             methods::COLLECTION_PURCHASES => Err(unsupported_reason(
                 method,

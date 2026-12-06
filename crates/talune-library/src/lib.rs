@@ -883,6 +883,77 @@ impl Library {
         Ok(seen.len() as u64)
     }
 
+    /// Registra um download concluído (arquivo já em disco).
+    pub fn download_register(
+        &self,
+        track_id: i64,
+        path: &Path,
+        quality: &str,
+        size_bytes: u64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO downloads (track_id, path, quality, size_bytes, downloaded_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(track_id) DO UPDATE SET
+               path = excluded.path,
+               quality = excluded.quality,
+               size_bytes = excluded.size_bytes,
+               downloaded_at = excluded.downloaded_at",
+            params![
+                track_id.to_string(),
+                path.to_string_lossy(),
+                quality,
+                size_bytes as i64,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Os downloads registrados (track_id, caminho, qualidade, bytes).
+    pub fn download_list(&self) -> Result<Vec<(i64, String, Option<String>, u64)>> {
+        let mut statement = self.conn.prepare(
+            "SELECT track_id, path, quality, size_bytes FROM downloads ORDER BY downloaded_at DESC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, path, quality, size) = row?;
+            if let Ok(id) = id.parse::<i64>() {
+                out.push((id, path, quality, size.max(0) as u64));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Remove um download (registro + arquivo). Devolve se existia.
+    pub fn download_remove(&self, track_id: i64) -> Result<bool> {
+        let path: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT path FROM downloads WHERE track_id = ?1",
+                params![track_id.to_string()],
+                |row| row.get(0),
+            )
+            .ok();
+        let Some(path) = path else {
+            return Ok(false);
+        };
+        self.conn.execute(
+            "DELETE FROM downloads WHERE track_id = ?1",
+            params![track_id.to_string()],
+        )?;
+        let _ = std::fs::remove_file(path);
+        Ok(true)
+    }
+
     pub fn record_play(&self, track_id: i64, completed: bool, source: &str) -> Result<()> {
         self.record_play_with(track_id, completed, 0.0, source, None)
             .map(|_| ())
