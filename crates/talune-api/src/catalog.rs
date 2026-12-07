@@ -73,6 +73,15 @@ impl CatalogSource {
     }
 }
 
+/// A biografia do artista (`artists/{id}/bio`) no formato do wire 1.28
+/// (`catalog.artistBio`): espelha `talune_protocol::payloads::ArtistBio` e
+/// some quando o pin do protocolo chegar a 1.28.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistBio {
+    pub source: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogError {
     Unauthorized,
@@ -342,6 +351,38 @@ impl Catalog {
         tokio::time::timeout(CREDITS_TIMEOUT, self.album_credits_inner(id))
             .await
             .map_err(|_| CatalogError::Internal("tempo esgotado"))?
+    }
+
+    pub async fn album_review(
+        &self,
+        params: &CatalogCreditsParams,
+    ) -> std::result::Result<Option<AlbumReview>, CatalogError> {
+        let id = numeric_id(&params.id)?;
+        let token = self.token().await?;
+        tokio::time::timeout(
+            CALL_TIMEOUT,
+            self.fetch_editorial(&format!("albums/{id}/review"), &token.token),
+        )
+        .await
+        .map_err(|_| CatalogError::Internal("tempo esgotado"))?
+    }
+
+    pub async fn artist_bio(
+        &self,
+        params: &CatalogCreditsParams,
+    ) -> std::result::Result<Option<ArtistBio>, CatalogError> {
+        let id = numeric_id(&params.id)?;
+        let token = self.token().await?;
+        let review = tokio::time::timeout(
+            CALL_TIMEOUT,
+            self.fetch_editorial(&format!("artists/{id}/bio"), &token.token),
+        )
+        .await
+        .map_err(|_| CatalogError::Internal("tempo esgotado"))??;
+        Ok(review.map(|review| ArtistBio {
+            source: review.source,
+            text: review.text,
+        }))
     }
 
     pub async fn explore(
@@ -722,7 +763,15 @@ impl Catalog {
                 &token.token,
             )
             .await?;
-        let item = item_from_v1("ARTIST", &artist).ok_or(CatalogError::NotFound)?;
+        let mut item = item_from_v1("ARTIST", &artist).ok_or(CatalogError::NotFound)?;
+        if item.description.is_none() {
+            if let Ok(Some(review)) = self
+                .fetch_editorial(&format!("artists/{id}/bio"), &token.token)
+                .await
+            {
+                item.description = Some(review.text);
+            }
+        }
         let mut sections = Vec::new();
 
         if let Ok(value) = self
@@ -1122,19 +1171,29 @@ impl Catalog {
         Ok(page)
     }
 
+    /// Um texto editorial (`albums/{id}/review`, `artists/{id}/bio`) em
+    /// texto corrido; `None` quando a origem não tem um (404) ou o texto
+    /// vem vazio.
+    async fn fetch_editorial(
+        &self,
+        path: &str,
+        token: &str,
+    ) -> std::result::Result<Option<AlbumReview>, CatalogError> {
+        match self.get_json(path, &[], token).await {
+            Ok(value) => Ok(review_from(&value)),
+            Err(CatalogError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn album_credits_inner(
         &self,
         id: i64,
     ) -> std::result::Result<AlbumCredits, CatalogError> {
         let token = self.token().await?;
-        let review = match self
-            .get_json(&format!("albums/{id}/review"), &[], &token.token)
-            .await
-        {
-            Ok(value) => review_from(&value),
-            Err(CatalogError::NotFound) => None,
-            Err(error) => return Err(error),
-        };
+        let review = self
+            .fetch_editorial(&format!("albums/{id}/review"), &token.token)
+            .await?;
         let credits = self
             .get_json(&format!("albums/{id}/credits"), &[], &token.token)
             .await?;
@@ -4947,6 +5006,144 @@ mod tests {
                 .count(),
             10
         );
+    }
+
+    #[tokio::test]
+    async fn album_review_maps_markup_to_plain_text() {
+        let (base, seen) = server(vec![response(
+            "200 OK",
+            r#"{"source":"TiVo","text":"Third record by [wimpLink artistId=\"7\"]Ada[/wimpLink] with guests.<br/>A diary in plain words."}"#,
+        )]);
+        let catalog = catalog_with_token().with_base_url(base);
+        let review = catalog
+            .album_review(&CatalogCreditsParams {
+                id: "42".to_string(),
+            })
+            .await
+            .expect("review")
+            .expect("some");
+        assert_eq!(review.source, "TiVo");
+        assert_eq!(
+            review.text,
+            "Third record by Ada with guests. A diary in plain words."
+        );
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(seen.iter().any(|line| line.contains("/albums/42/review")));
+    }
+
+    #[tokio::test]
+    async fn album_review_404_or_blank_is_none() {
+        for body in ["{}", r#"{"text":"   "}"#] {
+            let status = if body == "{}" {
+                "404 Not Found"
+            } else {
+                "200 OK"
+            };
+            let (base, seen) = server(vec![response(status, body)]);
+            let catalog = catalog_with_token().with_base_url(base);
+            let review = catalog
+                .album_review(&CatalogCreditsParams {
+                    id: "42".to_string(),
+                })
+                .await
+                .expect("review");
+            assert_eq!(review, None);
+            let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+            assert!(seen.iter().any(|line| line.contains("/albums/42/review")));
+        }
+    }
+
+    #[tokio::test]
+    async fn artist_bio_maps_markup_to_plain_text() {
+        let (base, seen) = server(vec![response(
+            "200 OK",
+            r#"{"source":"TiVo","text":"Duo formed in 1993.<br/><br/>Rose with <i>Discovery</i> in 2001."}"#,
+        )]);
+        let catalog = catalog_with_token().with_base_url(base);
+        let bio = catalog
+            .artist_bio(&CatalogCreditsParams {
+                id: "7".to_string(),
+            })
+            .await
+            .expect("bio")
+            .expect("some");
+        assert_eq!(
+            bio,
+            ArtistBio {
+                source: "TiVo".to_string(),
+                text: "Duo formed in 1993. Rose with Discovery in 2001.".to_string(),
+            }
+        );
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(seen.iter().any(|line| line.contains("/artists/7/bio")));
+    }
+
+    #[tokio::test]
+    async fn artist_bio_404_is_none() {
+        let (base, seen) = server(vec![response("404 Not Found", "{}")]);
+        let catalog = catalog_with_token().with_base_url(base);
+        let bio = catalog
+            .artist_bio(&CatalogCreditsParams {
+                id: "7".to_string(),
+            })
+            .await
+            .expect("bio");
+        assert_eq!(bio, None);
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(seen.iter().any(|line| line.contains("/artists/7/bio")));
+    }
+
+    #[tokio::test]
+    async fn review_and_bio_refuse_blank_ids_without_touching_the_network() {
+        let catalog = catalog_with_token();
+        for params in [
+            CatalogCreditsParams {
+                id: " ".to_string(),
+            },
+            CatalogCreditsParams { id: String::new() },
+        ] {
+            assert!(matches!(
+                catalog.album_review(&params).await,
+                Err(CatalogError::InvalidRequest(_))
+            ));
+            assert!(matches!(
+                catalog.artist_bio(&params).await,
+                Err(CatalogError::InvalidRequest(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn artist_page_carries_bio_in_description() {
+        let (base, seen) = server(vec![
+            response("200 OK", r#"{"id":7,"name":"Ada","picture":"aa-bb"}"#),
+            response(
+                "200 OK",
+                r#"{"source":"TiVo","text":"Duo formed in 1993.<br/>Rose fast."}"#,
+            ),
+        ]);
+        let catalog = catalog_with_token().with_base_url(base);
+        let page = catalog.artist(&detail_params("7")).await.expect("page");
+        let item = page.item.expect("item");
+        assert_eq!(
+            item.description.as_deref(),
+            Some("Duo formed in 1993. Rose fast.")
+        );
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(seen.iter().any(|line| line.contains("/artists/7/bio")));
+    }
+
+    #[tokio::test]
+    async fn artist_page_without_bio_keeps_working() {
+        let (base, seen) = server(vec![
+            response("200 OK", r#"{"id":7,"name":"Ada","picture":"aa-bb"}"#),
+            response("404 Not Found", "{}"),
+        ]);
+        let catalog = catalog_with_token().with_base_url(base);
+        let page = catalog.artist(&detail_params("7")).await.expect("page");
+        assert_eq!(page.item.expect("item").description, None);
+        let seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(seen.iter().any(|line| line.contains("/artists/7/bio")));
     }
 
     #[tokio::test]

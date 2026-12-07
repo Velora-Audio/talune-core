@@ -5,6 +5,30 @@ Todas as mudanças relevantes deste repositório.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.4.10] - 2026-12-06
+
+Consome `talune-protocol` 1.1.0 (wire 1.27); tag `v1.4.10` (o dono cria).
+
+### Added
+
+- Fila rica e shuffle com dedupe, espelhando o `queue.md`/`dedupe.rs`/`recent.rs` do TidalFast (wire 1.30 no `talune-protocol`; este crate segue no pin 1.27, com constantes e tipos locais até o pin subir).
+  - Shuffle: cada gravação sai uma vez — mesmo ISRC, ou sem ISRC mesmo título e primeiro artista ±2 s (explicit/clean contam como uma); janela de não-repetição (50) toca por último e o shuffle novo começa fora dela; pivô abre mesmo dentro da janela (`talune-player/src/{dedupe,shuffle}.rs`, `shuffle_tracks_deduped`, `reshuffle_round` para repeat-all futuro).
+  - `recent-plays-{uid}.json` por conta ao lado dos dados (200 entradas, 200 dias, escrita atômica), gravado a cada faixa iniciada (`talune-player/src/recent_plays.rs`, despacho em `observe_player_event`).
+  - Skip por ocorrência (`queue.skip_occurrence` remove só a atual, outras cópias ficam) e clear com stash restaurável (`queue.set` vazio guarda, `queue.restore` traz de volta ou `queue_empty`).
+  - Bloqueio por artista (`queue.block_artist/unblock_artist`, id ou nome) e `content.allow_explicit` (padrão permite): o motor pula na fila, no aleatório e no avanço natural; escolha nomeada toca mesmo bloqueada. Loja em `talune-library` (settings + `favorites.isrc` novo, lido do JSON cru do sync), metadados via `LibraryMetadata` instalado no player.
+  - Roteamento no despacho com validação local; `settings.get/set` aceitam `content.allow_explicit` e `content.blocked_artists`. Fora do escopo: filtro IA, esconder bloqueados/explícitos no `queue.get`, round fresh de repeat-all no player, split Playing next/Next up, UI de bloqueados/restaurar.
+
+## [1.4.8] - 2026-12-06
+
+Consome `talune-protocol` 1.1.0 (wire 1.27); tag `v1.4.8` (o dono cria).
+
+### Added
+
+- Resenha do álbum e bio do artista em chamadas baratas (wire 1.28 no `talune-protocol`; este crate segue no pin 1.27). `Catalog::album_review` (`albums/{id}/review`) e `Catalog::artist_bio` (`artists/{id}/bio`) devolvem o texto editorial em texto corrido ou `None` (404 ou texto vazio); os dois passam pelo `fetch_editorial` novo, que o `album_credits` também usa para a resenha embutida (sem mudança de comportamento). Roteamento no despacho (`catalog.albumReview`, `catalog.artistBio`) com validação de id local. Nomes e tipos do wire 1.28 (`CatalogTextParams`, `ArtistBio` do protocolo, `methods::CATALOG_*`) entram quando o pin subir: até lá o despacho casa os nomes por constante local e a bio usa `talune_api::ArtistBio`, de mesmo formato.
+- Página do artista traz a bio em `item.description`. `artist_inner` busca `artists/{id}/bio` quando o detalhe não traz bio, com tolerância total a falha (sem bio, a página segue igual); a exibição no app chega na mesma onda.
+- Crossfade real de duas fontes + limiter `catch_overs` no `talune-player` (onda 3A; wire 1.30 no `talune-protocol`, este crate segue no pin 1.27). `crossfade.rs` novo: sobreposição equal-power (sin/cos), teto 12 s, só em fim natural com a próxima pronta e mesmo formato (senão gapless seco), bit-perfect ou volume 1.0 desligam, skip manual derruba o `outgoing`; `limiter.rs` novo: `catch_overs` passthrough bit-exato abaixo do fundo de escala, look-ahead 8 ms, release 100 ms. Cadeia anel → volume → crossfade → EQ → limiter → saída. `set_crossfade_ms` virou síncrono (devolve snapshot) e `crossfade_ms()` lê o valor; o fade-in antigo saiu (a mistura cobre a subida).
+- Fio `crossfade.set`/`crossfade.get` no `talune-engine-dispatch` (constantes locais até o pin subir para a wire 1.30, mesmo padrão da onda paralela): `set { ms }` valida e prende em 12 s, `get` devolve `{ ms }`.
+
 ## [1.4.7] - 2026-12-06
 
 ### Changed

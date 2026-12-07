@@ -458,6 +458,20 @@ mod tests {
             Box::pin(async move { Err(CatalogError::NotFound) })
         }
 
+        fn album_review<'a>(
+            &'a self,
+            _params: &'a talune_protocol::payloads::CatalogCreditsParams,
+        ) -> super::super::catalog::ReviewFuture<'a> {
+            Box::pin(async move { Err(CatalogError::NotFound) })
+        }
+
+        fn artist_bio<'a>(
+            &'a self,
+            _params: &'a talune_protocol::payloads::CatalogCreditsParams,
+        ) -> super::super::catalog::BioFuture<'a> {
+            Box::pin(async move { Err(CatalogError::NotFound) })
+        }
+
         fn explore<'a>(
             &'a self,
             _params: &'a talune_protocol::payloads::CatalogExploreParams,

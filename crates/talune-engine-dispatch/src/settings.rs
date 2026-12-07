@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use serde_json::{json, Value};
-use talune_library::Library;
+use talune_library::{content_keys, Library};
 use talune_protocol::payloads::{SettingsGetParams, SettingsSetParams, SettingsValue};
 use talune_protocol::{cover_settings, error_codes, methods, scrobble_settings, ProtocolError};
 
@@ -26,7 +26,10 @@ pub fn cache_budget_bytes(path: &Path) -> u64 {
 fn get(path: &Path, params: &Value) -> Result<Value, ProtocolError> {
     let parsed: SettingsGetParams =
         serde_json::from_value(params.clone()).map_err(|_| invalid("key ausente"))?;
-    if !cover_settings::is_key(&parsed.key) && !scrobble_settings::is_key(&parsed.key) {
+    if !cover_settings::is_key(&parsed.key)
+        && !scrobble_settings::is_key(&parsed.key)
+        && !content_keys::is_key(&parsed.key)
+    {
         return Err(unsupported(methods::SETTINGS_GET));
     }
     let library = open(path)?;
@@ -37,7 +40,10 @@ fn get(path: &Path, params: &Value) -> Result<Value, ProtocolError> {
 fn set(path: &Path, params: &Value) -> Result<Value, ProtocolError> {
     let parsed: SettingsSetParams =
         serde_json::from_value(params.clone()).map_err(|_| invalid("key ou value ausente"))?;
-    if !cover_settings::is_key(&parsed.key) && !scrobble_settings::is_key(&parsed.key) {
+    if !cover_settings::is_key(&parsed.key)
+        && !scrobble_settings::is_key(&parsed.key)
+        && !content_keys::is_key(&parsed.key)
+    {
         return Err(unsupported(methods::SETTINGS_SET));
     }
     let library = open(path)?;
@@ -48,6 +54,35 @@ fn set(path: &Path, params: &Value) -> Result<Value, ProtocolError> {
             .ok_or_else(|| invalid("valor inválido para scrobble.enabled"))?;
         library
             .save_scrobble_enabled(enabled)
+            .map_err(unavailable)?;
+        let value = read(&library, &parsed.key)?;
+        return encode(parsed.key, value);
+    }
+    if parsed.key == content_keys::KEY_ALLOW_EXPLICIT {
+        let allowed = parsed
+            .value
+            .as_bool()
+            .ok_or_else(|| invalid("valor inválido para content.allow_explicit"))?;
+        library.save_allow_explicit(allowed).map_err(unavailable)?;
+        let value = read(&library, &parsed.key)?;
+        return encode(parsed.key, value);
+    }
+    if parsed.key == content_keys::KEY_BLOCKED_ARTISTS {
+        let blocked = parsed
+            .value
+            .as_array()
+            .ok_or_else(|| invalid("valor inválido para content.blocked_artists"))?;
+        let mut artists = Vec::with_capacity(blocked.len());
+        for entry in blocked {
+            let entry = entry
+                .as_str()
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .ok_or_else(|| invalid("valor inválido para content.blocked_artists"))?;
+            artists.push(entry.to_string());
+        }
+        library
+            .save_blocked_artists(&artists)
             .map_err(unavailable)?;
         let value = read(&library, &parsed.key)?;
         return encode(parsed.key, value);
@@ -99,6 +134,14 @@ fn read(library: &Library, key: &str) -> Result<Value, ProtocolError> {
         scrobble_settings::KEY_ENABLED => library
             .load_scrobble_enabled()
             .map(|enabled| json!(enabled))
+            .map_err(unavailable),
+        content_keys::KEY_ALLOW_EXPLICIT => library
+            .load_allow_explicit()
+            .map(|allowed| json!(allowed))
+            .map_err(unavailable),
+        content_keys::KEY_BLOCKED_ARTISTS => library
+            .load_blocked_artists()
+            .map(|artists| json!(artists))
             .map_err(unavailable),
         _ => library
             .load_animated_covers()

@@ -183,6 +183,21 @@ impl EqProcessor {
         }
         self.limiter.process(sample)
     }
+
+    /// Processa float normalizado entrelaçado no lugar (o caminho do
+    /// crossfade, que já está em float para o limiter ver os overs).
+    pub fn process_float(&mut self, samples: &mut [f64], channels: usize) {
+        if self.settings.is_flat() || channels == 0 {
+            return;
+        }
+        let channels = channels.min(2);
+        let preamp = 10f32.powf(self.settings.preamp_db / 20.0);
+        for (index, sample) in samples.iter_mut().enumerate() {
+            let channel = (index % channels.max(1)).min(1);
+            let out = self.process_sample(*sample as f32 * preamp, channel);
+            *sample = f64::from(out);
+        }
+    }
 }
 
 #[cfg(test)]

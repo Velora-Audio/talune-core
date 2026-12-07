@@ -18,6 +18,30 @@ use talune_protocol::{
     repeat_modes, scrobble_settings,
 };
 
+/// Chaves de conteúdo do wire 1.30 (viram `content_settings::*` quando o pin
+/// do protocolo subir de 1.27).
+pub mod content_keys {
+    pub const KEY_ALLOW_EXPLICIT: &str = "content.allow_explicit";
+    pub const KEY_BLOCKED_ARTISTS: &str = "content.blocked_artists";
+
+    pub const DEFAULT_ALLOW_EXPLICIT: bool = true;
+
+    pub fn is_key(key: &str) -> bool {
+        key == KEY_ALLOW_EXPLICIT || key == KEY_BLOCKED_ARTISTS
+    }
+}
+
+/// Metadados de faixa favoritada para o motor (dedupe, bloqueio, explicit).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FavoriteTrackMeta {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub artist_id: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub explicit: Option<bool>,
+    pub isrc: Option<String>,
+}
+
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -42,6 +66,7 @@ CREATE TABLE IF NOT EXISTS favorites (
   album_title   TEXT,
   track_number  INTEGER,
   volume_number INTEGER,
+  isrc          TEXT,
   PRIMARY KEY (entity_type, entity_id)
 );
 
@@ -463,6 +488,7 @@ impl Library {
             ("album_title", "TEXT"),
             ("track_number", "INTEGER"),
             ("volume_number", "INTEGER"),
+            ("isrc", "TEXT"),
         ] {
             self.ensure_column("favorites", name, definition)?;
         }
@@ -1368,6 +1394,72 @@ impl Library {
         )
     }
 
+    pub fn load_allow_explicit(&self) -> Result<bool> {
+        let raw = self.get_setting(content_keys::KEY_ALLOW_EXPLICIT)?;
+        let allowed = match raw.as_deref() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => content_keys::DEFAULT_ALLOW_EXPLICIT,
+        };
+        Ok(allowed)
+    }
+
+    pub fn save_allow_explicit(&self, allowed: bool) -> Result<()> {
+        self.set_setting(
+            content_keys::KEY_ALLOW_EXPLICIT,
+            if allowed { "true" } else { "false" },
+        )
+    }
+
+    pub fn load_blocked_artists(&self) -> Result<Vec<String>> {
+        let raw = self.get_setting(content_keys::KEY_BLOCKED_ARTISTS)?;
+        let Some(raw) = raw else {
+            return Ok(Vec::new());
+        };
+        let parsed: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        Ok(parsed
+            .into_iter()
+            .map(|entry| entry.trim().to_string())
+            .filter(|entry| !entry.is_empty())
+            .collect())
+    }
+
+    pub fn save_blocked_artists(&self, artists: &[String]) -> Result<()> {
+        let cleaned: Vec<String> = artists
+            .iter()
+            .map(|entry| entry.trim().to_string())
+            .filter(|entry| !entry.is_empty())
+            .collect();
+        self.set_setting(
+            content_keys::KEY_BLOCKED_ARTISTS,
+            &serde_json::to_string(&cleaned).unwrap_or_else(|_| "[]".to_string()),
+        )
+    }
+
+    /// Metadados de uma faixa favoritada para o motor (dedupe/regra 13–14).
+    pub fn track_meta(&self, track_id: i64) -> Result<Option<FavoriteTrackMeta>> {
+        let mut statement = self.conn.prepare(
+            "SELECT title, subtitle, artist_id, duration_ms, explicit, isrc
+             FROM favorites
+             WHERE entity_type = 'track' AND entity_id = ?1",
+        )?;
+        let row = statement
+            .query_row([track_id.to_string()], |row| {
+                let explicit: Option<i64> = row.get(4)?;
+                let duration_ms: Option<i64> = row.get(3)?;
+                Ok(FavoriteTrackMeta {
+                    title: row.get(0)?,
+                    artist: row.get(1)?,
+                    artist_id: row.get(2)?,
+                    duration_ms: duration_ms.map(|value| value.max(0) as u64),
+                    explicit: explicit.map(|value| value != 0),
+                    isrc: row.get(5)?,
+                })
+            })
+            .optional()?;
+        Ok(row)
+    }
+
     pub fn enqueue_scrobble(&self, entry: &NewScrobble) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO scrobbles (artist, title, album, duration_ms, played_at)
@@ -1611,6 +1703,11 @@ async fn sync_kind(
                 .and_then(|seconds| seconds.checked_mul(1000))
                 .map(|millis| millis as i64);
             let explicit = item.get("explicit").and_then(Value::as_bool);
+            let isrc = item
+                .get("isrc")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|isrc| !isrc.is_empty());
             let description = item.get("description").and_then(Value::as_str);
             let item_count = item
                 .get("numberOfTracks")
@@ -1628,9 +1725,9 @@ async fn sync_kind(
                    (entity_type, entity_id, title, subtitle, album_id, artist_id,
                     created_ms, audio_quality, cover_path, release_date, duration_ms,
                     explicit, description, item_count, synced_at, album_title,
-                    track_number, volume_number)
+                    track_number, volume_number, isrc)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18)
+                         ?16, ?17, ?18, ?19)
                  ON CONFLICT(entity_type, entity_id) DO UPDATE SET
                    title = excluded.title,
                    subtitle = excluded.subtitle,
@@ -1647,7 +1744,8 @@ async fn sync_kind(
                    synced_at = excluded.synced_at,
                    album_title = COALESCE(excluded.album_title, favorites.album_title),
                    track_number = COALESCE(excluded.track_number, favorites.track_number),
-                   volume_number = COALESCE(excluded.volume_number, favorites.volume_number)",
+                   volume_number = COALESCE(excluded.volume_number, favorites.volume_number),
+                   isrc = COALESCE(excluded.isrc, favorites.isrc)",
                 params![
                     kind,
                     id,
@@ -1666,7 +1764,8 @@ async fn sync_kind(
                     started,
                     album_title,
                     track_number,
-                    volume_number
+                    volume_number,
+                    isrc
                 ],
             )?;
             stored += 1;
@@ -2391,6 +2490,86 @@ mod tests {
         assert!(library.load_scrobble_enabled().unwrap());
         library.set_setting("scrobble.enabled", "maybe").unwrap();
         assert!(!library.load_scrobble_enabled().unwrap());
+    }
+
+    #[test]
+    fn explicit_is_allowed_by_default_and_persists() {
+        let library = temp();
+        assert!(library.load_allow_explicit().unwrap());
+        library.save_allow_explicit(false).unwrap();
+        assert!(!library.load_allow_explicit().unwrap());
+        library
+            .set_setting("content.allow_explicit", "maybe")
+            .unwrap();
+        assert!(library.load_allow_explicit().unwrap());
+    }
+
+    #[test]
+    fn blocked_artists_round_trip_and_tolerate_garbage() {
+        let library = temp();
+        assert!(library.load_blocked_artists().unwrap().is_empty());
+        library
+            .save_blocked_artists(&[" 42 ".to_string(), String::new(), "7".to_string()])
+            .unwrap();
+        assert_eq!(
+            library.load_blocked_artists().unwrap(),
+            vec!["42".to_string(), "7".to_string()]
+        );
+        library
+            .set_setting("content.blocked_artists", "not json")
+            .unwrap();
+        assert!(library.load_blocked_artists().unwrap().is_empty());
+    }
+
+    #[test]
+    fn track_meta_reads_the_favorite_row() {
+        let library = memory();
+        library
+            .conn
+            .execute(
+                "INSERT INTO favorites
+                   (entity_type, entity_id, title, subtitle, artist_id, created_ms,
+                    duration_ms, explicit, isrc, synced_at)
+                 VALUES ('track', '77', 'Song', 'Band', '9', 1, 200000, 1, 'USQX1', 1)",
+                [],
+            )
+            .unwrap();
+        let meta = library.track_meta(77).unwrap().expect("meta");
+        assert_eq!(meta.title.as_deref(), Some("Song"));
+        assert_eq!(meta.artist.as_deref(), Some("Band"));
+        assert_eq!(meta.artist_id.as_deref(), Some("9"));
+        assert_eq!(meta.duration_ms, Some(200_000));
+        assert_eq!(meta.explicit, Some(true));
+        assert_eq!(meta.isrc.as_deref(), Some("USQX1"));
+        assert_eq!(library.track_meta(78).unwrap(), None);
+    }
+
+    #[test]
+    fn migrate_adds_the_isrc_column_to_old_databases() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE favorites (entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT, album_id TEXT, artist_id TEXT, created_ms INTEGER NOT NULL, audio_quality TEXT, label TEXT, cover_path TEXT, release_date TEXT, duration_ms INTEGER, explicit INTEGER, description TEXT, item_count INTEGER, synced_at INTEGER NOT NULL, PRIMARY KEY (entity_type, entity_id));",
+        )
+        .unwrap();
+        let library = Library { conn };
+        library.migrate().unwrap();
+        library
+            .conn
+            .execute(
+                "INSERT INTO favorites (entity_type, entity_id, title, created_ms, synced_at, isrc)
+                 VALUES ('track', '1', 't', 1, 1, 'USQX1')",
+                [],
+            )
+            .unwrap();
+        let isrc: String = library
+            .conn
+            .query_row(
+                "SELECT isrc FROM favorites WHERE entity_id = '1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(isrc, "USQX1");
     }
 
     #[test]

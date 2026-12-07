@@ -7,12 +7,16 @@ use talune_api::{
     parse_quality, Catalog, ImageService, LoginManager, SecretStore, V1Client, VideoService,
 };
 use talune_library::{Library, QueueState as PersistedQueue};
-use talune_player::{OutputError, PlayRequest, Player, PlayerEvent, Repeat};
+use talune_player::dedupe::{RecordingMeta, WindowEntry};
+use talune_player::recent_plays::{
+    now_secs, recent_plays_path_sibling_of, RecentEntry, RecentPlays,
+};
+use talune_player::{OutputError, PlayRequest, Player, PlayerEvent, Repeat, TrackMetadata};
 use talune_protocol::{
     capabilities, error_codes, methods,
     payloads::{
         DeviceSelectParams, ExclusiveSetParams, PlayParams, QualitySetParams, QueueSetParams,
-        RepeatSetParams, SeekParams, VolumeSetParams,
+        RepeatSetParams, SeekParams, TrackStarted, VolumeSetParams,
     },
     Event,
 };
@@ -30,6 +34,7 @@ mod collection_edit;
 mod covers;
 mod images;
 mod library;
+mod metadata;
 mod queue;
 mod scope;
 mod scrobble;
@@ -38,8 +43,15 @@ mod settings;
 mod videos;
 use catalog::CatalogApi;
 pub use covers::CollectionCovers;
-use queue::QueueState;
+use metadata::LibraryMetadata;
+use queue::{BlockArtistParams, QueueState};
 pub use scrobble::ScrobbleService;
+
+/// Métodos do wire 1.30: viram `methods::CROSSFADE_*` (e os params
+/// tipados `CrossfadeSetParams`/`CrossfadeGetResult`) quando o pin do
+/// protocolo subir de 1.27.
+pub const CROSSFADE_SET: &str = "crossfade.set";
+pub const CROSSFADE_GET: &str = "crossfade.get";
 
 pub struct Snapshot {
     pub status: Value,
@@ -161,8 +173,111 @@ impl Dispatcher {
             self.settings_path = Some(path.clone());
             self.apply_cache_budget();
         }
-        self.library_path = Some(path);
+        self.library_path = Some(path.clone());
+        self.player
+            .set_track_metadata(Arc::new(LibraryMetadata::new(&path)));
+        self.sync_content_policy();
         self
+    }
+
+    /// Empurra bloqueio de artista + explicit da loja para o player.
+    fn sync_content_policy(&self) {
+        let path = self
+            .library_path
+            .as_deref()
+            .or(self.settings_path.as_deref());
+        let Some(path) = path else {
+            return;
+        };
+        let Ok(library) = Library::open(path) else {
+            return;
+        };
+        if let Ok(blocked) = library.load_blocked_artists() {
+            self.player.set_blocked_artists(blocked);
+        }
+        if let Ok(allowed) = library.load_allow_explicit() {
+            self.player.set_allow_explicit(allowed);
+        }
+    }
+
+    fn library_metadata(&self) -> Option<LibraryMetadata> {
+        self.library_path.as_deref().map(LibraryMetadata::new)
+    }
+
+    fn set_artist_blocked(
+        &self,
+        parsed: &BlockArtistParams,
+        blocked: bool,
+    ) -> Result<(), ProtocolError> {
+        let path = self
+            .library_path
+            .as_deref()
+            .or(self.settings_path.as_deref());
+        let Some(path) = path else {
+            // Sem biblioteca: vale para a sessão.
+            if blocked {
+                self.player.block_artist(parsed.artist_id.clone());
+            } else {
+                self.player.unblock_artist(parsed.artist_id.clone());
+            }
+            return Ok(());
+        };
+        let library = Library::open(path)
+            .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "biblioteca indisponível"))?;
+        let mut artists = library
+            .load_blocked_artists()
+            .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "biblioteca indisponível"))?;
+        if blocked {
+            for key in
+                std::iter::once(parsed.artist_id.as_str()).chain(parsed.artist_name.as_deref())
+            {
+                let key = key.trim();
+                if !key.is_empty() && !artists.iter().any(|known| known == key) {
+                    artists.push(key.to_string());
+                }
+            }
+        } else {
+            artists.retain(|known| {
+                known != &parsed.artist_id && Some(known.as_str()) != parsed.artist_name.as_deref()
+            });
+        }
+        library
+            .save_blocked_artists(&artists)
+            .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "biblioteca indisponível"))?;
+        self.player.set_blocked_artists(artists);
+        Ok(())
+    }
+
+    /// Janela de não-repetição a partir do `recent-plays` da conta.
+    fn recent_window(&self) -> Vec<WindowEntry> {
+        let Some(path) = self.library_path.as_deref() else {
+            return Vec::new();
+        };
+        let path = recent_plays_path_sibling_of(path);
+        RecentPlays::load(&path)
+            .window()
+            .iter()
+            .map(RecentEntry::window_entry)
+            .collect()
+    }
+
+    fn record_recent_play(&self, started: &TrackStarted) {
+        let Some(path) = self.library_path.as_deref() else {
+            return;
+        };
+        let path = recent_plays_path_sibling_of(path);
+        let mut recent = RecentPlays::load(&path);
+        recent.record(RecentEntry::new(
+            started.track_id,
+            RecordingMeta {
+                isrc: None,
+                title: started.title.clone(),
+                artist: started.artist.clone(),
+                duration_ms: started.duration_ms,
+            },
+            now_secs(),
+        ));
+        let _ = recent.save_atomic(&path);
     }
 
     pub fn with_login(mut self, login: LoginManager) -> Self {
@@ -267,6 +382,7 @@ impl Dispatcher {
             let _ = self.events.send(library::history_event());
         }
         if let PlayerEvent::TrackStarted(started) = event {
+            self.record_recent_play(started);
             if started.title.is_none() && started.image_id.is_none() {
                 self.fill_track_metadata(started.track_id);
             }
@@ -458,6 +574,16 @@ impl Dispatcher {
                 serde_json::to_value(snapshot)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "snapshot inválido"))
             }
+            CROSSFADE_SET => {
+                let ms = params
+                    .get("ms")
+                    .and_then(Value::as_u64)
+                    .map(|ms| u32::try_from(ms).unwrap_or(u32::MAX))
+                    .ok_or_else(|| invalid("ms ausente"))?;
+                self.player.set_crossfade_ms(ms);
+                Ok(json!({}))
+            }
+            CROSSFADE_GET => Ok(json!({ "ms": self.player.crossfade_ms() })),
             methods::REPEAT_SET => {
                 let parsed: RepeatSetParams =
                     serde_json::from_value(params.clone()).map_err(|_| invalid("mode ausente"))?;
@@ -490,10 +616,18 @@ impl Dispatcher {
                     return Err(ProtocolError::new(error_codes::QUEUE_EMPTY, "tracks vazio"));
                 }
                 let (tracks, index) = if parsed.shuffle == Some(true) {
-                    let result = queue::play_shuffled(
+                    let meta = self.library_metadata();
+                    let lookup = |id: i64| {
+                        meta.as_ref().and_then(|meta| meta.lookup(id)).map(|meta| {
+                            RecordingMeta::from_track_meta(&meta)
+                        })
+                    };
+                    let result = queue::play_shuffled_deduped(
                         &mut self.queue.lock().unwrap_or_else(|error| error.into_inner()),
                         &parsed.tracks,
                         rand::random::<u32>(),
+                        &lookup,
+                        &self.recent_window(),
                     );
                     (result.tracks, 0)
                 } else {
@@ -526,10 +660,23 @@ impl Dispatcher {
             }
             methods::QUEUE_SET => {
                 let parsed = queue_set_params(params)?;
-                self.queue
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .reset(&parsed.tracks);
+                {
+                    let mut state = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+                    if parsed.tracks.is_empty() {
+                        let view = self.player.queue();
+                        if !view.tracks.is_empty() {
+                            let stash = state.snapshot_for_stash(
+                                view.tracks,
+                                view.index,
+                                view.source,
+                            );
+                            state.reset(&parsed.tracks);
+                            state.store_stash(stash);
+                        }
+                    } else {
+                        state.reset(&parsed.tracks);
+                    }
+                }
                 self.player
                     .set_queue(parsed.tracks, parsed.index, parsed.source);
                 self.persist_queue(true);
@@ -547,12 +694,20 @@ impl Dispatcher {
                 let status = self.player.snapshot();
                 let is_playing = status.track_id.is_some()
                     && status.status != talune_protocol::playback_states::STOPPED;
-                let mut result = queue::shuffle(
+                let meta = self.library_metadata();
+                let lookup = |id: i64| {
+                    meta.as_ref()
+                        .and_then(|meta| meta.lookup(id))
+                        .map(|meta| RecordingMeta::from_track_meta(&meta))
+                };
+                let mut result = queue::shuffle_deduped(
                     &mut self.queue.lock().unwrap_or_else(|error| error.into_inner()),
                     &view.tracks,
                     view.index,
                     is_playing,
                     params,
+                    &lookup,
+                    &self.recent_window(),
                 )?;
                 result.source = view.source.clone();
                 self.player
@@ -575,6 +730,42 @@ impl Dispatcher {
                 self.persist_queue(true);
                 serde_json::to_value(&result)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "unshuffle inválido"))
+            }
+            queue::QUEUE_SKIP_OCCURRENCE => {
+                self.player.skip_occurrence();
+                self.persist_queue(true);
+                Ok(json!({}))
+            }
+            queue::QUEUE_RESTORE => {
+                let stash = {
+                    let mut state = self.queue.lock().unwrap_or_else(|error| error.into_inner());
+                    match state.take_stash() {
+                        Some(stash) => {
+                            state.restore_stash(&stash);
+                            stash
+                        }
+                        None => {
+                            return Err(ProtocolError::new(
+                                error_codes::QUEUE_EMPTY,
+                                "nada para restaurar",
+                            ));
+                        }
+                    }
+                };
+                self.player
+                    .set_queue(stash.order, stash.index, stash.source);
+                self.persist_queue(true);
+                Ok(json!({}))
+            }
+            queue::QUEUE_BLOCK_ARTIST => {
+                let parsed = BlockArtistParams::parse(params)?;
+                self.set_artist_blocked(&parsed, true)?;
+                Ok(json!({}))
+            }
+            queue::QUEUE_UNBLOCK_ARTIST => {
+                let parsed = BlockArtistParams::parse(params)?;
+                self.set_artist_blocked(&parsed, false)?;
+                Ok(json!({}))
             }
             methods::DEVICES_LIST => {
                 let devices = self.player.devices().map_err(output_error)?;
@@ -619,6 +810,18 @@ impl Dispatcher {
                 serde_json::to_value(credits)
                     .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "créditos inválidos"))
             }
+            catalog::CATALOG_ALBUM_REVIEW => {
+                let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
+                let review = catalog::album_review(api, params).await?;
+                serde_json::to_value(review)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "resenha inválida"))
+            }
+            catalog::CATALOG_ARTIST_BIO => {
+                let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
+                let bio = catalog::artist_bio(api, params).await?;
+                serde_json::to_value(bio)
+                    .map_err(|_| ProtocolError::new(error_codes::INTERNAL, "bio inválida"))
+            }
             methods::COLLECTION_FEED => {
                 let api = self.catalog.as_ref().ok_or_else(|| unsupported(method))?;
                 let feed = catalog::feed_remembering(api, &self.covers, params).await?;
@@ -644,6 +847,7 @@ impl Dispatcher {
                 let result = settings::dispatch(path, method, params)?;
                 if method == methods::SETTINGS_SET {
                     self.apply_cache_budget();
+                    self.sync_content_policy();
                 }
                 Ok(result)
             }
@@ -1025,11 +1229,24 @@ impl Dispatcher {
             let pivot = parsed
                 .index
                 .and_then(|index| resolved.tracks.get(index).copied());
+            let meta = self.library_metadata();
+            let lookup = |id: i64| {
+                meta.as_ref()
+                    .and_then(|meta| meta.lookup(id))
+                    .map(|meta| RecordingMeta::from_track_meta(&meta))
+            };
             let result = self
                 .queue
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .shuffle_scoped(&resolved.tracks, order_seed, pivot, resolved.scope.clone());
+                .shuffle_scoped_deduped(
+                    &resolved.tracks,
+                    order_seed,
+                    pivot,
+                    resolved.scope.clone(),
+                    &lookup,
+                    &self.recent_window(),
+                );
             (result.tracks, 0)
         } else {
             let index = parsed.index.unwrap_or(0);
@@ -1087,11 +1304,24 @@ impl Dispatcher {
             None if is_playing => view.tracks.get(view.index).copied(),
             None => None,
         };
+        let meta = self.library_metadata();
+        let lookup = |id: i64| {
+            meta.as_ref()
+                .and_then(|meta| meta.lookup(id))
+                .map(|meta| RecordingMeta::from_track_meta(&meta))
+        };
         let mut result = self
             .queue
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .shuffle_scoped(&resolved.tracks, order_seed, pivot, resolved.scope.clone());
+            .shuffle_scoped_deduped(
+                &resolved.tracks,
+                order_seed,
+                pivot,
+                resolved.scope.clone(),
+                &lookup,
+                &self.recent_window(),
+            );
         result.source = Some(resolved.source.clone());
         self.player
             .set_queue(result.tracks.clone(), result.index, Some(resolved.source));

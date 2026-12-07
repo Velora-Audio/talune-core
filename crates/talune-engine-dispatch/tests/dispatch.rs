@@ -115,8 +115,10 @@ fn dispatcher_with_api() -> Harness {
 fn temp_library_path(tag: &str) -> std::path::PathBuf {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // Prefixo `library-` como em produção: cada teste ganha um irmão
+    // `recent-plays-*.json` único (sem isso todos dividiriam um só arquivo).
     std::env::temp_dir().join(format!(
-        "talune-dispatch-test-{}-{}-{}.sqlite",
+        "library-dispatch-test-{}-{}-{}.sqlite",
         std::process::id(),
         id,
         tag
@@ -480,6 +482,45 @@ fn volume_set_updates_snapshot() {
         .dispatch(methods::VOLUME_SET, &json!({"force": true}))
         .unwrap_err();
     assert_eq!(missing.code, error_codes::INVALID_REQUEST);
+}
+
+#[test]
+fn crossfade_set_clamps_and_get_returns_ms() {
+    use talune_engine_dispatch::{CROSSFADE_GET, CROSSFADE_SET};
+
+    let harness = Harness::stopped();
+    assert_eq!(
+        harness.dispatch(CROSSFADE_GET, &json!({})).unwrap(),
+        json!({"ms": 0})
+    );
+    assert_eq!(
+        harness
+            .dispatch(CROSSFADE_SET, &json!({"ms": 2000}))
+            .unwrap(),
+        json!({})
+    );
+    assert_eq!(
+        harness.dispatch(CROSSFADE_GET, &json!({})).unwrap(),
+        json!({"ms": 2000})
+    );
+    assert_eq!(
+        harness
+            .dispatch(CROSSFADE_SET, &json!({"ms": 99_999}))
+            .unwrap(),
+        json!({})
+    );
+    assert_eq!(
+        harness.dispatch(CROSSFADE_GET, &json!({})).unwrap(),
+        json!({"ms": 12_000})
+    );
+    for params in [json!({}), json!({"ms": "2000"}), json!({"ms": -1})] {
+        let error = harness.dispatch(CROSSFADE_SET, &params).unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    assert_eq!(
+        harness.dispatch(CROSSFADE_GET, &json!({})).unwrap(),
+        json!({"ms": 12_000})
+    );
 }
 
 #[test]
@@ -989,6 +1030,9 @@ fn catalog_without_family_is_unsupported() {
         (methods::CATALOG_PLAYLIST, json!({"id": "p-1"})),
         (methods::CATALOG_MORE, json!({"cursor": "cur-1"})),
         (methods::CATALOG_ALBUM_CREDITS, json!({"id": "1"})),
+        // Nomes do wire 1.28 (viram methods::CATALOG_* no pin 1.28).
+        ("catalog.albumReview", json!({"id": "1"})),
+        ("catalog.artistBio", json!({"id": "1"})),
         (methods::CATALOG_EXPLORE, json!({})),
         (methods::CATALOG_VIDEO, json!({"id": "1"})),
         (methods::COLLECTION_FEED, json!({})),
@@ -4243,4 +4287,273 @@ fn unshuffle_after_a_scoped_shuffle_keeps_the_current_track() {
     assert_eq!(after.scope, before.scope);
     assert_eq!(after.shuffled, Some(false));
     let _ = std::fs::remove_file(path);
+}
+
+fn unique_library_path(tag: &str) -> std::path::PathBuf {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    std::env::temp_dir().join(format!(
+        "library-3c-{}-{}-{}.sqlite",
+        std::process::id(),
+        id,
+        tag
+    ))
+}
+
+fn recent_sibling_of(library: &std::path::Path) -> std::path::PathBuf {
+    let name = library.file_name().unwrap().to_str().unwrap();
+    let uid = name
+        .strip_prefix("library-")
+        .unwrap()
+        .strip_suffix(".sqlite")
+        .unwrap();
+    library
+        .parent()
+        .unwrap()
+        .join(format!("recent-plays-{uid}.json"))
+}
+
+fn seed_favorite(
+    path: &std::path::Path,
+    id: &str,
+    title: &str,
+    artist: &str,
+    ms: i64,
+    explicit: i64,
+    isrc: Option<&str>,
+) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute(
+        "INSERT INTO favorites
+           (entity_type, entity_id, title, subtitle, artist_id, created_ms,
+            duration_ms, explicit, isrc, synced_at)
+         VALUES ('track', ?1, ?2, ?3, '9', 1, ?4, ?5, ?6, 1)",
+        rusqlite::params![id, title, artist, ms, explicit, isrc],
+    )
+    .unwrap();
+}
+
+#[test]
+fn skip_occurrence_without_playback_is_a_noop_ok() {
+    let harness = Harness::stopped();
+    assert_eq!(
+        harness
+            .dispatch("queue.skip_occurrence", &Value::Null)
+            .unwrap(),
+        json!({})
+    );
+}
+
+#[test]
+fn restore_round_trips_the_cleared_queue() {
+    let harness = Harness::stopped();
+    harness
+        .dispatch(methods::QUEUE_SET, &json!({"tracks": [7, 8], "index": 1}))
+        .unwrap();
+    harness
+        .dispatch(methods::QUEUE_SET, &json!({"tracks": [], "index": 0}))
+        .unwrap();
+    harness.poll(|| {
+        queue_snapshot(&harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap())
+            .tracks
+            .is_empty()
+    });
+    assert_eq!(
+        harness.dispatch("queue.restore", &json!({})).unwrap(),
+        json!({})
+    );
+    harness.poll(|| {
+        queue_snapshot(&harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap()).tracks
+            == vec![7, 8]
+    });
+    let back = queue_snapshot(&harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap());
+    assert_eq!(back.tracks, vec![7, 8]);
+    assert_eq!(back.index, 1);
+
+    let error = harness.dispatch("queue.restore", &json!({})).unwrap_err();
+    assert_eq!(error.code, error_codes::QUEUE_EMPTY);
+}
+
+#[test]
+fn restore_without_a_stash_is_queue_empty() {
+    let harness = Harness::stopped();
+    let error = harness.dispatch("queue.restore", &json!({})).unwrap_err();
+    assert_eq!(error.code, error_codes::QUEUE_EMPTY);
+}
+
+#[test]
+fn a_new_queue_discards_the_stash() {
+    let harness = Harness::stopped();
+    harness
+        .dispatch(methods::QUEUE_SET, &json!({"tracks": [1, 2], "index": 0}))
+        .unwrap();
+    harness
+        .dispatch(methods::QUEUE_SET, &json!({"tracks": [], "index": 0}))
+        .unwrap();
+    harness.poll(|| {
+        queue_snapshot(&harness.dispatch(methods::QUEUE_GET, &Value::Null).unwrap())
+            .tracks
+            .is_empty()
+    });
+    harness
+        .dispatch(methods::QUEUE_SET, &json!({"tracks": [3], "index": 0}))
+        .unwrap();
+    let error = harness.dispatch("queue.restore", &json!({})).unwrap_err();
+    assert_eq!(error.code, error_codes::QUEUE_EMPTY);
+}
+
+#[test]
+fn block_and_unblock_validate_and_persist() {
+    let path = unique_library_path("block");
+    let harness = dispatcher_with_library(path.clone());
+    assert_eq!(
+        harness
+            .dispatch("queue.block_artist", &json!({"artist_id": "42"}))
+            .unwrap(),
+        json!({})
+    );
+    let library = talune_library::Library::open(&path).unwrap();
+    assert_eq!(library.load_blocked_artists().unwrap(), vec!["42"]);
+    assert_eq!(
+        harness
+            .dispatch("queue.unblock_artist", &json!({"artist_id": "42"}))
+            .unwrap(),
+        json!({})
+    );
+    let library = talune_library::Library::open(&path).unwrap();
+    assert!(library.load_blocked_artists().unwrap().is_empty());
+
+    for method in ["queue.block_artist", "queue.unblock_artist"] {
+        for params in [json!({}), json!({"artist_id": ""}), json!({"artist_id": 1})] {
+            let error = harness.dispatch(method, &params).unwrap_err();
+            assert_eq!(
+                error.code,
+                error_codes::INVALID_REQUEST,
+                "{method} {params}"
+            );
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn block_without_a_library_is_session_only_ok() {
+    let harness = Harness::stopped();
+    assert_eq!(
+        harness
+            .dispatch("queue.block_artist", &json!({"artist_id": "42"}))
+            .unwrap(),
+        json!({})
+    );
+    assert_eq!(
+        harness
+            .dispatch("queue.unblock_artist", &json!({"artist_id": "42"}))
+            .unwrap(),
+        json!({})
+    );
+}
+
+#[test]
+fn content_settings_round_trip_through_settings() {
+    let path = unique_library_path("content");
+    let harness = dispatcher_with_library(path.clone());
+    let value: talune_protocol::payloads::SettingsValue = serde_json::from_value(
+        harness
+            .dispatch(
+                methods::SETTINGS_SET,
+                &json!({"key": "content.allow_explicit", "value": false}),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(value.value, json!(false));
+    let value: talune_protocol::payloads::SettingsValue = serde_json::from_value(
+        harness
+            .dispatch(
+                methods::SETTINGS_GET,
+                &json!({"key": "content.allow_explicit"}),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(value.value, json!(false));
+
+    harness
+        .dispatch(
+            methods::SETTINGS_SET,
+            &json!({"key": "content.blocked_artists", "value": ["7", "9"]}),
+        )
+        .unwrap();
+    let value: talune_protocol::payloads::SettingsValue = serde_json::from_value(
+        harness
+            .dispatch(
+                methods::SETTINGS_GET,
+                &json!({"key": "content.blocked_artists"}),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(value.value, json!(["7", "9"]));
+
+    for params in [
+        json!({"key": "content.allow_explicit", "value": "no"}),
+        json!({"key": "content.blocked_artists", "value": "7"}),
+        json!({"key": "content.blocked_artists", "value": [""]}),
+    ] {
+        let error = harness
+            .dispatch(methods::SETTINGS_SET, &params)
+            .unwrap_err();
+        assert_eq!(error.code, error_codes::INVALID_REQUEST, "{params}");
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn shuffle_dedupes_recordings_with_library_metadata() {
+    let path = unique_library_path("dedupe");
+    let harness = dispatcher_with_library(path.clone());
+    seed_favorite(&path, "1", "Song", "Band", 200_000, 0, Some("X1"));
+    seed_favorite(&path, "2", "Song", "Band", 200_000, 0, Some("X1"));
+    seed_favorite(&path, "3", "Other", "Band", 200_000, 0, Some("X2"));
+    harness
+        .dispatch(
+            methods::QUEUE_SET,
+            &json!({"tracks": [1, 2, 3], "index": 0}),
+        )
+        .unwrap();
+    let result: talune_protocol::payloads::QueueShuffleResult = serde_json::from_value(
+        harness
+            .dispatch(methods::QUEUE_SHUFFLE, &json!({"seed": 9}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result.tracks.len(), 2);
+    assert!(result.tracks.contains(&3));
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(recent_sibling_of(&path));
+}
+
+#[test]
+fn track_started_is_recorded_as_a_recent_play() {
+    let path = unique_library_path("recent");
+    let harness = dispatcher_with_library(path.clone());
+    harness.dispatcher.observe_player_event(&started_event(42));
+    harness.dispatcher.observe_player_event(&started_event(43));
+    let recent = recent_sibling_of(&path);
+    let text = std::fs::read_to_string(&recent).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let ids: Vec<i64> = stored["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["track_id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![42, 43]);
+    assert_eq!(
+        stored["entries"][0]["title"].as_str(),
+        Some("Faixa"),
+        "metadado do evento é guardado para o fallback"
+    );
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(recent);
 }

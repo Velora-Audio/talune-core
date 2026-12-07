@@ -31,7 +31,7 @@ pub use auth::{
     Auth, DeviceLogin, LoginCancel, LoginChallenge, LoginError, LoginEvent, LoginFlow,
     LoginManager, LoginState, LoginStatus,
 };
-pub use catalog::{Catalog, CatalogError, CatalogSource};
+pub use catalog::{ArtistBio, Catalog, CatalogError, CatalogSource};
 pub use config::Config;
 pub use credential::{Candidates, Credential, Flow};
 pub use images::{ImageError, ImageService};

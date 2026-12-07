@@ -67,10 +67,24 @@ pub struct TrackMeta {
     pub album: Option<String>,
     pub image_id: Option<String>,
     pub duration_ms: Option<u64>,
+    /// ISRC da gravação (chave do dedupe; `None` usa título/artista ±2 s).
+    pub isrc: Option<String>,
+    /// Faixa marcada como explícita (`None` = desconhecido, toca).
+    pub explicit: Option<bool>,
+    /// Id do artista principal (chave do bloqueio por artista).
+    pub artist_id: Option<String>,
 }
 
 pub trait TrackMetadata: Send + Sync {
     fn lookup(&self, track_id: i64) -> Option<TrackMeta>;
+}
+
+/// Normaliza chave de bloqueio (id ou nome): minúsculas, espaços colapsados.
+fn normalize_block_key(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -125,6 +139,7 @@ enum Command {
     },
     Next(Option<mpsc::Sender<()>>),
     Previous(Option<mpsc::Sender<()>>),
+    SkipOccurrence(Option<mpsc::Sender<()>>),
     Jump(usize),
     Append(Vec<i64>),
     SetQueue {
@@ -170,9 +185,31 @@ enum Command {
     SetDevice(Option<String>),
     SetExclusive(bool),
     SetEq(crate::eq::EqSettings),
-    SetCrossfade(u32),
+    SetCrossfade {
+        ms: u32,
+        reply: Option<mpsc::Sender<StatusSnapshot>>,
+    },
+    GetCrossfade {
+        reply: mpsc::Sender<u32>,
+    },
     SetBufferMs(u32),
     SetTrackMetadata(Arc<dyn TrackMetadata>),
+    SetBlockedArtists {
+        artists: Vec<String>,
+        reply: Option<mpsc::Sender<()>>,
+    },
+    BlockArtist {
+        artist: String,
+        reply: Option<mpsc::Sender<()>>,
+    },
+    UnblockArtist {
+        artist: String,
+        reply: Option<mpsc::Sender<()>>,
+    },
+    SetAllowExplicit {
+        allowed: bool,
+        reply: Option<mpsc::Sender<()>>,
+    },
     Shutdown,
 }
 
@@ -282,6 +319,13 @@ impl Player {
         let _ = rx.recv();
     }
 
+    /// Pula removendo só a ocorrência atual (outras cópias ficam).
+    pub fn skip_occurrence(&self) {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SkipOccurrence(Some(tx)));
+        let _ = rx.recv();
+    }
+
     pub fn jump(&self, index: usize) {
         self.send(Command::Jump(index));
     }
@@ -334,6 +378,44 @@ impl Player {
 
     pub fn set_track_metadata(&self, metadata: Arc<dyn TrackMetadata>) {
         self.send(Command::SetTrackMetadata(metadata));
+    }
+
+    /// Substitui o conjunto de artistas bloqueados (ids ou nomes).
+    pub fn set_blocked_artists(&self, artists: Vec<String>) {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetBlockedArtists {
+            artists,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
+    }
+
+    pub fn block_artist(&self, artist: String) {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::BlockArtist {
+            artist,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
+    }
+
+    pub fn unblock_artist(&self, artist: String) {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::UnblockArtist {
+            artist,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
+    }
+
+    /// Com `false`, faixas explícitas são puladas na fila e no aleatório.
+    pub fn set_allow_explicit(&self, allowed: bool) {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetAllowExplicit {
+            allowed,
+            reply: Some(tx),
+        });
+        let _ = rx.recv();
     }
 
     pub fn set_shuffle(&self, seed: u32) {
@@ -394,8 +476,19 @@ impl Player {
         self.send(Command::SetEq(settings));
     }
 
-    pub fn set_crossfade_ms(&self, ms: u32) {
-        self.send(Command::SetCrossfade(ms));
+    pub fn set_crossfade_ms(&self, ms: u32) -> StatusSnapshot {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::SetCrossfade {
+            ms,
+            reply: Some(tx),
+        });
+        rx.recv().unwrap_or_else(|_| self.snapshot())
+    }
+
+    pub fn crossfade_ms(&self) -> u32 {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::GetCrossfade { reply: tx });
+        rx.recv().unwrap_or(0)
     }
 
     pub fn set_buffer_ms(&self, ms: u32) {
@@ -602,6 +695,8 @@ struct Engine {
     converted: Option<bool>,
     retained: Option<Position>,
     metadata: Option<Arc<dyn TrackMetadata>>,
+    blocked_artists: std::collections::HashSet<String>,
+    allow_explicit: bool,
     buffering: Option<bool>,
     buffering_since: Option<Instant>,
     buffering_dirty: bool,
@@ -614,6 +709,9 @@ struct Engine {
     eq_settings: crate::eq::EqSettings,
     eq: Option<crate::eq::EqProcessor>,
     crossfade_ms: u32,
+    outgoing: Option<crate::crossfade::Crossfade>,
+    limiter: Option<crate::limiter::Limiter>,
+    limiter_format: Option<AudioFormat>,
     buffer_ms: u32,
 }
 
@@ -675,6 +773,8 @@ impl Engine {
             converted: None,
             retained: None,
             metadata: None,
+            blocked_artists: std::collections::HashSet::new(),
+            allow_explicit: true,
             buffering: None,
             buffering_since: None,
             buffering_dirty: false,
@@ -687,6 +787,9 @@ impl Engine {
             eq_settings: crate::eq::EqSettings::flat(),
             eq: None,
             crossfade_ms: 0,
+            outgoing: None,
+            limiter: None,
+            limiter_format: None,
             buffer_ms: 100,
         }
     }
@@ -777,6 +880,13 @@ impl Engine {
             }
             Command::Previous(reply) => {
                 self.previous();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::SkipOccurrence(reply) => {
+                self.skip_occurrence();
                 self.publish();
                 if let Some(reply) = reply {
                     let _ = reply.send(());
@@ -890,14 +1000,56 @@ impl Engine {
                 self.eq_settings = settings;
                 self.eq = None;
             }
-            Command::SetCrossfade(ms) => {
-                self.crossfade_ms = ms.min(12_000);
+            Command::SetCrossfade { ms, reply } => {
+                self.crossfade_ms = ms.min(crate::crossfade::MAX_CROSSFADE_MS);
+                if self.crossfade_ms == 0 {
+                    self.outgoing = None;
+                }
+                self.emit_state();
+                self.publish();
+                if let Some(reply) = reply {
+                    let _ = reply.send(self.current_snapshot());
+                }
+            }
+            Command::GetCrossfade { reply } => {
+                let _ = reply.send(self.crossfade_ms);
             }
             Command::SetBufferMs(ms) => {
                 self.buffer_ms = ms.clamp(20, 500);
             }
             Command::SetTrackMetadata(metadata) => {
                 self.metadata = Some(metadata);
+            }
+            Command::SetBlockedArtists { artists, reply } => {
+                self.blocked_artists = artists
+                    .into_iter()
+                    .map(|key| normalize_block_key(&key))
+                    .collect();
+                self.blocked_artists.remove("");
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::BlockArtist { artist, reply } => {
+                let key = normalize_block_key(&artist);
+                if !key.is_empty() {
+                    self.blocked_artists.insert(key);
+                }
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::UnblockArtist { artist, reply } => {
+                self.blocked_artists.remove(&normalize_block_key(&artist));
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
+            }
+            Command::SetAllowExplicit { allowed, reply } => {
+                self.allow_explicit = allowed;
+                if let Some(reply) = reply {
+                    let _ = reply.send(());
+                }
             }
             Command::Shutdown => {}
         }
@@ -959,6 +1111,9 @@ impl Engine {
         self.close_output();
         self.generation += 1;
         self.segments.clear();
+        self.outgoing = None;
+        self.limiter = None;
+        self.limiter_format = None;
         self.recovery = None;
         self.paused_frame = None;
         self.index = index;
@@ -1089,6 +1244,9 @@ impl Engine {
             .unwrap_or(seconds_to_frames(start_seconds, format.sample_rate) as u64);
         self.segments.clear();
         self.pending.clear();
+        self.outgoing = None;
+        self.limiter = None;
+        self.limiter_format = None;
         self.back_ended = false;
         self.segments.push_back(Segment {
             index,
@@ -1134,6 +1292,9 @@ impl Engine {
         self.segments.push_back(segment);
         self.write_frame = frame;
         self.pending.clear();
+        self.outgoing = None;
+        self.limiter = None;
+        self.limiter_format = None;
         self.back_ended = false;
         if backup.paused {
             self.paused_frame = Some(frame);
@@ -1205,12 +1366,59 @@ impl Engine {
         if self.queue.is_empty() {
             return None;
         }
-        match repeat {
-            Repeat::One => Some(index),
-            _ if index + 1 < self.queue.len() => Some(index + 1),
-            Repeat::All => Some(0),
-            Repeat::Off => None,
+        if repeat == Repeat::One {
+            return Some(index);
         }
+        let len = self.queue.len();
+        let wrap = repeat == Repeat::All;
+        (index + 1..len)
+            .chain((0..=index.min(len - 1)).filter(|_| wrap))
+            .find(|at| self.playable(self.queue[*at]))
+    }
+
+    /// Próxima tocável a partir de `at` (inclusive), para o skip que remove.
+    fn following_from(&self, at: usize, repeat: Repeat) -> Option<usize> {
+        let len = self.queue.len();
+        if len == 0 {
+            return None;
+        }
+        let wrap = repeat == Repeat::All;
+        let at = at.min(len);
+        (at..len)
+            .chain((0..at).filter(|_| wrap))
+            .find(|pos| self.playable(self.queue[*pos]))
+    }
+
+    /// Regras 13–14 do `queue.md`: bloqueado por artista e explicit (quando
+    /// `allow_explicit` está desligado) não tocam da fila. Sem metadado, toca.
+    fn playable(&self, track_id: i64) -> bool {
+        let Some(metadata) = self.metadata.as_ref() else {
+            return true;
+        };
+        let Some(meta) = metadata.lookup(track_id) else {
+            return true;
+        };
+        if !self.allow_explicit && meta.explicit == Some(true) {
+            return false;
+        }
+        if self.blocked_artists.is_empty() {
+            return true;
+        }
+        if meta
+            .artist_id
+            .as_deref()
+            .is_some_and(|id| self.blocked_artists.contains(&normalize_block_key(id)))
+        {
+            return false;
+        }
+        if meta.artist.as_deref().is_some_and(|artist| {
+            artist
+                .split(',')
+                .any(|name| self.blocked_artists.contains(&normalize_block_key(name)))
+        }) {
+            return false;
+        }
+        true
     }
 
     fn maybe_preload(&mut self) {
@@ -1321,11 +1529,12 @@ impl Engine {
     }
 
     fn pump(&mut self) {
+        self.maybe_preload();
+        self.maybe_crossfade();
         let Some(back) = self.segments.back().cloned() else {
             std::thread::sleep(STARVED_WAIT);
             return;
         };
-        self.maybe_preload();
         if !self.back_ended || !self.pending.is_empty() {
             match self.write_from(&back) {
                 WriteOutcome::Wrote(0) | WriteOutcome::Pending => {
@@ -1379,44 +1588,195 @@ impl Engine {
             Pull::Frames(frames) => {
                 self.pending
                     .extend_from_slice(&self.scratch[..frames * frame_bytes]);
-                let effective_volume = if self.muted {
-                    0.0
-                } else if self.mode == Some(OutputMode::Shared) && !self.volume_locked() {
-                    self.volume
-                } else {
-                    1.0
-                };
+                let effective_volume = self.effective_volume();
                 if (effective_volume - 1.0).abs() > f32::EPSILON {
                     apply_volume(&mut self.pending, back.format.bits, effective_volume);
                 }
-                if self.crossfade_ms > 0 && self.heard_ms < u64::from(self.crossfade_ms) {
-                    // Fade-in equal-power no começo da faixa (a outra
-                    // metade do crossfade: o fade-out fica para a mistura
-                    // de duas fontes, fora deste caminho de uma fonte).
-                    let frames = self.pending.len() / frame_bytes.max(1);
-                    let gain = ((self.heard_ms as f32 + 1.0) / self.crossfade_ms.max(1) as f32)
-                        .clamp(0.0, 1.0)
-                        .sqrt();
-                    if gain < 1.0 && frames > 0 {
-                        apply_volume(&mut self.pending, back.format.bits, gain);
+                if self.outgoing.is_some() {
+                    self.mix_outgoing(back);
+                } else {
+                    if !self.eq_settings.is_flat() {
+                        self.ensure_eq(back.format.sample_rate);
+                        if let Some(eq) = self.eq.as_mut() {
+                            eq.process_bytes(
+                                &mut self.pending,
+                                back.format.bits,
+                                back.format.channels,
+                            );
+                        }
                     }
-                }
-                if !self.eq_settings.is_flat() {
-                    if self.eq.is_none() {
-                        self.eq = Some(crate::eq::EqProcessor::new(
-                            self.eq_settings,
-                            back.format.sample_rate,
-                        ));
-                    }
-                    if let Some(eq) = self.eq.as_mut() {
-                        eq.process_bytes(&mut self.pending, back.format.bits, back.format.channels);
-                    }
+                    self.catch_overs(back);
                 }
                 self.write_pending(back)
             }
             Pull::Pending => WriteOutcome::Pending,
             Pull::End => WriteOutcome::Ended,
             Pull::Failed(error) => WriteOutcome::Failed(error.to_string()),
+        }
+    }
+
+    fn effective_volume(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else if self.mode == Some(OutputMode::Shared) && !self.volume_locked() {
+            self.volume
+        } else {
+            1.0
+        }
+    }
+
+    fn ensure_eq(&mut self, sample_rate: u32) {
+        if self.eq.is_none() {
+            self.eq = Some(crate::eq::EqProcessor::new(self.eq_settings, sample_rate));
+        }
+    }
+
+    fn ensure_limiter(&mut self, format: AudioFormat) {
+        if self.limiter_format != Some(format) {
+            self.limiter = Some(crate::limiter::Limiter::new(
+                f64::from(format.sample_rate.max(1)),
+                usize::from(format.channels.max(1)),
+            ));
+            self.limiter_format = Some(format);
+        }
+    }
+
+    /// Mixa a faixa que sai sob a nova: volume → crossfade → EQ → limiter,
+    /// tudo em float para o limiter ver os overs da soma.
+    fn mix_outgoing(&mut self, back: &Segment) {
+        let mut mixed = crate::crossfade::pcm_to_float(&self.pending, back.format.bits);
+        if let Some(fade) = self.outgoing.as_mut() {
+            fade.mix_float(&mut mixed);
+            if fade.finished() {
+                self.outgoing = None;
+            }
+        }
+        if !self.eq_settings.is_flat() {
+            self.ensure_eq(back.format.sample_rate);
+            if let Some(eq) = self.eq.as_mut() {
+                eq.process_float(&mut mixed, usize::from(back.format.channels));
+            }
+        }
+        self.ensure_limiter(back.format);
+        if let Some(limiter) = self.limiter.as_mut() {
+            limiter.catch_overs(&mut mixed, 1.0);
+        }
+        self.pending = crate::crossfade::float_to_pcm(&mixed, back.format.bits);
+    }
+
+    /// O limiter fora da sobreposição: mantém o atraso constante depois do
+    /// primeiro crossfade (passthrough bit-exato abaixo do fundo de escala).
+    fn catch_overs(&mut self, back: &Segment) {
+        if self.limiter.is_none() || self.limiter_format != Some(back.format) {
+            return;
+        }
+        let mut mixed = crate::crossfade::pcm_to_float(&self.pending, back.format.bits);
+        if let Some(limiter) = self.limiter.as_mut() {
+            limiter.catch_overs(&mut mixed, 1.0);
+        }
+        self.pending = crate::crossfade::float_to_pcm(&mixed, back.format.bits);
+    }
+
+    /// Escreve a cauda presa no look-ahead na saída (o fim natural da fila:
+    /// sem isso os últimos 8 ms se perdem).
+    fn flush_limiter_tail(&mut self) {
+        let Some(mut limiter) = self.limiter.take() else {
+            return;
+        };
+        self.limiter_format = None;
+        let tail = limiter.drain();
+        if tail.is_empty() {
+            return;
+        }
+        let Some(front) = self.segments.front() else {
+            return;
+        };
+        let format = front.format;
+        let bytes = crate::crossfade::float_to_pcm(&tail, format.bits);
+        let frame_bytes = frame_bytes(&format).max(1);
+        let Some(output) = self.output.as_mut() else {
+            return;
+        };
+        let mut offset = 0;
+        while offset + frame_bytes <= bytes.len() {
+            match output.write(&bytes[offset..]) {
+                Ok(0) => break,
+                Ok(written) => {
+                    offset += written * frame_bytes;
+                    self.enqueued += written as u64;
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// O fim natural engata a sobreposição: a próxima PRONTA (mesmo formato)
+    /// vira a corrente e a antiga fica no `outgoing`, soando por baixo até
+    /// o fim dela. Bit-perfect (ou volume 1.0) nunca mistura.
+    fn maybe_crossfade(&mut self) {
+        if self.outgoing.is_some() || self.crossfade_ms == 0 {
+            return;
+        }
+        if self.segments.len() != 1 || !self.pending.is_empty() {
+            return;
+        }
+        let Some(back) = self.segments.back().cloned() else {
+            return;
+        };
+        let Some(target) = self.following(back.index) else {
+            return;
+        };
+        let loaded = match &self.next {
+            NextSlot::Ready(loaded) if loaded.index == target => loaded.clone(),
+            _ => return,
+        };
+        let heard = self.heard_frame().unwrap_or(0) as u64;
+        let Some(total) = back.total_frames else {
+            return;
+        };
+        let remaining = total.saturating_sub(heard);
+        let overlap = crate::crossfade::should_engage(&crate::crossfade::EngageRequest {
+            crossfade_ms: self.crossfade_ms,
+            bit_perfect: self.bit_perfect,
+            effective_volume: self.effective_volume(),
+            next_ready: true,
+            formats_equal: loaded.format == back.format,
+            remaining_frames: remaining,
+            sample_rate: back.format.sample_rate,
+        });
+        let Some(overlap) = overlap else {
+            return;
+        };
+        let Some(old) = self.segments.pop_front() else {
+            return;
+        };
+        self.finish(&old, self.segment_frames(&old), true);
+        self.outgoing = Some(crate::crossfade::Crossfade::new(
+            old.source,
+            old.format,
+            self.effective_volume(),
+            overlap,
+        ));
+        self.next = NextSlot::Idle;
+        self.reset_buffering();
+        self.pending.clear();
+        self.back_ended = false;
+        self.segments.push_back(Segment {
+            index: loaded.index,
+            track_id: loaded.track_id,
+            source: loaded.source,
+            format: loaded.format,
+            total_frames: loaded.total_frames,
+            start: self.enqueued,
+            offset: 0,
+            served_quality: loaded.served_quality,
+        });
+        self.write_frame = 0;
+        self.index = loaded.index;
+        self.mark_queue_dirty();
+        self.emit_started();
+        if self.status == Status::Playing && self.buffering != Some(true) {
+            self.emit_position_now();
         }
     }
 
@@ -1544,6 +1904,9 @@ impl Engine {
         let Some(front) = self.segments.front().cloned() else {
             return;
         };
+        // A corrente acabou (a que entrou num crossfade também): a antiga
+        // cai junto, sem resto de sobreposição.
+        self.outgoing = None;
         if self.try_append_next(&front) {
             return;
         }
@@ -1558,6 +1921,8 @@ impl Engine {
                 self.next = NextSlot::Idle;
                 self.reset_buffering();
                 self.finish(&front, self.segment_frames(&front), true);
+                self.limiter = None;
+                self.limiter_format = None;
                 self.close_output();
                 self.segments.clear();
                 self.pending.clear();
@@ -1604,6 +1969,7 @@ impl Engine {
                     .unwrap_or(front.total_frames.unwrap_or(0) as usize);
                 self.finish(&front, frames, true);
                 self.retain_heard();
+                self.flush_limiter_tail();
                 if let Some(output) = self.output.as_mut() {
                     output.drain();
                 }
@@ -1647,7 +2013,12 @@ impl Engine {
             .as_ref()
             .map(|output| output.played_frames())
             .unwrap_or(front.start);
-        let heard = played.saturating_sub(front.start) as usize;
+        let delay = self
+            .limiter
+            .as_ref()
+            .map(|limiter| limiter.delay())
+            .unwrap_or(0) as u64;
+        let heard = played.saturating_sub(front.start).saturating_sub(delay) as usize;
         let frame = front.offset + heard;
         Some(match front.total_frames {
             Some(total) => frame.min(total as usize),
@@ -1678,6 +2049,9 @@ impl Engine {
         }
         self.segments.clear();
         self.pending.clear();
+        self.outgoing = None;
+        self.limiter = None;
+        self.limiter_format = None;
         self.back_ended = false;
         front.start = 0;
         let frame = match front.total_frames {
@@ -1799,6 +2173,9 @@ impl Engine {
         self.reset_next();
         self.segments.clear();
         self.pending.clear();
+        self.outgoing = None;
+        self.limiter = None;
+        self.limiter_format = None;
         self.back_ended = false;
         self.close_output();
         self.recovery = None;
@@ -1872,6 +2249,52 @@ impl Engine {
                 }
             }
             None => self.stop(),
+        }
+    }
+
+    /// Skip por ocorrência (regras 3–4): a ocorrência atual sai da fila —
+    /// outras cópias ficam — e toca a próxima tocável a partir dali.
+    fn skip_occurrence(&mut self) {
+        let Some(front) = self.segments.front().cloned() else {
+            return;
+        };
+        if self.queue.is_empty() {
+            return;
+        }
+        let at = front.index.min(self.queue.len() - 1);
+        self.reset_buffering();
+        self.queue.remove(at);
+        self.reset_next();
+        self.mark_queue_dirty();
+        if self.queue.is_empty() {
+            self.finish(&front, self.heard_frame().unwrap_or(0), false);
+            self.stop();
+            self.emit_queue();
+            return;
+        }
+        let repeat = if self.repeat == Repeat::One {
+            Repeat::Off
+        } else {
+            self.repeat
+        };
+        match self.following_from(at, repeat) {
+            Some(target) => {
+                self.finish(&front, self.heard_frame().unwrap_or(0), false);
+                self.start_track(target, 0.0);
+                self.emit_queue();
+            }
+            None if self.autoplay && !self.radio_exhausted => {
+                self.skip_after_radio = true;
+                self.emit_queue();
+                if !self.radio_loading {
+                    self.request_radio();
+                }
+            }
+            None => {
+                self.finish(&front, self.heard_frame().unwrap_or(0), false);
+                self.stop();
+                self.emit_queue();
+            }
         }
     }
 
@@ -2021,6 +2444,13 @@ impl Engine {
             return;
         }
         let mut tail = self.queue[start..].to_vec();
+        if let Some(metadata) = self.metadata.clone() {
+            tail = crate::dedupe::dedupe_ids(&tail, None, &|id| {
+                metadata
+                    .lookup(id)
+                    .map(|meta| crate::dedupe::RecordingMeta::from_track_meta(&meta))
+            });
+        }
         tail.shuffle(&mut rand::rngs::StdRng::seed_from_u64(u64::from(seed)));
         self.queue.truncate(start);
         self.queue.extend(tail);
@@ -2543,4 +2973,237 @@ fn present(value: Option<String>) -> Option<String> {
 
 fn opaque_image_id(value: Option<String>) -> Option<String> {
     present(value).filter(|id| !id.contains("://"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::Decoded;
+    use crate::resolver::LoadFuture;
+
+    const RATE: u32 = 44_100;
+    const FRAMES: usize = 44_100;
+
+    fn tone(level: i16) -> Decoded {
+        let mut pcm = Vec::with_capacity(FRAMES * 4);
+        for _ in 0..FRAMES * 2 {
+            pcm.extend_from_slice(&level.to_le_bytes());
+        }
+        Decoded {
+            sample_rate: RATE,
+            channels: 2,
+            bits: 16,
+            valid_bits: 16,
+            pcm,
+        }
+    }
+
+    struct FakeResolver;
+
+    impl Resolver for FakeResolver {
+        fn load(&self, track_id: i64, _quality: &str) -> LoadFuture {
+            let level = match track_id {
+                1 => 8_000,
+                2 => -8_000,
+                _ => 16_000,
+            };
+            Box::pin(async move { Ok(tone(level)) })
+        }
+    }
+
+    struct RecOutput {
+        format: AudioFormat,
+        mode: OutputMode,
+        record: Arc<Mutex<Vec<u8>>>,
+        played: u64,
+    }
+
+    impl Output for RecOutput {
+        fn format(&self) -> AudioFormat {
+            self.format
+        }
+
+        fn mode(&self) -> OutputMode {
+            self.mode
+        }
+
+        fn bit_perfect(&self) -> bool {
+            self.mode == OutputMode::Exclusive
+        }
+
+        fn negotiated_format(&self) -> Option<NegotiatedFormat> {
+            (self.mode == OutputMode::Exclusive).then_some(NegotiatedFormat {
+                sample_rate: self.format.sample_rate,
+                channels: self.format.channels,
+                bits: self.format.bits,
+                valid_bits: self.format.valid_bits,
+            })
+        }
+
+        fn device_id(&self) -> Option<String> {
+            None
+        }
+
+        fn device_name(&self) -> Option<String> {
+            None
+        }
+
+        fn fallback(&self) -> Option<crate::output::Fallback> {
+            None
+        }
+
+        fn write(&mut self, pcm: &[u8]) -> Result<usize, OutputError> {
+            // Ritmo de mentira: sem ele a faixa de 1 s acaba antes da
+            // pré-carga assíncrona voltar, e nada engata.
+            std::thread::sleep(Duration::from_millis(5));
+            let frames = pcm.len() / frame_bytes(&self.format).max(1);
+            if let Ok(mut record) = self.record.lock() {
+                record.extend_from_slice(&pcm[..frames * frame_bytes(&self.format)]);
+            }
+            self.played += frames as u64;
+            Ok(frames)
+        }
+
+        fn flush(&mut self) -> Result<(), OutputError> {
+            Ok(())
+        }
+
+        fn played_frames(&self) -> u64 {
+            self.played
+        }
+
+        fn pause(&mut self) -> Result<(), OutputError> {
+            Ok(())
+        }
+
+        fn resume(&mut self) -> Result<(), OutputError> {
+            Ok(())
+        }
+
+        fn drain(&mut self) {}
+    }
+
+    struct RecFactory {
+        record: Arc<Mutex<Vec<u8>>>,
+        starts: Arc<Mutex<u32>>,
+        mode: OutputMode,
+    }
+
+    impl OutputFactory for RecFactory {
+        fn open(
+            &mut self,
+            format: AudioFormat,
+            _device: Option<&str>,
+            mode: OutputMode,
+        ) -> Result<Box<dyn Output>, OutputError> {
+            if let Ok(mut starts) = self.starts.lock() {
+                *starts += 1;
+            }
+            debug_assert_eq!(mode, self.mode);
+            Ok(Box::new(RecOutput {
+                format,
+                mode,
+                record: self.record.clone(),
+                played: 0,
+            }))
+        }
+
+        fn devices(&self) -> Result<Vec<DeviceInfo>, OutputError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn engine_direct() -> Engine {
+        let record = Arc::new(Mutex::new(Vec::new()));
+        let factory: SharedFactory = Arc::new(Mutex::new(Box::new(RecFactory {
+            record,
+            starts: Arc::new(Mutex::new(0)),
+            mode: OutputMode::Shared,
+        })));
+        let shared = Arc::new(Shared {
+            snapshot: Mutex::new(empty_snapshot()),
+            queue: Mutex::new(QueueView::default()),
+            finished: Mutex::new(Vec::new()),
+        });
+        let (events, _) = broadcast::channel(8);
+        let mut engine = Engine::new(
+            factory,
+            Arc::new(FakeResolver),
+            Handle::current(),
+            shared,
+            events,
+        );
+        let format = AudioFormat {
+            sample_rate: RATE,
+            channels: 2,
+            bits: 16,
+            valid_bits: 16,
+        };
+        engine.queue = vec![1, 2, 3];
+        engine.status = Status::Playing;
+        engine.mode = Some(OutputMode::Shared);
+        engine.volume = 0.5;
+        engine.crossfade_ms = 12_000;
+        engine.output = Some(Box::new(RecOutput {
+            format,
+            mode: OutputMode::Shared,
+            record: Arc::new(Mutex::new(Vec::new())),
+            played: 0,
+        }));
+        engine.segments.push_back(Segment {
+            index: 0,
+            track_id: 1,
+            source: Arc::new(Mutex::new(
+                Box::new(crate::source::DecodedSource::new(Arc::new(tone(8_000))))
+                    as Box<dyn Source>,
+            )),
+            format,
+            total_frames: Some(FRAMES as u64),
+            start: 0,
+            offset: 0,
+            served_quality: None,
+        });
+        engine.next = NextSlot::Ready(Loaded {
+            index: 1,
+            track_id: 2,
+            source: Arc::new(Mutex::new(
+                Box::new(crate::source::DecodedSource::new(Arc::new(tone(-8_000))))
+                    as Box<dyn Source>,
+            )),
+            format,
+            total_frames: Some(FRAMES as u64),
+            served_quality: None,
+        });
+        engine
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn engage_hands_over_and_skip_drops_outgoing() {
+        let mut engine = engine_direct();
+        engine.maybe_crossfade();
+        assert!(engine.outgoing.is_some(), "o fim natural engata");
+        assert_eq!(engine.segments.front().expect("nova").track_id, 2);
+        assert_eq!(engine.index, 1);
+        assert_eq!(
+            engine.outgoing.as_ref().expect("fade").remaining_frames(),
+            FRAMES
+        );
+
+        engine.skip();
+        assert!(engine.outgoing.is_none(), "o skip derruba o outgoing");
+        assert!(engine.limiter.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn engage_refuses_bit_perfect_and_unity_volume() {
+        let mut engine = engine_direct();
+        engine.bit_perfect = true;
+        engine.maybe_crossfade();
+        assert!(engine.outgoing.is_none(), "bit-perfect nunca mistura");
+
+        let mut engine = engine_direct();
+        engine.volume = 1.0;
+        engine.maybe_crossfade();
+        assert!(engine.outgoing.is_none(), "volume 1.0 nunca mistura");
+    }
 }

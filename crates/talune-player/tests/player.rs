@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use talune_player::limiter::Limiter;
 use talune_player::{
     AudioFormat, Decoded, DecodedSource, Fallback, LoadFuture, OpenFuture, Output, OutputError,
     OutputFactory, OutputMode, PlayRequest, Player, PlayerEvent, Pull, Repeat, Resolver, Source,
@@ -2260,6 +2261,9 @@ impl TrackMetadata for FixedMeta {
             album: Some("Álbum".to_string()),
             image_id: Some("https://images.example/aa".to_string()),
             duration_ms: Some(1_000),
+            isrc: None,
+            explicit: None,
+            artist_id: None,
         })
     }
 }
@@ -2784,4 +2788,383 @@ fn seek_before_play_moves_the_restored_position() {
         .restore(vec![1], 0, None, 0, 1_000, Repeat::Off);
     harness.player.seek(0.5);
     assert_eq!(harness.player.snapshot().position_ms, 500);
+}
+
+fn samples(bytes: &[u8]) -> Vec<i16> {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| i16::from_le_bytes(*chunk))
+        .collect()
+}
+
+#[test]
+fn crossfade_overlaps_next_over_outgoing_tail() {
+    let first = tone(8_000, 8_000, RATE);
+    let second = tone(-8_000, 8_000, RATE);
+    let mut harness = harness(vec![(1, first.clone(), 0), (2, second.clone(), 0)], false);
+    harness.player.set_volume(0.5, false);
+    harness.player.set_crossfade_ms(12_000);
+    assert_eq!(harness.player.crossfade_ms(), 12_000);
+    while harness.events.try_recv().is_ok() {}
+    harness.player.play(request(vec![1, 2], false));
+    let events = collect_until(&mut harness.events, Duration::from_secs(8), stopped);
+
+    let delay = Limiter::delay_frames(f64::from(RATE));
+    let state = harness.state.lock().unwrap();
+    let out = samples(&state.streams[0]);
+    // Até o engate a saída é a faixa 1 pura em 0.5; o primeiro desvio é o
+    // silêncio do look-ahead, que marca o engate.
+    let engaged = out
+        .iter()
+        .position(|sample| *sample != 4_000)
+        .expect("engate");
+    assert!(engaged < 8_000, "o engate vem antes do fim: {engaged}");
+    assert_eq!(
+        out.len(),
+        engaged + 8_000 + delay,
+        "saída = pré-engate + faixa 2 + cauda do limiter"
+    );
+    assert!(
+        out[engaged..engaged + delay]
+            .iter()
+            .all(|sample| *sample == 0),
+        "look-ahead começa em silêncio"
+    );
+    let dip = out[3_500..7_900]
+        .iter()
+        .map(|sample| sample.abs())
+        .min()
+        .unwrap_or(i16::MAX);
+    assert!(
+        dip < 300,
+        "a sobreposição mistura as duas fontes (cruza o zero): {dip}"
+    );
+    assert!(
+        out[out.len() - delay..]
+            .iter()
+            .all(|sample| (-4010..=-3900).contains(sample)),
+        "cauda drenada é a faixa nova em 0.5"
+    );
+
+    let mut sequence = Vec::new();
+    for event in &events {
+        match event {
+            PlayerEvent::TrackStarted(started) => sequence.push(('S', started.track_id, true)),
+            PlayerEvent::TrackEnded(ended) => sequence.push(('E', ended.track_id, ended.completed)),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        sequence,
+        vec![
+            ('S', 1, true),
+            ('E', 1, true),
+            ('S', 2, true),
+            ('E', 2, true)
+        ],
+        "{events:?}"
+    );
+}
+
+#[test]
+fn manual_skip_drops_outgoing() {
+    let mut harness = harness(
+        vec![
+            (1, tone(8_000, 8_000, RATE), 0),
+            (2, tone(-8_000, 8_000, RATE), 0),
+            (3, tone(16_000, 8_000, RATE), 0),
+        ],
+        false,
+    );
+    harness.player.set_volume(0.5, false);
+    harness.player.set_crossfade_ms(12_000);
+    while harness.events.try_recv().is_ok() {}
+    harness.player.play(request(vec![1, 2, 3], false));
+    collect_until(
+        &mut harness.events,
+        Duration::from_secs(8),
+        |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == 2),
+    );
+    harness.player.next();
+    collect_until(&mut harness.events, Duration::from_secs(8), stopped);
+
+    let state = harness.state.lock().unwrap();
+    assert_eq!(state.streams.len(), 2);
+    let fresh = samples(&state.streams[1]);
+    assert_eq!(fresh.len(), 8_000);
+    assert!(
+        fresh.iter().all(|sample| *sample == 8_000),
+        "após o skip a faixa nova toca limpa, sem a antiga por baixo"
+    );
+}
+
+#[test]
+fn bit_perfect_crossfade_stays_gapless_and_untouched() {
+    let first = tone(8_000, 4_000, RATE);
+    let second = tone(-8_000, 4_000, RATE);
+    let mut harness = harness(vec![(1, first.clone(), 0), (2, second.clone(), 0)], false);
+    harness.state.lock().unwrap().negotiated = Some(NegotiatedFormat {
+        sample_rate: RATE,
+        channels: 1,
+        bits: 16,
+        valid_bits: 16,
+    });
+    harness.player.set_crossfade_ms(12_000);
+    while harness.events.try_recv().is_ok() {}
+    harness.player.play(request(vec![1, 2], true));
+    collect_until(&mut harness.events, Duration::from_secs(3), |event| {
+        matches!(
+            event,
+            PlayerEvent::TrackStarted(started) if started.bit_perfect
+        )
+    });
+    collect_until(&mut harness.events, Duration::from_secs(10), stopped);
+
+    let state = harness.state.lock().unwrap();
+    assert_eq!(state.opens.len(), 1, "gapless sem reabrir");
+    let mut expected = first.pcm.clone();
+    expected.extend_from_slice(&second.pcm);
+    assert_eq!(state.streams[0], expected);
+}
+
+struct PolicyMeta {
+    metas: HashMap<i64, TrackMeta>,
+}
+
+impl PolicyMeta {
+    fn track(id: i64, artist: &str, explicit: bool, artist_id: Option<&str>) -> (i64, TrackMeta) {
+        (
+            id,
+            TrackMeta {
+                title: Some(format!("Faixa {id}")),
+                artist: Some(artist.to_string()),
+                album: None,
+                image_id: None,
+                duration_ms: Some(200_000),
+                isrc: None,
+                explicit: Some(explicit),
+                artist_id: artist_id.map(str::to_string),
+            },
+        )
+    }
+}
+
+impl TrackMetadata for PolicyMeta {
+    fn lookup(&self, track_id: i64) -> Option<TrackMeta> {
+        self.metas.get(&track_id).cloned()
+    }
+}
+
+fn policy_harness(tracks: Vec<(i64, TrackMeta)>) -> Harness {
+    let tones: Vec<(i64, Decoded, u64)> = tracks
+        .iter()
+        .map(|(id, _)| (*id, tone(*id as i16, 400, RATE), 0))
+        .collect();
+    let metas: HashMap<i64, TrackMeta> = tracks.into_iter().collect();
+    let harness = harness(tones, false);
+    harness
+        .player
+        .set_track_metadata(Arc::new(PolicyMeta { metas }));
+    harness
+}
+
+fn started(id: i64) -> impl Fn(&PlayerEvent) -> bool {
+    move |event| matches!(event, PlayerEvent::TrackStarted(started) if started.track_id == id)
+}
+
+#[test]
+fn skip_occurrence_removes_only_the_current_copy() {
+    let mut harness = policy_harness(vec![
+        PolicyMeta::track(1, "A", false, None),
+        PolicyMeta::track(2, "B", false, None),
+    ]);
+    harness.player.play(request(vec![1, 2, 1], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), started(1));
+    harness.player.skip_occurrence();
+    collect_until(&mut harness.events, Duration::from_secs(2), started(2));
+    let queue = harness.player.queue();
+    assert_eq!(queue.tracks, vec![2, 1]);
+    assert_eq!(queue.index, 0);
+    harness.player.stop();
+}
+
+#[test]
+fn skip_occurrence_on_the_last_track_stops_with_an_empty_queue() {
+    let mut harness = policy_harness(vec![PolicyMeta::track(1, "A", false, None)]);
+    harness.player.play(request(vec![1], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), started(1));
+    harness.player.skip_occurrence();
+    collect_until(&mut harness.events, Duration::from_secs(2), stopped);
+    assert!(harness.player.queue().tracks.is_empty());
+}
+
+#[test]
+fn next_skips_a_blocked_artist() {
+    let mut harness = policy_harness(vec![
+        PolicyMeta::track(1, "A", false, None),
+        PolicyMeta::track(2, "Blocked", false, None),
+        PolicyMeta::track(3, "C", false, None),
+    ]);
+    harness.player.block_artist("blocked".to_string());
+    harness.player.play(request(vec![1, 2, 3], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), started(1));
+    harness.player.next();
+    collect_until(&mut harness.events, Duration::from_secs(2), started(3));
+    assert_eq!(harness.player.queue().index, 2);
+    harness.player.stop();
+}
+
+#[test]
+fn next_skips_a_blocked_artist_id() {
+    let mut harness = policy_harness(vec![
+        PolicyMeta::track(1, "A", false, None),
+        PolicyMeta::track(2, "B", false, Some("9")),
+        PolicyMeta::track(3, "C", false, None),
+    ]);
+    harness.player.block_artist("9".to_string());
+    harness.player.play(request(vec![1, 2, 3], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), started(1));
+    harness.player.next();
+    collect_until(&mut harness.events, Duration::from_secs(2), started(3));
+    harness.player.stop();
+}
+
+#[test]
+fn unblock_makes_the_track_playable_again() {
+    let mut harness = policy_harness(vec![
+        PolicyMeta::track(1, "A", false, None),
+        PolicyMeta::track(2, "Blocked", false, None),
+        PolicyMeta::track(3, "C", false, None),
+    ]);
+    harness.player.block_artist("Blocked".to_string());
+    harness.player.play(request(vec![1, 2, 3], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), started(1));
+    harness.player.next();
+    collect_until(&mut harness.events, Duration::from_secs(2), started(3));
+    harness.player.unblock_artist("blocked".to_string());
+    harness.player.jump(0);
+    collect_until(&mut harness.events, Duration::from_secs(2), started(1));
+    harness.player.next();
+    collect_until(&mut harness.events, Duration::from_secs(2), started(2));
+    harness.player.stop();
+}
+
+#[test]
+fn named_play_ignores_the_artist_block() {
+    let mut harness = policy_harness(vec![
+        PolicyMeta::track(1, "Blocked", false, None),
+        PolicyMeta::track(2, "B", false, None),
+    ]);
+    harness.player.block_artist("blocked".to_string());
+    let mut play = request(vec![1, 2], false);
+    play.index = 0;
+    harness.player.play(play);
+    collect_until(&mut harness.events, Duration::from_secs(2), started(1));
+    harness.player.stop();
+}
+
+#[test]
+fn next_skips_explicit_when_disallowed_and_plays_when_allowed() {
+    let mut harness = policy_harness(vec![
+        PolicyMeta::track(1, "A", false, None),
+        PolicyMeta::track(2, "B", true, None),
+        PolicyMeta::track(3, "C", false, None),
+    ]);
+    harness.player.play(request(vec![1, 2, 3], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), started(1));
+    // Padrão permite: a explícita toca.
+    harness.player.next();
+    collect_until(&mut harness.events, Duration::from_secs(2), started(2));
+    harness.player.jump(0);
+    collect_until(&mut harness.events, Duration::from_secs(2), started(1));
+    // Desligado: a explícita é pulada.
+    harness.player.set_allow_explicit(false);
+    harness.player.next();
+    collect_until(&mut harness.events, Duration::from_secs(2), started(3));
+    harness.player.stop();
+}
+
+#[test]
+fn natural_end_skips_a_blocked_track() {
+    let mut harness = harness(
+        vec![(1, tone(1, 10, RATE), 0), (2, tone(2, 10, RATE), 0)],
+        false,
+    );
+    harness.player.set_track_metadata(Arc::new(PolicyMeta {
+        metas: HashMap::from([
+            PolicyMeta::track(1, "A", false, None),
+            PolicyMeta::track(2, "Blocked", false, None),
+        ]),
+    }));
+    harness.player.block_artist("blocked".to_string());
+    harness.player.play(request(vec![1, 2], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), started(1));
+    // A 2 é bloqueada: o fim natural para em vez de tocá-la.
+    collect_until(&mut harness.events, Duration::from_secs(2), stopped);
+    assert_eq!(harness.player.snapshot().status, "Stopped");
+}
+
+#[test]
+fn shuffle_tail_dedupes_recordings_with_metadata() {
+    let mut harness = harness(
+        vec![
+            (1, tone(1, 400, RATE), 0),
+            (2, tone(2, 400, RATE), 0),
+            (3, tone(3, 400, RATE), 0),
+        ],
+        false,
+    );
+    harness.player.set_track_metadata(Arc::new(PolicyMeta {
+        metas: HashMap::from([
+            (
+                1,
+                TrackMeta {
+                    title: Some("One".to_string()),
+                    artist: Some("A".to_string()),
+                    album: None,
+                    image_id: None,
+                    duration_ms: Some(200_000),
+                    isrc: Some("X1".to_string()),
+                    explicit: Some(false),
+                    artist_id: None,
+                },
+            ),
+            (
+                2,
+                TrackMeta {
+                    title: Some("One".to_string()),
+                    artist: Some("A".to_string()),
+                    album: None,
+                    image_id: None,
+                    duration_ms: Some(200_000),
+                    isrc: Some("X1".to_string()),
+                    explicit: Some(false),
+                    artist_id: None,
+                },
+            ),
+            (
+                3,
+                TrackMeta {
+                    title: Some("Other".to_string()),
+                    artist: Some("A".to_string()),
+                    album: None,
+                    image_id: None,
+                    duration_ms: Some(200_000),
+                    isrc: Some("X2".to_string()),
+                    explicit: Some(false),
+                    artist_id: None,
+                },
+            ),
+        ]),
+    }));
+    harness.player.play(request(vec![3, 1, 2], false));
+    collect_until(&mut harness.events, Duration::from_secs(2), started(3));
+    harness.player.set_shuffle(42);
+    std::thread::sleep(Duration::from_millis(50));
+    // Cauda [1, 2] tem o mesmo ISRC: uma ocorrência sai.
+    assert_eq!(harness.player.queue().tracks.len(), 2);
+    assert_eq!(harness.player.queue().tracks[0], 3);
+    harness.player.stop();
 }

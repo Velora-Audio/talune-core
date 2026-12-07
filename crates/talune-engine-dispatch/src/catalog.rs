@@ -3,21 +3,32 @@ use std::pin::Pin;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use talune_api::{Catalog, CatalogError};
+use talune_api::{ArtistBio, Catalog, CatalogError};
 
 use crate::covers::CollectionCovers;
 use talune_protocol::payloads::{
-    AlbumCredits, CatalogCreditsParams, CatalogDetailParams, CatalogExploreParams,
+    AlbumCredits, AlbumReview, CatalogCreditsParams, CatalogDetailParams, CatalogExploreParams,
     CatalogHomeParams, CatalogMoreParams, CatalogPage, CollectionFeedParams, CollectionFeedResult,
     SaveLaterListParams,
 };
 use talune_protocol::{capabilities, catalog_limits, error_codes, methods, ProtocolError};
+
+/// Métodos do wire 1.28: viram `methods::CATALOG_*` quando o pin do
+/// protocolo subir de 1.27.
+pub const CATALOG_ALBUM_REVIEW: &str = "catalog.albumReview";
+pub const CATALOG_ARTIST_BIO: &str = "catalog.artistBio";
 
 pub type CatalogFuture<'a> =
     Pin<Box<dyn Future<Output = Result<CatalogPage, CatalogError>> + Send + 'a>>;
 
 pub type CreditsFuture<'a> =
     Pin<Box<dyn Future<Output = Result<AlbumCredits, CatalogError>> + Send + 'a>>;
+
+pub type ReviewFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<AlbumReview>, CatalogError>> + Send + 'a>>;
+
+pub type BioFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<ArtistBio>, CatalogError>> + Send + 'a>>;
 
 pub type FeedFuture<'a> =
     Pin<Box<dyn Future<Output = Result<CollectionFeedResult, CatalogError>> + Send + 'a>>;
@@ -30,6 +41,8 @@ pub trait CatalogApi: Send + Sync {
     fn playlist<'a>(&'a self, params: &'a CatalogDetailParams) -> CatalogFuture<'a>;
     fn more<'a>(&'a self, params: &'a CatalogMoreParams) -> CatalogFuture<'a>;
     fn album_credits<'a>(&'a self, params: &'a CatalogCreditsParams) -> CreditsFuture<'a>;
+    fn album_review<'a>(&'a self, params: &'a CatalogCreditsParams) -> ReviewFuture<'a>;
+    fn artist_bio<'a>(&'a self, params: &'a CatalogCreditsParams) -> BioFuture<'a>;
     fn explore<'a>(&'a self, params: &'a CatalogExploreParams) -> CatalogFuture<'a>;
     fn video<'a>(&'a self, params: &'a CatalogDetailParams) -> CatalogFuture<'a>;
     fn mixes<'a>(&'a self, params: &'a SaveLaterListParams) -> CatalogFuture<'a>;
@@ -63,6 +76,14 @@ impl CatalogApi for Catalog {
 
     fn album_credits<'a>(&'a self, params: &'a CatalogCreditsParams) -> CreditsFuture<'a> {
         Box::pin(async move { Catalog::album_credits(self, params).await })
+    }
+
+    fn album_review<'a>(&'a self, params: &'a CatalogCreditsParams) -> ReviewFuture<'a> {
+        Box::pin(async move { Catalog::album_review(self, params).await })
+    }
+
+    fn artist_bio<'a>(&'a self, params: &'a CatalogCreditsParams) -> BioFuture<'a> {
+        Box::pin(async move { Catalog::artist_bio(self, params).await })
     }
 
     fn explore<'a>(&'a self, params: &'a CatalogExploreParams) -> CatalogFuture<'a> {
@@ -190,6 +211,28 @@ pub async fn album_credits(
         return Err(invalid("id inválido"));
     }
     api.album_credits(&params).await.map_err(failure)
+}
+
+pub async fn album_review(
+    api: &dyn CatalogApi,
+    params: &Value,
+) -> Result<Option<AlbumReview>, ProtocolError> {
+    let params: CatalogCreditsParams = decode(params)?;
+    if params.id.trim().is_empty() {
+        return Err(invalid("id inválido"));
+    }
+    api.album_review(&params).await.map_err(failure)
+}
+
+pub async fn artist_bio(
+    api: &dyn CatalogApi,
+    params: &Value,
+) -> Result<Option<ArtistBio>, ProtocolError> {
+    let params: CatalogCreditsParams = decode(params)?;
+    if params.id.trim().is_empty() {
+        return Err(invalid("id inválido"));
+    }
+    api.artist_bio(&params).await.map_err(failure)
 }
 
 pub async fn feed(
@@ -332,6 +375,32 @@ mod tests {
                     roles: Vec::new(),
                     tracks: Vec::new(),
                 })
+            })
+        }
+
+        fn album_review<'a>(&'a self, _params: &'a CatalogCreditsParams) -> ReviewFuture<'a> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push("album_review".into());
+            Box::pin(async move {
+                Ok(Some(AlbumReview {
+                    source: "TiVo".into(),
+                    text: "Resenha".into(),
+                }))
+            })
+        }
+
+        fn artist_bio<'a>(&'a self, _params: &'a CatalogCreditsParams) -> BioFuture<'a> {
+            self.seen
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push("artist_bio".into());
+            Box::pin(async move {
+                Ok(Some(ArtistBio {
+                    source: "TiVo".into(),
+                    text: "Bio".into(),
+                }))
             })
         }
 
@@ -487,6 +556,37 @@ mod tests {
             *fake.seen.lock().unwrap_or_else(|error| error.into_inner()),
             vec!["album_credits", "explore", "video"]
         );
+    }
+
+    #[tokio::test]
+    async fn dispatch_routes_album_review_and_artist_bio() {
+        let fake = Fake::new();
+        let review = album_review(&fake, &json!({"id": "7"}))
+            .await
+            .expect("review");
+        assert_eq!(review.expect("resenha").source, "TiVo");
+        let bio = artist_bio(&fake, &json!({"id": "9"})).await.expect("bio");
+        assert_eq!(bio.expect("bio").source, "TiVo");
+        assert_eq!(
+            *fake.seen.lock().unwrap_or_else(|error| error.into_inner()),
+            vec!["album_review", "artist_bio"]
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_review_and_bio_stay_local() {
+        let fake = Fake::new();
+        for params in [json!({"id": " "}), json!({})] {
+            let error = album_review(&fake, &params).await.expect_err("review");
+            assert_eq!(error.code, error_codes::INVALID_REQUEST);
+            let error = artist_bio(&fake, &params).await.expect_err("bio");
+            assert_eq!(error.code, error_codes::INVALID_REQUEST);
+        }
+        assert!(fake
+            .seen
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_empty());
     }
 
     #[tokio::test]
