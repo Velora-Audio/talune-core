@@ -289,6 +289,14 @@ fn probe_params(method: &str) -> Value {
         methods::QUEUE_SET => json!({"tracks": [1], "index": 0}),
         methods::QUEUE_SHUFFLE => json!({"seed": 3}),
         methods::QUEUE_UNSHUFFLE => json!({}),
+        methods::QUEUE_SKIP_OCCURRENCE => json!({}),
+        methods::QUEUE_RESTORE => json!({}),
+        methods::QUEUE_BLOCK_ARTIST => json!({"artist_id": "a-1"}),
+        methods::QUEUE_UNBLOCK_ARTIST => json!({"artist_id": "a-1"}),
+        methods::CROSSFADE_SET => json!({"ms": 0}),
+        methods::CROSSFADE_GET => json!({}),
+        methods::CATALOG_ALBUM_REVIEW => json!({"id": "1"}),
+        methods::CATALOG_ARTIST_BIO => json!({"id": "1"}),
         methods::QUALITY_SET => json!({"quality": "LOSSLESS"}),
         methods::CATALOG_HOME => json!({}),
         methods::CATALOG_ARTIST => json!({"id": "1"}),
@@ -359,11 +367,18 @@ fn every_wire_method_is_classified() {
         let result = harness.dispatch(method, &probe_params(method));
         match result {
             Ok(_) => supported.push(*method),
-            Err(error) => assert_eq!(
-                error.code,
-                error_codes::UNSUPPORTED_METHOD,
-                "método {method} fora do suporte deve responder unsupported_method"
-            ),
+            Err(error) => {
+                // queue.restore é roteado; sem stash, responde queue_empty.
+                if *method == methods::QUEUE_RESTORE && error.code == error_codes::QUEUE_EMPTY {
+                    supported.push(*method);
+                    continue;
+                }
+                assert_eq!(
+                    error.code,
+                    error_codes::UNSUPPORTED_METHOD,
+                    "método {method} fora do suporte deve responder unsupported_method"
+                );
+            }
         }
     }
     assert_eq!(
@@ -381,11 +396,17 @@ fn every_wire_method_is_classified() {
             methods::QUEUE_SET,
             methods::QUEUE_SHUFFLE,
             methods::QUEUE_UNSHUFFLE,
+            methods::QUEUE_SKIP_OCCURRENCE,
+            methods::QUEUE_RESTORE,
+            methods::QUEUE_BLOCK_ARTIST,
+            methods::QUEUE_UNBLOCK_ARTIST,
             methods::DEVICES_LIST,
             methods::DEVICE_SELECT,
             methods::EXCLUSIVE_SET,
             methods::VOLUME_SET,
             methods::MUTE_SET,
+            methods::CROSSFADE_SET,
+            methods::CROSSFADE_GET,
             methods::REPEAT_SET,
             methods::QUALITY_SET,
         ]

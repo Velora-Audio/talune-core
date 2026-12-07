@@ -5,6 +5,14 @@ Todas as mudanças relevantes deste repositório.
 Formato: [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.4.11] - 2026-12-07
+
+Consome `talune-protocol` 1.1.0 (wire 1.30); tag `v1.4.11` (o dono cria).
+
+### Changed
+
+- Pin do protocolo `v1.27.0` → `v1.30.0`: unifica o `talune-protocol` na árvore do app (antes duas versões coexistiam e os tipos `DeviceInfo` colidiam no `taluned-win`). Sem mudança de comportamento; as constantes locais do despacho seguem válidas.
+
 ## [1.4.10] - 2026-12-06
 
 Consome `talune-protocol` 1.1.0 (wire 1.27); tag `v1.4.10` (o dono cria).

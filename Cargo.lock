@@ -1722,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "talune-api"
-version = "1.4.10"
+version = "1.4.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1746,7 +1746,7 @@ dependencies = [
 
 [[package]]
 name = "talune-cli"
-version = "1.4.10"
+version = "1.4.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "talune-engine-dispatch"
-version = "1.4.10"
+version = "1.4.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "talune-engine-pipe"
-version = "1.4.10"
+version = "1.4.11"
 dependencies = [
  "libc",
  "serde_json",
@@ -1797,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "talune-library"
-version = "1.4.10"
+version = "1.4.11"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1813,7 +1813,7 @@ dependencies = [
 
 [[package]]
 name = "talune-playback"
-version = "1.4.10"
+version = "1.4.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1831,7 +1831,7 @@ dependencies = [
 
 [[package]]
 name = "talune-player"
-version = "1.4.10"
+version = "1.4.11"
 dependencies = [
  "anyhow",
  "rand 0.8.8",
@@ -1844,7 +1844,7 @@ dependencies = [
 [[package]]
 name = "talune-protocol"
 version = "1.1.0"
-source = "git+https://github.com/Velora-Audio/talune-protocol?tag=v1.27.0#d3fd170f30588714f05cd5d6017a9db7c5352bce"
+source = "git+https://github.com/Velora-Audio/talune-protocol?tag=v1.30.0#385371958f7c9c777bdec4c5c287123b6770dae5"
 dependencies = [
  "serde",
  "serde_json",
