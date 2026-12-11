@@ -1468,8 +1468,8 @@ impl Library {
                 entry.artist,
                 entry.title,
                 entry.album,
-                entry.duration_ms,
-                entry.played_at
+                entry.duration_ms as i64,
+                entry.played_at as i64
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
