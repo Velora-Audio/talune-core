@@ -97,6 +97,25 @@ struct PlanDto {
     kind: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+struct ProfilePictureDto {
+    picture: Option<ProfilePictureUrl>,
+}
+
+#[derive(serde::Deserialize)]
+struct ProfilePictureUrl {
+    url: Option<String>,
+}
+
+fn profile_picture_uuid(profile: &ProfilePictureDto) -> Option<String> {
+    profile
+        .picture
+        .as_ref()
+        .and_then(|p| p.url.as_deref())
+        .filter(|url| !url.starts_with("http"))
+        .map(str::to_string)
+}
+
 impl crate::v1::V1Client {
     async fn get_typed<T: serde::de::DeserializeOwned>(
         &self,
@@ -135,11 +154,20 @@ impl crate::v1::V1Client {
             .await
             .map(|session| session.country_code)
             .unwrap_or_default();
+        let mut picture = text(&dto.picture).map(str::to_string);
+        if picture.is_none() {
+            if let Ok(profile) = self
+                .get_typed::<ProfilePictureDto>(WriteTarget::V2, &format!("profiles/{user}"), &[])
+                .await
+            {
+                picture = profile_picture_uuid(&profile);
+            }
+        }
         Ok(AccountUser {
             id: dto.id,
             name: dto.display_name(),
             email: text(&dto.email).map(str::to_string),
-            picture: text(&dto.picture).map(str::to_string),
+            picture,
             country_code: text(&dto.country_code)
                 .map(str::to_string)
                 .unwrap_or(session_country),
@@ -185,5 +213,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(dto.display_name(), "ada");
+    }
+
+    #[test]
+    fn profile_picture_uuid_aceita_uuid_e_recusa_url() {
+        let dto: ProfilePictureDto =
+            serde_json::from_str(r#"{"picture":{"url":"aa-bb-cc"}}"#).expect("dto");
+        assert_eq!(profile_picture_uuid(&dto).as_deref(), Some("aa-bb-cc"));
+        let dto: ProfilePictureDto =
+            serde_json::from_str(r#"{"picture":{"url":"https://exemplo.invalid/x.jpg"}}"#)
+                .expect("dto");
+        assert_eq!(profile_picture_uuid(&dto), None);
     }
 }
